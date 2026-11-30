@@ -15,10 +15,13 @@ export interface AuthenticatedCallerContext {
 }
 
 function normalizeCallerRole(raw: unknown): EmployeeRole {
-  const lower = String(raw || "").trim().toLowerCase();
-  if (lower === "super_admin" || lower === "admin") return "admin";
-  if (lower === "hr" || lower === "manager" || lower === "employee") {
-    return lower as EmployeeRole;
+  const compact = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+  if (compact === "superadmin" || compact === "admin") return "admin";
+  if (compact === "hr" || compact === "manager" || compact === "employee") {
+    return compact as EmployeeRole;
   }
   return "employee";
 }

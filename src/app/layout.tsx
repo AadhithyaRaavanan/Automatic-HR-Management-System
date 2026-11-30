@@ -6,7 +6,7 @@ import "./globals.css";
 const inter = Inter({
   subsets: ["latin"],
   weight: ["400", "500", "600", "700", "800"],
-  variable: "--font-inter",
+  variable: "--font-sans",
   display: "swap",
 });
 
@@ -43,7 +43,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={inter.variable}>
+    <html lang="en" className={`${inter.variable} ${inter.className} font-sans antialiased`}>
       <head>
         <meta name="application-name" content="Pulse" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -52,7 +52,9 @@ export default function RootLayout({
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="theme-color" content="#000000" />
       </head>
-      <body className="font-sans antialiased bg-canvas min-h-screen text-text-primary selection:bg-lime selection:text-black">
+      <body
+        className={`${inter.variable} ${inter.className} font-sans antialiased bg-canvas min-h-screen text-text-primary selection:bg-lime selection:text-black`}
+      >
         <Providers>{children}</Providers>
       </body>
     </html>

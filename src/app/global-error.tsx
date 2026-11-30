@@ -25,8 +25,14 @@ export default function GlobalError({
   };
 
   return (
-    <html lang="en">
-      <body className="min-h-screen w-full bg-[#F5F5F5] flex items-center justify-center p-6 text-black select-none font-sans">
+    <html lang="en" className="font-sans antialiased">
+      <body
+        className="min-h-screen w-full bg-[#F5F5F5] flex items-center justify-center p-6 text-black select-none font-sans antialiased"
+        style={{
+          fontFamily:
+            'var(--font-sans, ui-sans-serif), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        }}
+      >
         <div className="w-full max-w-lg bg-white rounded-2xl border border-[#E6E6E6] shadow-xl p-8 text-center flex flex-col items-center">
           <div className="w-14 h-14 rounded-2xl bg-[#FF1493]/10 border border-[#FF1493]/30 flex items-center justify-center text-[#FF1493] mb-5 shadow-inner">
             <AlertCircle className="w-7 h-7" />

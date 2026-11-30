@@ -85,18 +85,21 @@
   }
 }
 
-html {
-  scrollbar-gutter: stable;
-  overflow-y: scroll;
-}
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+    overflow-y: scroll;
+    font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
 
-body {
-  background-color: var(--shell-bg);
-  color: var(--text-primary);
-  font-family: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  -webkit-font-smoothing: antialiased;
-  min-height: 100vh;
+  body {
+    background-color: var(--shell-bg);
+    color: var(--text-primary);
+    font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
 }
 
 /* Custom Scrollbars */

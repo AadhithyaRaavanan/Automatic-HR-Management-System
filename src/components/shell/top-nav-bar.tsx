@@ -52,7 +52,7 @@ export function TopNavBar({
     <>
       <header
         className={cn(
-          "w-full flex items-center justify-between gap-4 pb-6 select-none",
+          "w-full min-w-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 pb-6 select-none",
           className
         )}
       >
@@ -75,7 +75,7 @@ export function TopNavBar({
         )}
 
         {/* Right: Actions (Notification bell with magenta dot, quiet Export, user chip) */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 max-w-full min-w-0">
           {/* Notification Bell */}
           <button
             id="notification-bell"

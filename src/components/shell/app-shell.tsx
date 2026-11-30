@@ -64,9 +64,11 @@ let cachedSession: AppSessionState | null = null;
 function normalizeAppRole(rawRole: unknown): AppUserRole | null {
   if (typeof rawRole !== "string") return null;
   const cleaned = rawRole.trim().toLowerCase();
-  if (cleaned === "super_admin" || cleaned === "admin") return "admin";
-  if (["employee", "team_lead", "manager", "hr"].includes(cleaned)) {
-    return cleaned as AppUserRole;
+  const compact = cleaned.replace(/[\s_-]+/g, "");
+  if (compact === "superadmin" || compact === "admin") return "admin";
+  if (compact === "teamlead") return "team_lead";
+  if (["employee", "manager", "hr"].includes(compact)) {
+    return compact as AppUserRole;
   }
   return null;
 }
@@ -456,7 +458,7 @@ export function AppShell({
     <SidebarProvider>
       <AppSessionContext.Provider value={{ ...sessionState, userRole }}>
         <div
-          className="min-h-screen w-full bg-[#000000] flex flex-col md:flex-row transition-colors duration-300 relative"
+          className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#000000] flex flex-col md:flex-row transition-colors duration-300 relative"
           suppressHydrationWarning
         >
           {/* Left Docked Curved Sidebar */}
@@ -465,13 +467,13 @@ export function AppShell({
           </div>
 
           {/* Main Full-Width Application Area */}
-          <div className="flex-1 flex flex-col min-w-0 bg-[#F5F5F5] md:rounded-l-[28px] my-0 md:my-2 mr-0 md:mr-2 p-5 sm:p-6 md:p-8 min-h-[calc(100vh-16px)] overflow-x-hidden">
+          <div className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden flex flex-col bg-[#F5F5F5] md:rounded-l-[28px] my-0 md:my-2 mr-0 md:mr-2 p-4 sm:p-6 md:p-8 min-h-[calc(100vh-16px)]">
             <TopNavBar
               userRole={userRole}
               onPrimaryAction={onPrimaryAction}
               primaryActionLabel={primaryActionLabel}
             />
-            <main className={cn("flex-1 w-full flex flex-col min-w-0 max-w-[1360px] mx-auto", className)}>
+            <main className={cn("flex-1 w-full min-w-0 overflow-x-hidden flex flex-col max-w-[1360px] mx-auto", className)}>
               {/* Warning banner when organization has disabled mandatory MFA for privileged accounts */}
               {mounted &&
                 sessionState.isLoaded &&

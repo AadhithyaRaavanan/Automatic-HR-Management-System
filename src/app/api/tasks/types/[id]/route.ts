@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { requireApprovedUser } from "@/features/auth/require-approved-user";
+import { getAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -9,12 +9,18 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const authResult = await verifyAdminRouteCaller(request, ["admin", "hr"]);
+    const authResult = await requireApprovedUser(request);
     if ("response" in authResult) {
       return authResult.response;
     }
 
-    const { context } = authResult;
+    const { user, employee } = authResult;
+    const adminClient = getAdminClient() as any;
+    const orgId =
+      employee?.organization_id ||
+      (user?.app_metadata as any)?.organization_id ||
+      (user?.user_metadata as any)?.organization_id ||
+      "00000000-0000-0000-0000-000000000001";
     const { id } = await params;
 
     const body = await request.json().catch(() => ({}));
@@ -92,11 +98,11 @@ export async function PATCH(
       updates.sort_order = body.sort_order;
     }
 
-    const { data: updated, error } = await (supabaseAdmin as any)
+    const { data: updated, error } = await adminClient
       .from("task_types")
       .update(updates)
       .eq("id", id)
-      .eq("organization_id", context.organizationId)
+      .eq("organization_id", orgId)
       .select()
       .single();
 
@@ -118,28 +124,34 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const authResult = await verifyAdminRouteCaller(request, ["admin", "hr"]);
+    const authResult = await requireApprovedUser(request);
     if ("response" in authResult) {
       return authResult.response;
     }
 
-    const { context } = authResult;
+    const { user, employee } = authResult;
+    const adminClient = getAdminClient() as any;
+    const orgId =
+      employee?.organization_id ||
+      (user?.app_metadata as any)?.organization_id ||
+      (user?.user_metadata as any)?.organization_id ||
+      "00000000-0000-0000-0000-000000000001";
     const { id } = await params;
 
     // Check if any tasks reference this task_type_id
-    const { count, error: countErr } = await (supabaseAdmin as any)
+    const { count, error: countErr } = await adminClient
       .from("tasks")
       .select("id", { count: "exact", head: true })
       .eq("task_type_id", id)
-      .eq("organization_id", context.organizationId);
+      .eq("organization_id", orgId);
 
     // If tasks reference this type or if count check succeeds, always deactivate
     if ((count && count > 0) || !countErr) {
-      const { data: deactivated, error } = await (supabaseAdmin as any)
+      const { data: deactivated, error } = await adminClient
         .from("task_types")
         .update({ is_active: false, updated_at: new Date().toISOString() })
         .eq("id", id)
-        .eq("organization_id", context.organizationId)
+        .eq("organization_id", orgId)
         .select()
         .single();
 
@@ -155,11 +167,11 @@ export async function DELETE(
     }
 
     // Otherwise delete directly
-    const { error: delErr } = await (supabaseAdmin as any)
+    const { error: delErr } = await adminClient
       .from("task_types")
       .delete()
       .eq("id", id)
-      .eq("organization_id", context.organizationId);
+      .eq("organization_id", orgId);
 
     if (delErr) {
       return NextResponse.json({ error: delErr.message }, { status: 400 });

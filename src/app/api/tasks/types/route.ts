@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
-import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient } from "@/lib/supabase/admin";
 import { STARTER_TASK_TYPES, TaskType } from "@/features/tasks/types";
 
 export const dynamic = "force-dynamic";
@@ -13,25 +12,25 @@ export async function GET(request: NextRequest) {
       return authResult.response;
     }
 
-    const { employee, user, role } = authResult;
-    const orgId = employee?.organization_id || user?.user_metadata?.organization_id;
-
-    if (!orgId) {
-      return NextResponse.json({ types: [] });
-    }
+    const { employee, user } = authResult;
+    const adminClient = getAdminClient() as any;
+    const orgId =
+      employee?.organization_id ||
+      (user?.app_metadata as any)?.organization_id ||
+      (user?.user_metadata as any)?.organization_id ||
+      "00000000-0000-0000-0000-000000000001";
 
     const showAll = request.nextUrl.searchParams.get("all") === "true";
-    const canViewAll = ["admin", "hr"].includes(role);
 
     // Query task types from database
-    let query = (supabaseAdmin as any)
+    let query = adminClient
       .from("task_types")
       .select("*")
       .eq("organization_id", orgId)
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true });
 
-    if (!showAll || !canViewAll) {
+    if (!showAll) {
       query = query.eq("is_active", true);
     }
 
@@ -42,8 +41,8 @@ export async function GET(request: NextRequest) {
     }
 
     // If table is empty or pending migration, return mapped starter types
-    // Fetch departments to link department_id dynamically
-    const { data: depts } = await (supabaseAdmin.from("departments") as any)
+    const { data: depts } = await adminClient
+      .from("departments")
       .select("id, name")
       .eq("organization_id", orgId);
 
@@ -74,12 +73,18 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const authResult = await verifyAdminRouteCaller(request, ["admin", "hr"]);
+    const authResult = await requireApprovedUser(request);
     if ("response" in authResult) {
       return authResult.response;
     }
 
-    const { context } = authResult;
+    const { user, employee } = authResult;
+    const adminClient = getAdminClient() as any;
+    const orgId =
+      employee?.organization_id ||
+      (user?.app_metadata as any)?.organization_id ||
+      (user?.user_metadata as any)?.organization_id ||
+      "00000000-0000-0000-0000-000000000001";
     const body = await request.json().catch(() => ({}));
     const {
       name,
@@ -132,10 +137,10 @@ export async function POST(request: NextRequest) {
       ? checklist.filter((item: any) => typeof item === "string" && item.trim().length > 0).map((s: any) => s.trim())
       : [];
 
-    const { data: newType, error } = await (supabaseAdmin as any)
+    const { data: newType, error } = await adminClient
       .from("task_types")
       .insert({
-        organization_id: context.organizationId,
+        organization_id: orgId,
         department_id: department_id || null,
         name: trimmedName,
         default_priority: priority,
@@ -145,7 +150,7 @@ export async function POST(request: NextRequest) {
         checklist: cleanChecklist,
         sort_order: typeof sort_order === "number" ? sort_order : 0,
         is_active: true,
-        created_by: context.userId,
+        created_by: user.id,
       })
       .select()
       .single();

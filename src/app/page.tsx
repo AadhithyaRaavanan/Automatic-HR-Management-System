@@ -14,7 +14,7 @@ import { HeroCheckInCard } from "@/features/attendance/components/hero-check-in-
 import { BreakControlCard } from "@/features/attendance/components/break-control-card";
 import { StatCard } from "@/features/attendance/components/stat-card";
 import { WeeklyHoursChart, DayBarData } from "@/features/attendance/components/weekly-hours-chart";
-import { TodayTimeline } from "@/features/attendance/components/today-timeline";
+import { TodayTimeline, buildTodayTimelineEvents } from "@/features/attendance/components/today-timeline";
 import { SessionProgressRow } from "@/features/attendance/components/session-progress-row";
 import { AnimatedProgressRing } from "@/features/attendance/components/animated-progress-ring";
 import { HighlightCard } from "@/features/attendance/components/highlight-card";
@@ -313,10 +313,10 @@ function DashboardContent({
   ]);
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+    <div className="flex-1 min-w-0 w-full overflow-x-hidden space-y-6 max-w-7xl mx-auto pb-12">
       {/* Header Info Row */}
-      <section className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-1 pb-3">
-        <div>
+      <section className="flex flex-col md:flex-row md:items-center justify-between gap-4 pt-1 pb-3 min-w-0 w-full">
+        <div className="min-w-0 flex-1">
           <p className="text-xs sm:text-sm text-text-secondary font-medium">
             Today is{" "}
             <span className="font-bold text-text-primary">
@@ -330,7 +330,7 @@ function DashboardContent({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
           <button
             type="button"
             disabled={isRefreshing}
@@ -369,7 +369,7 @@ function DashboardContent({
       </section>
 
       {/* Row 1: Full-Width 3 Stat Cards (Titles in full, no truncation, big tabular-nums values, identical structure) */}
-      <div className="grid grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-5 min-w-0 w-full">
         <StatCard
           title="Today's hours"
           value={formatDurationMinutes(todayMinutes)}
@@ -394,9 +394,9 @@ function DashboardContent({
       </div>
 
       {/* Row 2: Two-Column Main Layout (Left: Hero Check-in + Breaks; Right: Weekly chart + Today's timeline + Shift info) */}
-      <div data-tour="dashboard-hero" className="grid grid-cols-12 gap-5 items-start">
+      <div data-tour="dashboard-hero" className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0 w-full">
         {/* LEFT COLUMN (6 cols) */}
-        <div className="col-span-6 space-y-5">
+        <div className="col-span-1 lg:col-span-6 min-w-0 space-y-5">
           <div data-tour="punch-card">
             <HeroCheckInCard
               isCheckedIn={isCheckedIn}
@@ -418,7 +418,7 @@ function DashboardContent({
         </div>
 
         {/* RIGHT COLUMN (6 cols): Fills the space with actionable data */}
-        <div className="col-span-6 space-y-5">
+        <div className="col-span-1 lg:col-span-6 min-w-0 space-y-5">
           {/* (a) Weekly Worked Hours Bar Chart */}
           <SectionCard
             title="This Week's Worked Hours"
@@ -434,7 +434,14 @@ function DashboardContent({
           {/* (b) Today's Punch Timeline */}
           <SectionCard
             title="Today's Timeline"
-            subtitle={`${data?.sessions?.length || 0} recorded session(s)`}
+            subtitle={(() => {
+              const evtCount = buildTodayTimelineEvents(
+                data?.sessions || [],
+                data?.activeSession || null,
+                userTimezone
+              ).length;
+              return `${evtCount} recorded ${evtCount === 1 ? "event" : "events"}`;
+            })()}
             icon={<Clock className="w-4 h-4 text-black" />}
           >
             <TodayTimeline
@@ -445,8 +452,8 @@ function DashboardContent({
           </SectionCard>
 
           {/* (c) Next Holiday & Shift Information */}
-          <div className="grid grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl bg-card border border-border-light space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
+            <div className="p-4 rounded-xl bg-card border border-border-light space-y-1 min-w-0">
               <span className="text-xs font-medium text-text-secondary flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-text-tertiary" />
                 Upcoming holiday
@@ -465,7 +472,7 @@ function DashboardContent({
               )}
             </div>
 
-            <div className="p-4 rounded-xl bg-card border border-border-light space-y-1">
+            <div className="p-4 rounded-xl bg-card border border-border-light space-y-1 min-w-0">
               <span className="text-xs font-medium text-text-secondary flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-text-tertiary" />
                 Scheduled shift
@@ -598,7 +605,7 @@ function DashboardContent({
         </BentoCard>
 
         {/* Attendance Calendar Card */}
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-4 min-w-0">
           <AttendanceCalendarCard
             currentMonth={new Date().toLocaleString("en-US", {
               month: "long",

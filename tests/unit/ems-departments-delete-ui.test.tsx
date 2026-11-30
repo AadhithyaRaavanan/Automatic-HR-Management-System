@@ -137,8 +137,8 @@ describe("/ems/departments Delete Department UI", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders Delete button on every card (with head, vacant, child subdept, members > 0) and deletes via confirmation modal", async () => {
-    mockSessionRole = "super_admin";
+  it("renders Delete button for Super Admin on every card and deletes via named confirmation modal", async () => {
+    mockSessionRole = "Super Admin";
 
     render(<EmsDepartmentsPage />);
 
@@ -161,10 +161,13 @@ describe("/ems/departments Delete Department UI", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("dialog")).toBeTruthy();
+      expect(screen.getByText('Delete "Quality Assurance"?')).toBeTruthy();
       expect(screen.getByText(/QA • 1 member • 1 role/i)).toBeTruthy();
     });
 
     const confirmBtn = screen.getByRole("button", { name: "Delete Department" });
+    expect(confirmBtn.className).toContain("bg-red-600");
+    expect(confirmBtn.className).toContain("text-white");
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
@@ -208,5 +211,25 @@ describe("/ems/departments Delete Department UI", () => {
       );
       expect(mockToastSuccess).toHaveBeenCalledWith("Department Head removed successfully.");
     });
+  });
+
+  it("hides Delete buttons completely for non-admin users", async () => {
+    mockSessionRole = "employee";
+    fetchMock.mockImplementationOnce(async () => ({
+      ok: true,
+      json: async () => ({
+        departments: sampleDepartments,
+        canDelete: false,
+        callerRole: "employee",
+      }),
+    }));
+
+    render(<EmsDepartmentsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Human Resources")).toBeTruthy();
+    });
+
+    expect(screen.queryByRole("button", { name: /Delete department/i })).toBeNull();
   });
 });

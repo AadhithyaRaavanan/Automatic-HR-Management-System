@@ -68,24 +68,17 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
 
   const isOnBreak = Boolean(activeBreak);
 
-  // Authoritatively calculate elapsed seconds from database UTC timestamp minus break durations
+  // Authoritatively calculate continuous active session elapsed seconds without pausing during breaks
   const computeWorkedSeconds = React.useCallback(() => {
     if (!checkInAt) return 0;
-    const grossElapsed = calculateElapsedSeconds(checkInAt);
-    if (activeBreak && activeBreak.startTime) {
-      // While on break, freeze shift timer at the moment break started
-      const breakStartGross = Math.max(0, Math.floor((new Date(activeBreak.startTime).getTime() - new Date(checkInAt).getTime()) / 1000));
-      return Math.max(0, breakStartGross - completedBreakSeconds);
-    }
-    return Math.max(0, grossElapsed - completedBreakSeconds);
-  }, [checkInAt, activeBreak, completedBreakSeconds]);
+    return calculateElapsedSeconds(checkInAt);
+  }, [checkInAt]);
 
   const [elapsedSeconds, setElapsedSeconds] = React.useState<number>(computeWorkedSeconds);
 
   React.useEffect(() => {
     setElapsedSeconds(computeWorkedSeconds());
-    if (!checkInAt || isOnBreak) {
-      // Pause shift timer ticker while on break!
+    if (!checkInAt) {
       return;
     }
 
@@ -94,7 +87,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [checkInAt, isOnBreak, computeWorkedSeconds]);
+  }, [checkInAt, computeWorkedSeconds]);
 
   // Hydrate configured organization max break threshold when checked in
   React.useEffect(() => {

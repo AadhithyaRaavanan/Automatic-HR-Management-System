@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { RequestCard } from "@/features/requests/components/request-card";
 import { RequestModal } from "@/features/requests/components/request-modal";
@@ -59,10 +61,13 @@ interface ColleagueOption {
 }
 
 function RequestsPageContent() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
   const { userId, userRole } = useAppSession();
   const isManagerOrAbove = userRole === "manager" || userRole === "hr" || userRole === "admin";
   const isHrOrAdmin = userRole === "hr" || userRole === "admin";
   const supabase = React.useMemo(() => createClient(), []);
+  const [isRefreshing, setIsRefreshing] = React.useState(false);
 
   const [inboxModule, setInboxModule] = React.useState<"regularization" | "leave" | "delegations">(
     "regularization"
@@ -133,11 +138,20 @@ function RequestsPageContent() {
     setDecisionNote("");
   };
 
-  const loadDelegations = React.useCallback(async () => {
-    if (!userId) return;
+  const loadDelegations = React.useCallback(async (throwOnError = false) => {
+    if (isDemoModeEnabled()) return;
     setDelegationsLoading(true);
     try {
-      const [{ data: dels }, { data: emps }] = await Promise.all([
+      let effectiveUserId = userId;
+      if (!effectiveUserId) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        effectiveUserId = session?.user?.id || null;
+      }
+      if (!effectiveUserId) return;
+
+      const [{ data: dels, error: delErr }, { data: emps, error: empErr }] = await Promise.all([
         (supabase as any)
           .from("approval_delegations")
           .select(
@@ -150,6 +164,9 @@ function RequestsPageContent() {
           .eq("status", "active")
           .order("full_name"),
       ]);
+
+      if (delErr) throw delErr;
+      if (empErr) throw empErr;
 
       if (dels) {
         setDelegations(
@@ -171,15 +188,15 @@ function RequestsPageContent() {
       if (emps) {
         setColleagues(emps);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      if (throwOnError) throw err;
     } finally {
       setDelegationsLoading(false);
     }
   }, [supabase, userId]);
 
   React.useEffect(() => {
-    loadDelegations();
+    void loadDelegations();
   }, [loadDelegations]);
 
   const filteredRequests = (requests || []).filter((req) => {
@@ -198,11 +215,39 @@ function RequestsPageContent() {
     (d) => d.is_active && d.starts_on <= todayIso && d.ends_on >= todayIso
   ).length;
 
-  const handleRefresh = () => {
-    refetchRegs();
-    refetchLeaves();
-    loadDelegations();
-  };
+  const handleRefresh = React.useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["regularizations"] }),
+        queryClient.invalidateQueries({ queryKey: ["leave-requests"] }),
+      ]);
+
+      const [regsRes, leavesRes] = await Promise.all([
+        refetchRegs({ throwOnError: true }),
+        refetchLeaves({ throwOnError: true }),
+        loadDelegations(true),
+      ]);
+
+      if (regsRes?.isError || regsRes?.error) {
+        throw new Error(
+          (regsRes.error as any)?.message || "Failed to refresh correction requests."
+        );
+      }
+      if (leavesRes?.isError || leavesRes?.error) {
+        throw new Error(
+          (leavesRes.error as any)?.message || "Failed to refresh leave requests."
+        );
+      }
+
+      router.refresh();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to refresh requests.");
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing, queryClient, refetchRegs, refetchLeaves, loadDelegations, router]);
 
   const openCreateDelegation = () => {
     const defaultMgr = userId || colleagues[0]?.id || "";
@@ -300,15 +345,22 @@ function RequestsPageContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={handleRefresh}
-            className="p-1.5 rounded-lg bg-card border border-border-light text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
+            disabled={isRefreshing}
+            aria-busy={isRefreshing}
+            onClick={() => void handleRefresh()}
+            className="p-2 rounded-lg bg-card border border-border-light text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             title="Refresh requests"
             aria-label="Refresh requests"
           >
-            <RefreshCw className="w-4 h-4 text-text-secondary" />
+            <RefreshCw
+              className={cn(
+                "w-4 h-4 text-text-secondary",
+                isRefreshing && "animate-spin text-black"
+              )}
+            />
           </button>
 
           {inboxModule === "delegations" && isManagerOrAbove ? (

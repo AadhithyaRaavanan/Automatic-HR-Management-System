@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { requireApprovedUser } from "@/features/auth/require-approved-user";
+import { getAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -9,23 +9,29 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> | { id: string } }
 ) {
   try {
-    const authResult = await verifyAdminRouteCaller(request, ["admin"]);
+    const authResult = await requireApprovedUser(request);
     if ("response" in authResult) {
       return authResult.response;
     }
 
-    const { context } = authResult;
+    const { user, employee } = authResult;
+    const adminClient = getAdminClient() as any;
+    const orgId =
+      employee?.organization_id ||
+      (user?.app_metadata as any)?.organization_id ||
+      (user?.user_metadata as any)?.organization_id ||
+      "00000000-0000-0000-0000-000000000001";
     const { id } = await params;
 
     if (!id || typeof id !== "string") {
       return NextResponse.json({ error: "Project ID is required." }, { status: 400 });
     }
 
-    const { data: existing, error: fetchError } = await (supabaseAdmin as any)
+    const { data: existing, error: fetchError } = await adminClient
       .from("projects")
       .select("*")
       .eq("id", id)
-      .eq("organization_id", context.organizationId)
+      .eq("organization_id", orgId)
       .maybeSingle();
 
     if (fetchError) {
@@ -42,11 +48,11 @@ export async function DELETE(
       );
     }
 
-    const { data: deletedTasks, error: deleteTasksError } = await (supabaseAdmin as any)
+    const { data: deletedTasks, error: deleteTasksError } = await adminClient
       .from("tasks")
       .delete()
       .eq("project_id", id)
-      .eq("organization_id", context.organizationId)
+      .eq("organization_id", orgId)
       .select("id");
 
     if (deleteTasksError) {
@@ -56,11 +62,11 @@ export async function DELETE(
       );
     }
 
-    const { error: deleteError } = await (supabaseAdmin as any)
+    const { error: deleteError } = await adminClient
       .from("projects")
       .delete()
       .eq("id", id)
-      .eq("organization_id", context.organizationId);
+      .eq("organization_id", orgId);
 
     if (deleteError) {
       return NextResponse.json(
@@ -71,15 +77,17 @@ export async function DELETE(
 
     const deletedTasksCount = Array.isArray(deletedTasks) ? deletedTasks.length : 0;
 
-    await (supabaseAdmin as any).from("audit_logs").insert({
-      organization_id: context.organizationId,
-      actor_id: context.userId,
-      action: "PROJECT_DELETED",
-      table_name: "projects",
-      record_id: id,
-      old_data: { ...existing, deleted_tasks_count: deletedTasksCount },
-      new_data: null,
-    });
+    try {
+      await adminClient.from("audit_logs").insert({
+        organization_id: orgId,
+        actor_id: user.id,
+        action: "PROJECT_DELETED",
+        table_name: "projects",
+        record_id: id,
+        old_data: { ...existing, deleted_tasks_count: deletedTasksCount },
+        new_data: null,
+      });
+    } catch {}
 
     return NextResponse.json({
       success: true,

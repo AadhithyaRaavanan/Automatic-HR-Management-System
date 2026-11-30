@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -11,24 +11,21 @@ export async function GET(request: NextRequest) {
       return authResult.response;
     }
 
-    const { employee, user, role } = authResult;
-    const orgId = employee?.organization_id || user?.user_metadata?.organization_id;
+    const { employee, user } = authResult;
+    const adminClient = getAdminClient() as any;
+    const orgId =
+      employee?.organization_id ||
+      (user?.app_metadata as any)?.organization_id ||
+      (user?.user_metadata as any)?.organization_id;
     if (!orgId) return NextResponse.json({ recurrences: [] });
 
-    let query = (supabaseAdmin as any)
+    const { data, error } = await adminClient
       .from("task_recurrences")
       .select("*")
       .eq("organization_id", orgId)
       .order("created_at", { ascending: false });
 
-    // Non-HR/admin only see their own recurrences
-    if (!["admin", "hr"].includes(role)) {
-      query = query.eq("created_by", user.id);
-    }
-
-    const { data, error } = await query;
     if (error) {
-      // Return empty array if table not yet migrated
       return NextResponse.json({ recurrences: [] });
     }
 
@@ -49,7 +46,11 @@ export async function POST(request: NextRequest) {
     }
 
     const { employee, user } = authResult;
-    const orgId = employee?.organization_id || user?.user_metadata?.organization_id;
+    const adminClient = getAdminClient() as any;
+    const orgId =
+      employee?.organization_id ||
+      (user?.app_metadata as any)?.organization_id ||
+      (user?.user_metadata as any)?.organization_id;
     const body = await request.json().catch(() => ({}));
 
     const {
@@ -75,7 +76,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid recurrence frequency." }, { status: 400 });
     }
 
-    const { data: rec, error } = await (supabaseAdmin as any)
+    const { data: rec, error } = await adminClient
       .from("task_recurrences")
       .insert({
         organization_id: orgId,

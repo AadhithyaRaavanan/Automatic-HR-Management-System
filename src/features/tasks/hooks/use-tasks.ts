@@ -442,92 +442,26 @@ export function useTaskDetails(taskId: string | null) {
 }
 
 export function useTaskMutations(
-  callerRole?: string | null,
+  _callerRole?: string | null,
   callerUserId?: string | null,
-  canDeleteOverride?: boolean
+  _canDeleteOverride?: boolean
 ) {
   const supabase = React.useMemo(() => createClient(), []);
   const queryClient = useQueryClient();
 
-  const resolveCallerIdentity = async (): Promise<{
-    role: string | null;
-    userId: string | null;
-  }> => {
-    let resolvedRole = callerRole ?? null;
-    let resolvedUserId = callerUserId ?? null;
-
+  const resolveCallerUserId = async (): Promise<string | null> => {
+    if (callerUserId) return callerUserId;
     if (isDemoModeEnabled() && typeof window !== "undefined") {
       try {
-        if (!resolvedRole) {
-          resolvedRole = localStorage.getItem("remotehr_cached_role");
+        const rawSession = localStorage.getItem("remotehr_cached_session");
+        if (rawSession) {
+          const parsed = JSON.parse(rawSession);
+          if (parsed?.userId) return parsed.userId;
         }
-        if (!resolvedUserId) {
-          const rawSession = localStorage.getItem("remotehr_cached_session");
-          if (rawSession) {
-            const parsed = JSON.parse(rawSession);
-            resolvedUserId = parsed?.userId ?? null;
-          }
-        }
-      } catch {
-        // Ignore storage errors
-      }
-      return { role: resolvedRole, userId: resolvedUserId };
+      } catch {}
     }
-
-    if (!resolvedUserId || !resolvedRole) {
-      const { data: userRes } = await supabase.auth.getUser();
-      if (!resolvedUserId) {
-        resolvedUserId = userRes?.user?.id ?? null;
-      }
-      if (!resolvedRole && resolvedUserId) {
-        const { data: member } = await (supabase as any)
-          .from("organization_members")
-          .select("role")
-          .eq("user_id", resolvedUserId)
-          .eq("status", "active")
-          .maybeSingle();
-        resolvedRole = member?.role ?? null;
-      }
-    }
-
-    return { role: resolvedRole, userId: resolvedUserId };
-  };
-
-  const assertAdminRole = async () => {
-    if (typeof canDeleteOverride === "boolean") {
-      if (!canDeleteOverride) {
-        throw new Error("Only Admins can delete tasks and projects.");
-      }
-      return;
-    }
-    if (callerRole) {
-      if (callerRole !== "admin") {
-        throw new Error("Only Admins can delete tasks and projects.");
-      }
-      return;
-    }
-    if (isDemoModeEnabled()) {
-      if (typeof window !== "undefined") {
-        const cachedRole = localStorage.getItem("remotehr_cached_role");
-        if (cachedRole && cachedRole !== "admin") {
-          throw new Error("Only Admins can delete tasks and projects.");
-        }
-      }
-      return;
-    }
-    const { data: userRes } = await supabase.auth.getUser();
-    if (!userRes?.user) {
-      throw new Error("Only Admins can delete tasks and projects.");
-    }
-    const { data: member } = await (supabase as any)
-      .from("organization_members")
-      .select("role")
-      .eq("user_id", userRes.user.id)
-      .eq("status", "active")
-      .maybeSingle();
-    if (!member || member.role !== "admin") {
-      throw new Error("Only Admins can delete tasks and projects.");
-    }
+    const { data: userRes } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+    return userRes?.user?.id ?? null;
   };
 
   const invalidateAll = (taskId?: string) => {
@@ -598,9 +532,6 @@ export function useTaskMutations(
 
   const deleteProject = useMutation({
     onMutate: async (projectId: string) => {
-      if (callerRole && callerRole !== "admin") {
-        return {};
-      }
       await queryClient.cancelQueries({ queryKey: ["tasks-workspace"] });
       const previousData = queryClient.getQueryData(["tasks-workspace"]);
       queryClient.setQueryData(["tasks-workspace"], (old: any) => {
@@ -614,8 +545,6 @@ export function useTaskMutations(
       return { previousData };
     },
     mutationFn: async (projectId: string) => {
-      await assertAdminRole();
-
       if (isDemoModeEnabled()) {
         const deletedTasksCount = getStoredTasks().filter(
           (t) => t.project_id === projectId
@@ -701,12 +630,7 @@ export function useTaskMutations(
       } | null;
       subtaskTitles?: string[];
     }) => {
-      const caller = await resolveCallerIdentity();
-      if (caller.role === "employee" || caller.role === "team_lead") {
-        if (input.assigneeId && (!caller.userId || input.assigneeId !== caller.userId)) {
-          throw new Error("Employees cannot assign tasks to other employees");
-        }
-      }
+      const currentUserId = await resolveCallerUserId();
 
       const isSelf = Boolean(input.isSelfAssign);
       const initialStatus: TaskStatus = isSelf ? "in_progress" : "todo";
@@ -745,7 +669,7 @@ export function useTaskMutations(
       addStoredTask({
         title: input.title,
         description: input.description || null,
-        creator_id: caller.userId || undefined,
+        creator_id: currentUserId || undefined,
         assignee_id: input.assigneeId || null,
         priority: input.priority || "medium",
         due_date: input.dueDate || null,
@@ -896,27 +820,8 @@ export function useTaskMutations(
       assigneeId: string | null;
       silent?: boolean;
     }) => {
-      const caller = await resolveCallerIdentity();
       const current = getStoredTasks();
       const target = current.find((t) => t.id === input.taskId);
-
-      if (caller.role === "employee" || caller.role === "team_lead") {
-        if (!caller.userId || !input.assigneeId || input.assigneeId !== caller.userId) {
-          throw new Error("Employees can only assign tasks to themselves");
-        }
-        let currentAssignee: string | null = target?.assignee_id ?? null;
-        if (!target && !isDemoModeEnabled()) {
-          const { data: liveRow } = await (supabase as any)
-            .from("tasks")
-            .select("assignee_id")
-            .eq("id", input.taskId)
-            .maybeSingle();
-          currentAssignee = liveRow?.assignee_id ?? null;
-        }
-        if (currentAssignee !== null && currentAssignee !== caller.userId) {
-          throw new Error("Employees cannot reassign assigned tasks");
-        }
-      }
 
       if (target) {
         updateStoredTask({
@@ -1081,8 +986,6 @@ export function useTaskMutations(
 
   const deleteTask = useMutation({
     mutationFn: async (input: string | { taskId: string; silent?: boolean }) => {
-      await assertAdminRole();
-
       const taskId = typeof input === "string" ? input : input.taskId;
       if (isDemoModeEnabled()) {
         deleteStoredTask(taskId);

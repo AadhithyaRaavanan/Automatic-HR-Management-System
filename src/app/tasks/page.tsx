@@ -574,31 +574,12 @@ function TasksWorkspaceContent() {
     fullName: currentUserName,
     userEmail: currentUserEmail,
   } = useAppSession();
-  const canShowAdminToggle =
-    process.env.NODE_ENV === "development" || isDemoModeEnabled();
-  const [adminModeEnabled, setAdminModeEnabled] = React.useState<boolean>(
-    () => userRole === "admin"
-  );
-  React.useEffect(() => {
-    setAdminModeEnabled(userRole === "admin");
-  }, [userRole]);
-  const effectiveCanDelete = canShowAdminToggle
-    ? adminModeEnabled
-    : userRole === "admin";
 
   const { data, isLoading, refetch } = useTasksData(Boolean(userId));
-  const mutations = useTaskMutations(
-    userRole,
-    userId,
-    canShowAdminToggle ? adminModeEnabled : undefined
-  );
-  const isRegularEmployee =
-    userRole === "employee" || userRole === "team_lead";
+  const mutations = useTaskMutations(userRole, userId);
 
   const [viewMode, setViewMode] = React.useState<"board" | "list">("board");
-  const [scope, setScope] = React.useState<"mine" | "team">(
-    userRole === "employee" ? "mine" : "team"
-  );
+  const [scope, setScope] = React.useState<"mine" | "team">("team");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
   const [priorityFilter, setPriorityFilter] = React.useState<string>("all");
@@ -792,18 +773,6 @@ function TasksWorkspaceContent() {
     }
   }, []);
 
-  React.useEffect(() => {
-    if (userRole === "employee") {
-      setScope("mine");
-    } else if (
-      userRole === "manager" ||
-      userRole === "hr" ||
-      userRole === "admin"
-    ) {
-      setScope("team");
-    }
-  }, [userRole]);
-
   const tasks = React.useMemo(() => data?.tasks || [], [data?.tasks]);
   const projects = React.useMemo(() => data?.projects || [], [data?.projects]);
   const employees = React.useMemo(() => data?.employees || [], [data?.employees]);
@@ -953,28 +922,9 @@ function TasksWorkspaceContent() {
     return resolved ? `You (${resolved})` : "You";
   };
 
-  // Permitted assignee choices for creating/reassigning tasks according to authority hierarchy
+  // All active, deduplicated organization members eligible for Assignee dropdowns
   const assignableEmployees = React.useMemo(() => {
-    let list: typeof employees;
-    if (userRole === "admin") {
-      list = employees;
-    } else if (userRole === "hr") {
-      list = employees.filter(
-        (e) =>
-          isCurrentUserEmployee(e) ||
-          e.role === "employee" ||
-          e.role === "hr" ||
-          e.role === "manager"
-      );
-    } else if (userRole === "manager") {
-      list = employees.filter(
-        (e) =>
-          isCurrentUserEmployee(e) ||
-          (e.role === "employee" && (!e.manager_id || e.manager_id === userId))
-      );
-    } else {
-      list = employees.filter((e) => isCurrentUserEmployee(e));
-    }
+    const list = employees;
 
     const deduped: typeof employees = [];
     const seenIds = new Set<string>();
@@ -1734,14 +1684,6 @@ function TasksWorkspaceContent() {
     const totalMinutes =
       (parseInt(estHours || "0", 10) * 60) + parseInt(estMinutes || "0", 10);
     const effectiveAssigneeId = newAssigneeId || null;
-    if (
-      isRegularEmployee &&
-      effectiveAssigneeId &&
-      !isAssignedToMe({ assignee_id: effectiveAssigneeId })
-    ) {
-      toast.error("Employees can only leave tasks Unassigned or assign to themselves");
-      return;
-    }
     const isSelf = Boolean(
       effectiveAssigneeId && isAssignedToMe({ assignee_id: effectiveAssigneeId })
     );
@@ -1871,29 +1813,12 @@ function TasksWorkspaceContent() {
     }
   };
 
-  const requireAdminDelete = () => {
-    if (effectiveCanDelete) return true;
-    toast.error("Only Admins can delete tasks and projects.");
-    return false;
-  };
-  const canManageProjects =
-    userRole === "manager" || userRole === "hr" || userRole === "admin";
-
   const canReassignTask = (task: TaskRecord) => {
-    if (task.status === "done" || task.status === "cancelled") return false;
-    if (userRole === "admin" || userRole === "hr" || userRole === "manager") return true;
-    return false;
+    return task.status !== "done" && task.status !== "cancelled";
   };
 
   const canStopRecurrence = (task: TaskRecord) => {
-    if (!task.recurrence_id) return false;
-    if (userRole === "admin" || userRole === "hr") return true;
-    if (task.creator_id === userId) return true;
-    if (userRole === "manager" && task.assignee_id) {
-      const assigneeEmp = employees.find((e) => e.id === task.assignee_id);
-      if (assigneeEmp?.manager_id === userId) return true;
-    }
-    return false;
+    return Boolean(task.recurrence_id);
   };
 
   return (
@@ -1910,44 +1835,14 @@ function TasksWorkspaceContent() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {canShowAdminToggle && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={adminModeEnabled}
-              onClick={() => setAdminModeEnabled((prev) => !prev)}
-              className={cn(
-                "inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors",
-                adminModeEnabled
-                  ? "bg-black text-white border-black"
-                  : "bg-[#F5F5F5] text-[#4D4D4D] border-[#E6E6E6] hover:text-black"
-              )}
-              title="Toggle Admin delete permission check for testing"
-            >
-              <span>Admin Mode</span>
-              <span
-                className={cn(
-                  "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase",
-                  adminModeEnabled
-                    ? "bg-[#B7FF00] text-black"
-                    : "bg-white text-[#808080] border border-[#E6E6E6]"
-                )}
-              >
-                {adminModeEnabled ? "ON" : "OFF"}
-              </span>
-            </button>
-          )}
-
-          {canManageProjects && (
-            <button
-              type="button"
-              onClick={() => setCreateProjectOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6E6] bg-white hover:bg-[#F5F5F5] text-xs font-semibold text-black cursor-pointer shadow-xs transition-colors"
-            >
-              <FolderPlus className="w-3.5 h-3.5 text-black" />
-              <span>New project</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setCreateProjectOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6E6] bg-white hover:bg-[#F5F5F5] text-xs font-semibold text-black cursor-pointer shadow-xs transition-colors"
+          >
+            <FolderPlus className="w-3.5 h-3.5 text-black" />
+            <span>New project</span>
+          </button>
 
           <button
             type="button"
@@ -2297,7 +2192,6 @@ function TasksWorkspaceContent() {
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              if (!requireAdminDelete()) return;
               const targetProj = projects.find((p) => p.id === projectFilter);
               if (targetProj) {
                 setProjectToDelete({
@@ -2756,28 +2650,26 @@ function TasksWorkspaceContent() {
                     </DropdownMenu.Root>
 
                     {/* Reassign */}
-                    {!isRegularEmployee && (
-                      <select
-                        aria-label="Bulk assign to employee"
-                        value=""
-                        disabled={isBulkUpdating}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          if (val) {
-                            handleBulkAssign(val === "__unassigned__" ? null : val);
-                          }
-                        }}
-                        className="max-w-[165px] px-2.5 py-1 rounded-lg border border-[#E6E6E6] bg-white hover:bg-[#F5F5F5] text-xs font-semibold text-black cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:border-black"
-                      >
-                        <option value="">Assign to...</option>
-                        <option value="__unassigned__">Unassigned</option>
-                        {assignableEmployees.map((emp) => (
-                          <option key={emp.id} value={emp.id}>
-                            {formatAssigneeOptionLabel(emp)}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <select
+                      aria-label="Bulk assign to employee"
+                      value=""
+                      disabled={isBulkUpdating}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val) {
+                          handleBulkAssign(val === "__unassigned__" ? null : val);
+                        }
+                      }}
+                      className="max-w-[165px] px-2.5 py-1 rounded-lg border border-[#E6E6E6] bg-white hover:bg-[#F5F5F5] text-xs font-semibold text-black cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:border-black"
+                    >
+                      <option value="">Assign to...</option>
+                      <option value="__unassigned__">Unassigned</option>
+                      {assignableEmployees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {formatAssigneeOptionLabel(emp)}
+                        </option>
+                      ))}
+                    </select>
 
                     {/* Export CSV */}
                     <button
@@ -2790,12 +2682,11 @@ function TasksWorkspaceContent() {
                       <span>Export CSV</span>
                     </button>
 
-                    {/* Delete (Admin only) */}
+                    {/* Delete */}
                     <button
                       type="button"
                       disabled={isBulkUpdating}
                       onClick={() => {
-                        if (!requireAdminDelete()) return;
                         setBulkDeleteConfirmOpen(true);
                       }}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-[#FF1493] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
@@ -3030,7 +2921,6 @@ function TasksWorkspaceContent() {
                                       onMouseDown={(e) => e.preventDefault()}
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        if (!requireAdminDelete()) return;
                                         setProjectToDelete({
                                           id: group.key,
                                           name: group.label,
@@ -3253,68 +3143,45 @@ function TasksWorkspaceContent() {
                 <label className="block text-xs font-bold text-black mb-1">
                   Assignee
                 </label>
-                {isRegularEmployee ? (
-                  <select
-                    aria-label="Task Assignee"
-                    value={newAssigneeId}
-                    onChange={(e) => {
-                      setNewAssigneeId(e.target.value);
-                      editedFields.current.add("assignee");
-                    }}
-                    className="w-full px-3 py-2 rounded-lg bg-white border border-[#E6E6E6] text-xs font-semibold text-black focus:outline-none focus:border-black"
-                  >
-                    <option value="">Unassigned</option>
-                    {assignableEmployees
-                      .filter((emp) => isCurrentUserEmployee(emp))
-                      .map((emp) => (
-                        <option key={emp.id} value={emp.id}>
-                          {formatAssigneeOptionLabel(emp)}
-                        </option>
-                      ))}
-                  </select>
-                ) : (
-                  <>
-                    <select
-                      aria-label="Task Assignee"
-                      value={newAssigneeId}
-                      onChange={(e) => {
-                        setNewAssigneeId(e.target.value);
-                        editedFields.current.add("assignee");
-                      }}
-                      className="w-full px-3 py-2 rounded-lg bg-white border border-[#E6E6E6] text-xs font-semibold text-black focus:outline-none focus:border-black"
-                    >
-                      <option value="">Unassigned</option>
-                      {assignableEmployees.map((emp) => {
-                        const wl = workloadMap.get(emp.id) || { openCount: 0, dueThisWeekCount: 0 };
-                        return (
-                          <option key={emp.id} value={emp.id}>
-                            {formatAssigneeOptionLabel(emp)} — {wl.openCount} open ({wl.dueThisWeekCount} due this week)
-                          </option>
-                        );
-                      })}
-                    </select>
+                <select
+                  aria-label="Task Assignee"
+                  value={newAssigneeId}
+                  onChange={(e) => {
+                    setNewAssigneeId(e.target.value);
+                    editedFields.current.add("assignee");
+                  }}
+                  className="w-full px-3 py-2 rounded-lg bg-white border border-[#E6E6E6] text-xs font-semibold text-black focus:outline-none focus:border-black"
+                >
+                  <option value="">Unassigned</option>
+                  {assignableEmployees.map((emp) => {
+                    const wl = workloadMap.get(emp.id) || { openCount: 0, dueThisWeekCount: 0 };
+                    return (
+                      <option key={emp.id} value={emp.id}>
+                        {formatAssigneeOptionLabel(emp)} — {wl.openCount} open ({wl.dueThisWeekCount} due this week)
+                      </option>
+                    );
+                  })}
+                </select>
 
-                    {/* Assignee Suggestion Chips */}
-                    {suggestedAssignees.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <span className="text-[10px] font-bold uppercase text-[#808080]">Suggested:</span>
-                        {suggestedAssignees.map((emp) => (
-                          <button
-                            key={emp.id}
-                            type="button"
-                            onClick={() => {
-                              setNewAssigneeId(emp.id);
-                              editedFields.current.add("assignee");
-                            }}
-                            className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#F5F5F5] border border-[#E6E6E6] hover:bg-[#E6E6E6] text-black cursor-pointer"
-                            title="Fewest open tasks"
-                          >
-                            {emp.full_name?.split(" ")[0] || emp.email} ({emp.openCount} open)
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </>
+                {/* Assignee Suggestion Chips */}
+                {suggestedAssignees.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold uppercase text-[#808080]">Suggested:</span>
+                    {suggestedAssignees.map((emp) => (
+                      <button
+                        key={emp.id}
+                        type="button"
+                        onClick={() => {
+                          setNewAssigneeId(emp.id);
+                          editedFields.current.add("assignee");
+                        }}
+                        className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#F5F5F5] border border-[#E6E6E6] hover:bg-[#E6E6E6] text-black cursor-pointer"
+                        title="Fewest open tasks"
+                      >
+                        {emp.full_name?.split(" ")[0] || emp.email} ({emp.openCount} open)
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
 
@@ -3833,37 +3700,19 @@ function TasksWorkspaceContent() {
                     placeholder="Task title..."
                     className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black focus:outline-none focus:border-black"
                   />
-                  {isRegularEmployee ? (
-                    <select
-                      aria-label="Initial task assignee"
-                      value={projTaskDraftAssignee}
-                      onChange={(e) => setProjTaskDraftAssignee(e.target.value)}
-                      className="max-w-[140px] px-2 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black focus:outline-none focus:border-black"
-                    >
-                      <option value="">Unassigned</option>
-                      {assignableEmployees
-                        .filter((emp) => isCurrentUserEmployee(emp))
-                        .map((emp) => (
-                          <option key={emp.id} value={emp.id}>
-                            {formatAssigneeOptionLabel(emp)}
-                          </option>
-                        ))}
-                    </select>
-                  ) : (
-                    <select
-                      aria-label="Initial task assignee"
-                      value={projTaskDraftAssignee}
-                      onChange={(e) => setProjTaskDraftAssignee(e.target.value)}
-                      className="max-w-[130px] px-2 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black focus:outline-none focus:border-black"
-                    >
-                      <option value="">Unassigned</option>
-                      {assignableEmployees.map((emp) => (
-                        <option key={emp.id} value={emp.id}>
-                          {formatAssigneeOptionLabel(emp)}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <select
+                    aria-label="Initial task assignee"
+                    value={projTaskDraftAssignee}
+                    onChange={(e) => setProjTaskDraftAssignee(e.target.value)}
+                    className="max-w-[130px] px-2 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black focus:outline-none focus:border-black"
+                  >
+                    <option value="">Unassigned</option>
+                    {assignableEmployees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {formatAssigneeOptionLabel(emp)}
+                      </option>
+                    ))}
+                  </select>
                   <input
                     type="date"
                     aria-label="Initial task due date"
@@ -4164,7 +4013,7 @@ function TasksWorkspaceContent() {
                     )}
                 </div>
 
-                {!isRegularEmployee && canReassignTask(selectedTask) ? (
+                {canReassignTask(selectedTask) && (
                   <select
                     aria-label="Reassign task"
                     value={
@@ -4188,26 +4037,6 @@ function TasksWorkspaceContent() {
                       </option>
                     ))}
                   </select>
-                ) : (
-                  isRegularEmployee &&
-                  !selectedTask.assignee_id &&
-                  selectedTask.status !== "done" &&
-                  selectedTask.status !== "cancelled" &&
-                  userId && (
-                    <button
-                      type="button"
-                      disabled={mutations.assignTask.isPending}
-                      onClick={() =>
-                        mutations.assignTask.mutate({
-                          taskId: selectedTask.id,
-                          assigneeId: userId,
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-black hover:bg-[#1A1A1A] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      Assign to me
-                    </button>
-                  )
                 )}
               </div>
 
@@ -4248,7 +4077,6 @@ function TasksWorkspaceContent() {
                   type="button"
                   disabled={mutations.deleteTask.isPending}
                   onClick={() => {
-                    if (!requireAdminDelete()) return;
                     setTaskToDelete(selectedTask);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-[#FF1493] border border-red-200 text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors"
@@ -4440,8 +4268,8 @@ function TasksWorkspaceContent() {
         </div>
       )}
 
-      {/* Bulk Delete Confirmation Modal (Admin only) */}
-      {effectiveCanDelete && bulkDeleteConfirmOpen && (
+      {/* Bulk Delete Confirmation Modal */}
+      {bulkDeleteConfirmOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs"
           onClick={(e) => {
@@ -4493,8 +4321,8 @@ function TasksWorkspaceContent() {
         </div>
       )}
 
-      {/* Single Task Delete Confirmation Modal (Admin only) */}
-      {effectiveCanDelete && taskToDelete && (
+      {/* Single Task Delete Confirmation Modal */}
+      {taskToDelete && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs"
           onClick={(e) => {
@@ -4556,8 +4384,8 @@ function TasksWorkspaceContent() {
         </div>
       )}
 
-      {/* Delete Project Confirmation Modal (Admin only) */}
-      {effectiveCanDelete && projectToDelete && (
+      {/* Delete Project Confirmation Modal */}
+      {projectToDelete && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs"
           onClick={(e) => {

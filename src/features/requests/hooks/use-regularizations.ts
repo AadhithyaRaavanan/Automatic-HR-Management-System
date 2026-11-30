@@ -49,20 +49,7 @@ export function useRegularizations() {
         .order("created_at", { ascending: false });
 
       if (error) {
-        return stored.map((row) => ({
-          id: row.id,
-          employee_id: row.employee_id,
-          employee_name: row.employee_name,
-          work_date: row.work_date,
-          requested_in: row.requested_in,
-          requested_out: row.requested_out,
-          reason: row.reason,
-          status: row.status,
-          reviewed_by: row.reviewed_by || null,
-          reviewed_at: row.reviewed_at || null,
-          review_note: row.review_note || null,
-          created_at: row.created_at,
-        }));
+        throw error;
       }
 
       return (data || []).map((row: any) => ({

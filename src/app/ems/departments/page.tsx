@@ -76,11 +76,15 @@ interface HistoryItem {
 
 export default function EmsDepartmentsPage() {
   const router = useRouter();
-  const { userRole } = useAppSession();
+  const { userRole, jobTitleName } = useAppSession();
   const [canDeleteFromServer, setCanDeleteFromServer] = React.useState(false);
-  const normalizedRole = String(userRole || "").trim().toLowerCase();
+  const compactRole = String(userRole || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const compactJobTitle = String(jobTitleName || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
   const isAdmin =
-    canDeleteFromServer || normalizedRole === "admin" || normalizedRole === "super_admin";
+    canDeleteFromServer ||
+    compactRole === "admin" ||
+    compactRole === "superadmin" ||
+    compactJobTitle === "superadmin";
   const [departments, setDepartments] = React.useState<DepartmentRecord[]>([]);
   const [activeEmployees, setActiveEmployees] = React.useState<ActiveEmployee[]>([]);
   const [designations, setDesignations] = React.useState<string[]>([]);
@@ -496,8 +500,8 @@ export default function EmsDepartmentsPage() {
                             type="button"
                             onClick={() => setDeleteDeptTarget(dept)}
                             aria-label={`Delete department ${dept.name}`}
-                            title={`Delete ${dept.name}`}
-                            className="px-2.5 py-1.5 rounded-xl bg-card border border-rose-200 hover:bg-rose-500/10 text-rose-600 text-[11px] font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                            title="Delete department"
+                            className="px-2.5 py-1.5 rounded-xl bg-card border border-red-200 hover:bg-red-50 text-red-600 text-[11px] font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shrink-0"
                           >
                             <Trash2 className="w-3 h-3 shrink-0" />
                             <span>Delete</span>
@@ -529,8 +533,8 @@ export default function EmsDepartmentsPage() {
                             type="button"
                             onClick={() => setDeleteDeptTarget(dept)}
                             aria-label={`Delete department ${dept.name}`}
-                            title={`Delete ${dept.name}`}
-                            className="px-2.5 py-1.5 rounded-xl bg-card border border-rose-200 hover:bg-rose-500/10 text-rose-600 text-[11px] font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                            title="Delete department"
+                            className="px-2.5 py-1.5 rounded-xl bg-card border border-red-200 hover:bg-red-50 text-red-600 text-[11px] font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shrink-0"
                           >
                             <Trash2 className="w-3 h-3 shrink-0" />
                             <span>Delete</span>
@@ -932,7 +936,11 @@ export default function EmsDepartmentsPage() {
 
         <ConfirmDeleteModal
           open={Boolean(deleteDeptTarget)}
-          title="Delete Department"
+          title={
+            deleteDeptTarget
+              ? `Delete "${deleteDeptTarget.name}"?`
+              : "Delete Department"
+          }
           itemName={deleteDeptTarget?.name || ""}
           itemMeta={
             deleteDeptTarget
@@ -943,7 +951,7 @@ export default function EmsDepartmentsPage() {
                 }`
               : null
           }
-          description="Deleting this department is permanent. Any assigned members, sub-departments, teams, and designations will be safely unassigned so employee profiles remain intact."
+          description="Deleting this department is permanent. Any assigned members, child subdepartments, or linked roles must be reassigned or removed before deletion."
           confirmLabel="Delete Department"
           deleting={deletingDept}
           onClose={() => {

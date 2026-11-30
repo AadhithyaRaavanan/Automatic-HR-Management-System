@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { Database } from "@/types/database.types";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient } from "@/lib/supabase/admin";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getVerifiedEmployeeBirthdays } from "@/features/notifications/birthdays";
+import { resolveSessionDateKey } from "@/features/attendance/session-intervals";
 import {
   getStoredAttendanceSessions,
   getStoredAttendanceDays,
@@ -14,13 +15,15 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const adminClient = getAdminClient() as any;
+
     // 1. Authenticate caller
     let user: any = null;
     const authHeader = request.headers.get("authorization");
 
     if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
       const token = authHeader.slice(7).trim();
-      const { data: authData, error: tokenErr } = await supabaseAdmin.auth.getUser(token);
+      const { data: authData, error: tokenErr } = await adminClient.auth.getUser(token);
       if (!tokenErr && authData?.user) {
         user = authData.user;
       }
@@ -48,7 +51,7 @@ export async function GET(request: NextRequest) {
     }
 
     // 2. Resolve caller's role
-    const { data: member } = await supabaseAdmin
+    const { data: member } = await adminClient
       .from("organization_members")
       .select("role")
       .eq("user_id", user.id)
@@ -73,7 +76,7 @@ export async function GET(request: NextRequest) {
     let managerReportIds: string[] = [];
 
     if (callerRole === "manager") {
-      const { data: callerEmp } = await (supabaseAdmin as any)
+      const { data: callerEmp } = await adminClient
         .from("employees")
         .select("id, department_id")
         .eq("id", user.id)
@@ -81,7 +84,7 @@ export async function GET(request: NextRequest) {
 
       managerDeptId = callerEmp?.department_id || null;
 
-      const { data: directReports } = await (supabaseAdmin as any)
+      const { data: directReports } = await adminClient
         .from("employees")
         .select("id")
         .eq("manager_id", user.id);
@@ -98,7 +101,7 @@ export async function GET(request: NextRequest) {
         managerReportIds.includes(requestedEmpId) ||
         (managerDeptId &&
           (
-            await (supabaseAdmin as any)
+            await adminClient
               .from("employees")
               .select("department_id")
               .eq("id", requestedEmpId)
@@ -114,48 +117,77 @@ export async function GET(request: NextRequest) {
 
     const targetEmpId = requestedEmpId;
 
-    // 6. Build date range for the month
+    // 6. Build date range for the month (pad +/- 1 day on raw work_date query to avoid UTC boundary misses)
     const daysInMonth = new Date(year, month, 0).getDate();
     const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
     const endDate = `${year}-${String(month).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
+    const paddedStart = new Date(Date.UTC(year, month - 1, 0)).toISOString().slice(0, 10);
+    const paddedEnd = new Date(Date.UTC(year, month - 1, daysInMonth + 1)).toISOString().slice(0, 10);
 
-    // 7. Fetch holidays, days, sessions, target employee info, and accessible list in parallel
-    const [holRes, daysRes, sessRes, targetEmpRes] = await Promise.all([
-      (supabaseAdmin as any)
+    // 7. Fetch holidays, days, month sessions, open sessions, and target employee info in parallel
+    const [holRes, daysRes, sessRes, openSessRes, targetEmpRes] = await Promise.all([
+      adminClient
         .from("holidays")
         .select("date, name, local_name, region")
         .eq("is_active", true)
         .gte("date", startDate)
         .lte("date", endDate),
-      (supabaseAdmin as any)
+      adminClient
         .from("attendance_days")
         .select("work_date, status, total_minutes, is_late, locked")
         .eq("employee_id", targetEmpId)
         .gte("work_date", startDate)
         .lte("work_date", endDate),
-      (supabaseAdmin as any)
+      adminClient
         .from("attendance_sessions")
-        .select("id, work_date, check_in_at, check_out_at, source")
+        .select("id, employee_id, work_date, check_in_at, check_out_at, source, note")
         .eq("employee_id", targetEmpId)
-        .gte("work_date", startDate)
-        .lte("work_date", endDate)
+        .gte("work_date", paddedStart)
+        .lte("work_date", paddedEnd)
         .order("check_in_at", { ascending: true }),
-      (supabaseAdmin as any)
-        .from("employees")
-        .select(`
-          id,
-          full_name,
-          email,
-          avatar_url,
-          timezone,
-          work_mode,
-          department_id,
-          job_title_id,
-          departments:department_id(name),
-          job_titles:job_title_id(title_name)
-        `)
-        .eq("id", targetEmpId)
-        .maybeSingle(),
+      adminClient
+        .from("attendance_sessions")
+        .select("id, employee_id, work_date, check_in_at, check_out_at, source, note")
+        .eq("employee_id", targetEmpId)
+        .is("check_out_at", null)
+        .order("check_in_at", { ascending: true }),
+      (async () => {
+        const ext = await adminClient
+          .from("employees")
+          .select(`
+            id,
+            full_name,
+            email,
+            avatar_url,
+            timezone,
+            shift_start_time,
+            shift_end_time,
+            work_mode,
+            department_id,
+            job_title_id,
+            departments:department_id(name),
+            job_titles:job_title_id(title_name)
+          `)
+          .eq("id", targetEmpId)
+          .maybeSingle();
+        if (!ext.error) return ext;
+        return await adminClient
+          .from("employees")
+          .select(`
+            id,
+            full_name,
+            email,
+            avatar_url,
+            timezone,
+            work_mode,
+            department_id,
+            job_title_id,
+            departments:department_id(name),
+            job_titles:job_title_id(title_name)
+          `)
+          .eq("id", targetEmpId)
+          .maybeSingle();
+      })(),
     ]);
 
     // 8. Fetch list of accessible employees for the selector dropdown
@@ -169,8 +201,7 @@ export async function GET(request: NextRequest) {
     }> = [];
 
     if (callerRole === "admin" || callerRole === "hr") {
-      // Admin and HR can see EVERYONE in the organization
-      const { data: allEmps } = await (supabaseAdmin as any)
+      const { data: allEmps } = await adminClient
         .from("employees")
         .select(`
           id,
@@ -183,7 +214,7 @@ export async function GET(request: NextRequest) {
         .eq("status", "active")
         .order("full_name", { ascending: true });
 
-      const { data: allRoles } = await (supabaseAdmin as any)
+      const { data: allRoles } = await adminClient
         .from("organization_members")
         .select("user_id, role");
 
@@ -201,8 +232,7 @@ export async function GET(request: NextRequest) {
         job_title: e.job_titles?.title_name || "Employee",
       }));
     } else if (callerRole === "manager") {
-      // Manager can see their team members (reports / department) + themselves
-      let managerQuery = (supabaseAdmin as any)
+      let managerQuery = adminClient
         .from("employees")
         .select(`
           id,
@@ -232,9 +262,41 @@ export async function GET(request: NextRequest) {
       }));
     }
 
-    // 9. Demo mode fallback or merge
+    const targetEmpData = targetEmpRes.data || {
+      id: targetEmpId,
+      full_name: user.user_metadata?.full_name || user.email || "Employee",
+      email: user.email || "",
+      department: "General",
+      job_title: "Employee",
+      timezone: "Asia/Kolkata",
+    };
+
+    const effectiveTimezone =
+      targetEmpData.timezone && targetEmpData.timezone !== "UTC"
+        ? targetEmpData.timezone
+        : "Asia/Kolkata";
+
+    // Merge month sessions + open sessions, normalize date key in target timezone, deduplicate by id
+    const seenSessionIds = new Set<string>();
+    const rawSessions = [...(sessRes.data || []), ...(openSessRes.data || [])];
     let days = daysRes.data || [];
-    let sessions = sessRes.data || [];
+    let sessions: any[] = [];
+    for (const s of rawSessions) {
+      if (!s?.id || seenSessionIds.has(s.id)) continue;
+      seenSessionIds.add(s.id);
+      const resolvedDateKey = resolveSessionDateKey(
+        s,
+        effectiveTimezone,
+        (targetEmpData as any).shift_start_time,
+        (targetEmpData as any).shift_end_time
+      );
+      if (resolvedDateKey >= startDate && resolvedDateKey <= endDate) {
+        sessions.push({
+          ...s,
+          work_date: resolvedDateKey,
+        });
+      }
+    }
     let holidays = holRes.data || [];
 
     if (isDemoModeEnabled()) {
@@ -253,15 +315,6 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const targetEmpData = targetEmpRes.data || {
-      id: targetEmpId,
-      full_name: user.user_metadata?.full_name || user.email || "Employee",
-      email: user.email || "",
-      department: "General",
-      job_title: "Employee",
-      timezone: "Asia/Kolkata",
-    };
-
     // 10. Fetch birthdays of verified employees for this month
     const allBirthdays = await getVerifiedEmployeeBirthdays();
     const birthdays = allBirthdays.filter((b) => b.birthMonth === month);
@@ -273,7 +326,9 @@ export async function GET(request: NextRequest) {
         email: targetEmpData.email,
         department: targetEmpData.departments?.name || targetEmpData.department || "General",
         job_title: targetEmpData.job_titles?.title_name || targetEmpData.job_title || "Employee",
-        timezone: targetEmpData.timezone || "Asia/Kolkata",
+        timezone: effectiveTimezone,
+        shift_start_time: (targetEmpData as any).shift_start_time || "09:00:00",
+        shift_end_time: (targetEmpData as any).shift_end_time || "17:00:00",
       },
       days,
       sessions,

@@ -9,6 +9,11 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { StatCard } from "@/features/attendance/components/stat-card";
 import { RequestModal } from "@/features/requests/components/request-modal";
 import { useSubmitRegularization } from "@/features/requests/hooks/use-regularizations";
+import { useOptionalAttendanceContext } from "@/features/attendance/context/attendance-context";
+import {
+  computeSessionWorkedMinutes,
+  resolveSessionDateKey,
+} from "@/features/attendance/session-intervals";
 import { createClient } from "@/lib/supabase/client";
 import { formatDurationMinutes, formatTimeInTimezone, getEmployeeWorkDate } from "@/lib/date/timezone";
 import { getTamilMonthInfo, resolveTamilHolidayName } from "@/lib/date/holidays-tn";
@@ -68,6 +73,7 @@ const MONTH_NAMES = [
 
 function AttendanceCalendarContent() {
   const { userId, timezone } = useAppSession();
+  const attendanceCtx = useOptionalAttendanceContext();
   const supabase = React.useMemo(() => createClient(), []);
   const now = new Date();
   const [selectedMonth, setSelectedMonth] = React.useState(now.getMonth() + 1);
@@ -82,8 +88,14 @@ function AttendanceCalendarContent() {
     job_title?: string;
   }>>([]);
   const [targetEmployee, setTargetEmployee] = React.useState<any>(null);
-  const [monthDays, setMonthDays] = React.useState<CalendarDayRow[]>([]);
+  const [rawCalendarPayload, setRawCalendarPayload] = React.useState<{
+    days: any[];
+    sessions: any[];
+    holidays: any[];
+    birthdays: any[];
+  }>({ days: [], sessions: [], holidays: [], birthdays: [] });
   const [loading, setLoading] = React.useState(true);
+  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
   const [selectedDayKey, setSelectedDayKey] = React.useState<string>(() =>
     getEmployeeWorkDate(timezone || "Asia/Kolkata")
   );
@@ -92,16 +104,12 @@ function AttendanceCalendarContent() {
 
   const loadMonthData = React.useCallback(async () => {
     setLoading(true);
-    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
-    const start = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-01`;
-
-    let daysMap = new Map<string, any>();
-    let sessByDate = new Map<string, any[]>();
-    let holidayByDate = new Map<string, any>();
-    let birthdayByDay = new Map<number, Array<{ id: string; name: string }>>();
+    let daysList: any[] = [];
+    let sessList: any[] = [];
+    let holidayList: any[] = [];
+    let birthdayList: any[] = [];
 
     try {
-      // Fetch from multi-employee calendar API with RBAC support
       const qParams = new URLSearchParams({
         month: String(selectedMonth),
         year: String(selectedYear),
@@ -110,7 +118,9 @@ function AttendanceCalendarContent() {
         qParams.set("employeeId", selectedEmployeeId);
       }
 
-      const res = await fetch(`/api/attendance/calendar?${qParams.toString()}`);
+      const res = await fetch(`/api/attendance/calendar?${qParams.toString()}`, {
+        cache: "no-store",
+      });
       if (res.ok) {
         const calData = await res.json();
         if (calData.targetEmployee) {
@@ -119,113 +129,26 @@ function AttendanceCalendarContent() {
         if (Array.isArray(calData.accessibleEmployees)) {
           setAccessibleEmployees(calData.accessibleEmployees);
         }
-
-        for (const h of calData.holidays || []) {
-          holidayByDate.set(h.date, {
-            ...h,
-            local_name: resolveTamilHolidayName(h.name, h.local_name),
-          });
-        }
-        for (const b of calData.birthdays || []) {
-          const list = birthdayByDay.get(b.birthDay) || [];
-          list.push({ id: b.employeeId, name: b.fullName });
-          birthdayByDay.set(b.birthDay, list);
-        }
-        for (const d of calData.days || []) {
-          daysMap.set(d.work_date, d);
-        }
-        for (const s of calData.sessions || []) {
-          const list = sessByDate.get(s.work_date) || [];
-          list.push(s);
-          sessByDate.set(s.work_date, list);
-        }
+        daysList = calData.days || [];
+        sessList = calData.sessions || [];
+        holidayList = calData.holidays || [];
+        birthdayList = calData.birthdays || [];
       }
     } catch {
       // fallback
     }
 
-    // Merge stored demo sessions & days only if in demo mode
-    if (isDemoModeEnabled()) {
-      const storedSessions = getStoredAttendanceSessions();
-      const storedDays = getStoredAttendanceDays();
-
-      for (const d of storedDays) {
-        if (!daysMap.has(d.work_date)) {
-          daysMap.set(d.work_date, d);
-        }
-      }
-      for (const s of storedSessions) {
-        const list = sessByDate.get(s.work_date) || [];
-        if (!list.some((existing) => existing.id === s.id)) {
-          list.push(s);
-          sessByDate.set(s.work_date, list);
-        }
-      }
-    }
-
-    const built: CalendarDayRow[] = [];
-    for (let i = 1; i <= daysInMonth; i++) {
-      const d = new Date(selectedYear, selectedMonth - 1, i);
-      const dow = d.getDay();
-      const dateKey = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-${String(i).padStart(2, "0")}`;
-      const dbDay = daysMap.get(dateKey);
-      const dbHoliday = holidayByDate.get(dateKey);
-      const daySessions = (sessByDate.get(dateKey) || []).map((s: any) => {
-        const dur = s.check_out_at
-          ? Math.max(
-              0,
-              Math.round(
-                (new Date(s.check_out_at).getTime() - new Date(s.check_in_at).getTime()) /
-                  60000
-              )
-            )
-          : 0;
-        return {
-          id: s.id,
-          checkIn: s.check_in_at,
-          checkOut: s.check_out_at,
-          duration: dur,
-          source: (s.source || "web") as SessionSource,
-        };
-      });
-
-      const isSunday = dow === 0;
-      let dayStatus: AttendanceDayStatus | "unrecorded" = "unrecorded";
-
-      if (dbHoliday) {
-        dayStatus = "holiday";
-      } else if (isSunday) {
-        dayStatus = "weekend";
-      } else if (dbDay?.status && dbDay.status !== "absent") {
-        dayStatus = dbDay.status as AttendanceDayStatus;
-      } else if (daySessions.length > 0) {
-        dayStatus = (dbDay?.status || "present") as AttendanceDayStatus;
-      } else {
-        dayStatus = "unrecorded";
-      }
-
-      const dayBirthdays = birthdayByDay.get(i) || [];
-
-      built.push({
-        dateKey,
-        dayNumber: i,
-        status: dayStatus,
-        totalMinutes: dbDay?.total_minutes || 0,
-        isLate: Boolean(dbDay?.is_late),
-        locked: Boolean(dbDay?.locked),
-        holidayName: dbHoliday?.name,
-        holidayLocalName: dbHoliday?.local_name,
-        holidayRegion: dbHoliday?.region,
-        birthdays: dayBirthdays,
-        sessions: daySessions,
-      });
-    }
-
-    setMonthDays(built);
+    setRawCalendarPayload({
+      days: daysList,
+      sessions: sessList,
+      holidays: holidayList,
+      birthdays: birthdayList,
+    });
+    setNowMs(Date.now());
     setSelectedDayKey((prev) =>
       prev.startsWith(`${selectedYear}-${String(selectedMonth).padStart(2, "0")}`)
         ? prev
-        : built[0]?.dateKey || start
+        : `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-01`
     );
     setLoading(false);
   }, [selectedYear, selectedMonth, selectedEmployeeId]);
@@ -238,6 +161,151 @@ function AttendanceCalendarContent() {
       window.removeEventListener("remotehr_storage_change", handleStorageChange);
     };
   }, [loadMonthData]);
+
+  const effectiveTz = React.useMemo(() => {
+    const tz = targetEmployee?.timezone || timezone || "Asia/Kolkata";
+    return tz === "UTC" ? "Asia/Kolkata" : tz;
+  }, [targetEmployee?.timezone, timezone]);
+
+  const isViewingSelf = !selectedEmployeeId || selectedEmployeeId === userId;
+  const activeDashboardSession = isViewingSelf ? attendanceCtx?.activeSession || null : null;
+
+  const hasAnyOpenSession = React.useMemo(() => {
+    if (activeDashboardSession && !activeDashboardSession.check_out_at) return true;
+    return rawCalendarPayload.sessions.some((s: any) => !s.check_out_at);
+  }, [activeDashboardSession, rawCalendarPayload.sessions]);
+
+  React.useEffect(() => {
+    if (!hasAnyOpenSession) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [hasAnyOpenSession]);
+
+  const monthDays: CalendarDayRow[] = React.useMemo(() => {
+    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
+    const daysMap = new Map<string, any>();
+    const sessByDate = new Map<string, any[]>();
+    const holidayByDate = new Map<string, any>();
+    const birthdayByDay = new Map<number, Array<{ id: string; name: string }>>();
+    const shiftStart = targetEmployee?.shift_start_time || attendanceCtx?.data?.shiftStartTime;
+    const shiftEnd = targetEmployee?.shift_end_time || attendanceCtx?.data?.shiftEndTime;
+
+    for (const h of rawCalendarPayload.holidays) {
+      holidayByDate.set(h.date, {
+        ...h,
+        local_name: resolveTamilHolidayName(h.name, h.local_name),
+      });
+    }
+    for (const b of rawCalendarPayload.birthdays) {
+      const list = birthdayByDay.get(b.birthDay) || [];
+      list.push({ id: b.employeeId, name: b.fullName });
+      birthdayByDay.set(b.birthDay, list);
+    }
+    for (const d of rawCalendarPayload.days) {
+      daysMap.set(d.work_date, d);
+    }
+
+    const seenIds = new Set<string>();
+    const combinedSessions = [...rawCalendarPayload.sessions];
+    if (activeDashboardSession) {
+      combinedSessions.push(activeDashboardSession);
+    }
+    if (isViewingSelf && Array.isArray(attendanceCtx?.data?.sessions)) {
+      combinedSessions.push(...attendanceCtx.data.sessions);
+    }
+
+    for (const s of combinedSessions) {
+      if (!s?.id || seenIds.has(s.id)) continue;
+      seenIds.add(s.id);
+      const dateKey = resolveSessionDateKey(s, effectiveTz, shiftStart, shiftEnd);
+      const list = sessByDate.get(dateKey) || [];
+      list.push(s);
+      sessByDate.set(dateKey, list);
+    }
+
+    if (isDemoModeEnabled()) {
+      for (const d of getStoredAttendanceDays()) {
+        if (!daysMap.has(d.work_date)) daysMap.set(d.work_date, d);
+      }
+      for (const s of getStoredAttendanceSessions()) {
+        const dateKey = resolveSessionDateKey(s, effectiveTz, shiftStart, shiftEnd);
+        const list = sessByDate.get(dateKey) || [];
+        if (!list.some((existing) => existing.id === s.id)) {
+          list.push(s);
+          sessByDate.set(dateKey, list);
+        }
+      }
+    }
+
+    const built: CalendarDayRow[] = [];
+    for (let i = 1; i <= daysInMonth; i++) {
+      const d = new Date(selectedYear, selectedMonth - 1, i);
+      const dow = d.getDay();
+      const dateKey = `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-${String(i).padStart(2, "0")}`;
+      const dbDay = daysMap.get(dateKey);
+      const dbHoliday = holidayByDate.get(dateKey);
+
+      const daySessions = (sessByDate.get(dateKey) || []).map((s: any) => ({
+        id: s.id,
+        checkIn: s.check_in_at,
+        checkOut: s.check_out_at,
+        duration: computeSessionWorkedMinutes(s, nowMs),
+        source: (s.source || "web") as SessionSource,
+      }));
+
+      const computedSessionTotal = daySessions.reduce((acc, s) => acc + (s.duration || 0), 0);
+      const hasOpenOnDay = daySessions.some((s) => !s.checkOut);
+      const totalMinutes = hasOpenOnDay
+        ? Math.max(dbDay?.total_minutes || 0, computedSessionTotal)
+        : dbDay?.total_minutes || computedSessionTotal;
+
+      const isSunday = dow === 0;
+      let dayStatus: AttendanceDayStatus | "unrecorded" = "unrecorded";
+
+      if (dbHoliday) {
+        dayStatus = "holiday";
+      } else if (isSunday) {
+        dayStatus = "weekend";
+      } else if (dbDay?.status && dbDay.status !== "absent") {
+        dayStatus = dbDay.status as AttendanceDayStatus;
+      } else if (daySessions.length > 0) {
+        dayStatus = "present";
+      } else {
+        dayStatus = "unrecorded";
+      }
+
+      built.push({
+        dateKey,
+        dayNumber: i,
+        status: dayStatus,
+        totalMinutes,
+        isLate: Boolean(dbDay?.is_late),
+        locked: Boolean(dbDay?.locked),
+        holidayName: dbHoliday?.name,
+        holidayLocalName: dbHoliday?.local_name,
+        holidayRegion: dbHoliday?.region,
+        birthdays: birthdayByDay.get(i) || [],
+        sessions: daySessions,
+      });
+    }
+    return built;
+  }, [
+    selectedYear,
+    selectedMonth,
+    rawCalendarPayload,
+    activeDashboardSession,
+    attendanceCtx?.data?.sessions,
+    attendanceCtx?.data?.shiftStartTime,
+    attendanceCtx?.data?.shiftEndTime,
+    isViewingSelf,
+    effectiveTz,
+    targetEmployee?.shift_start_time,
+    targetEmployee?.shift_end_time,
+    nowMs,
+  ]);
 
   const selectedDay =
     monthDays.find((d) => d.dateKey === selectedDayKey) || monthDays[0];
@@ -604,27 +672,46 @@ function AttendanceCalendarContent() {
 
               {selectedDay.sessions.length > 0 ? (
                 <div className="space-y-2 mb-4">
-                  {selectedDay.sessions.map((sess) => (
-                    <div
-                      key={sess.id}
-                      className="p-3 rounded-lg bg-white border border-[#E6E6E6] flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <span className="font-semibold text-black block font-mono">
-                          {formatTimeInTimezone(sess.checkIn, timezone || "UTC", "hh:mm a")} -{" "}
-                          {sess.checkOut
-                            ? formatTimeInTimezone(sess.checkOut, timezone || "UTC", "hh:mm a")
-                            : "Open"}
-                        </span>
-                        <span className="text-[10px] text-[#808080] capitalize">
-                          Source: {sess.source}
+                  {selectedDay.sessions.map((sess) => {
+                    const isActiveSession = !sess.checkOut;
+                    const checkInStr = formatTimeInTimezone(
+                      sess.checkIn,
+                      effectiveTz,
+                      "hh:mm a"
+                    );
+                    return (
+                      <div
+                        key={sess.id}
+                        className="p-3 rounded-lg bg-white border border-[#E6E6E6] flex items-center justify-between text-xs gap-2"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-black flex items-center gap-1.5 font-mono">
+                            {isActiveSession ? (
+                              <>
+                                <span>In: {checkInStr} → Active</span>
+                                <span className="inline-block w-2 h-2 rounded-full bg-[#B7FF00] border border-black/20 shrink-0" />
+                              </>
+                            ) : (
+                              <>
+                                {checkInStr} -{" "}
+                                {formatTimeInTimezone(
+                                  sess.checkOut as string,
+                                  effectiveTz,
+                                  "hh:mm a"
+                                )}
+                              </>
+                            )}
+                          </span>
+                          <span className="text-[10px] text-[#808080] capitalize">
+                            Source: {sess.source}
+                          </span>
+                        </div>
+                        <span className="font-bold text-black font-mono shrink-0">
+                          {formatDurationMinutes(sess.duration)}
                         </span>
                       </div>
-                      <span className="font-bold text-black font-mono">
-                        {formatDurationMinutes(sess.duration)}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <EmptyState
