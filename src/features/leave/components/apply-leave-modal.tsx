@@ -8,6 +8,7 @@ import { format, parseISO } from "date-fns";
 import { AlertCircle, Calendar, Check, Info } from "lucide-react";
 import { countWorkingDaysBetween } from "@/lib/date/working-days";
 import { createClient } from "@/lib/supabase/client";
+import { useAppSession } from "@/components/shell/app-shell";
 
 interface ApplyLeaveModalProps {
   open: boolean;
@@ -16,8 +17,12 @@ interface ApplyLeaveModalProps {
 
 export function ApplyLeaveModal({ open, onOpenChange }: ApplyLeaveModalProps) {
   const supabase = React.useMemo(() => createClient(), []);
+  const { userId, organizationId } = useAppSession();
   const { data: leaveTypes = [] } = useLeaveTypes();
-  const { data: balances = [] } = useLeaveBalances();
+  const { data: balances = [] } = useLeaveBalances(userId || undefined, {
+    selfOnly: true,
+    organizationId,
+  });
   const { data: policies = [] } = useLeavePolicies();
   const requestLeaveMutation = useRequestLeave();
 

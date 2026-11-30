@@ -458,7 +458,7 @@ export function AppShell({
     <SidebarProvider>
       <AppSessionContext.Provider value={{ ...sessionState, userRole }}>
         <div
-          className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#000000] flex flex-col md:flex-row transition-colors duration-300 relative"
+          className="min-h-screen w-full max-w-full overflow-x-clip bg-[#000000] flex flex-col md:flex-row transition-colors duration-300 relative"
           suppressHydrationWarning
         >
           {/* Left Docked Curved Sidebar */}
@@ -467,7 +467,7 @@ export function AppShell({
           </div>
 
           {/* Main Full-Width Application Area */}
-          <div className="flex-1 min-w-0 w-full max-w-full overflow-x-hidden flex flex-col bg-[#F5F5F5] md:rounded-l-[28px] my-0 md:my-2 mr-0 md:mr-2 p-4 sm:p-6 md:p-8 min-h-[calc(100vh-16px)]">
+          <div className="flex-1 min-w-0 w-full max-w-full overflow-x-clip flex flex-col bg-[#F5F5F5] md:rounded-l-[28px] my-0 md:my-2 mr-0 md:mr-2 p-4 sm:p-6 md:p-8 min-h-[calc(100vh-16px)]">
             <TopNavBar
               userRole={userRole}
               onPrimaryAction={onPrimaryAction}

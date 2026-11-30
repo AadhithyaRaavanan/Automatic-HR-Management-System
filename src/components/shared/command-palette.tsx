@@ -129,6 +129,24 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
     };
   }, [open, onOpenChange, router]);
 
+  // Close Command Palette cleanly on Escape even while Command.Input is focused
+  React.useEffect(() => {
+    if (!open) return;
+
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenChange(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleEscape, true);
+    return () => {
+      window.removeEventListener("keydown", handleEscape, true);
+    };
+  }, [open, onOpenChange]);
+
   if (!open) return null;
 
   const navigate = (url: string) => {
@@ -151,12 +169,20 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in-0">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in-0"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onOpenChange(false);
+        }
+      }}
+    >
       <div
         className="w-full max-w-lg bg-card rounded-xl shadow-float border border-border-light overflow-hidden flex flex-col"
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        onClick={(e) => e.stopPropagation()}
       >
         <Command className="flex flex-col w-full">
           <div className="flex items-center px-4 py-3.5 border-b border-border-light">
@@ -164,11 +190,19 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
             <Command.Input
               autoFocus
               placeholder="Search actions or type a command..."
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onOpenChange(false);
+                }
+              }}
               className="w-full bg-transparent text-sm font-medium text-text-primary placeholder:text-text-tertiary focus:outline-none"
             />
             <button
               type="button"
               onClick={() => onOpenChange(false)}
+              aria-label="Close command palette"
               className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -440,9 +474,13 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
 
           <div className="p-3 bg-card-subtle border-t border-border-light flex items-center justify-between text-[11px] text-text-tertiary">
             <span>Use ↑↓ to navigate, ↵ to select</span>
-            <span className="font-mono bg-card px-1.5 py-0.5 rounded border border-border-light">
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className="font-mono bg-card px-1.5 py-0.5 rounded border border-border-light hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
+            >
               ESC to close
-            </span>
+            </button>
           </div>
         </Command>
       </div>

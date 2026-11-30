@@ -12,6 +12,7 @@ import {
 } from "../types";
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
+import { deduplicateLeaveBalances } from "../leave-balances";
 
 const mockLeaveTypes: LeaveType[] = [
   { id: "00000000-0000-0000-0000-000000000001", organization_id: "00000000-0000-0000-0000-000000000001", name: "Casual Leave", code: "CL", is_paid: true, is_active: true },
@@ -69,11 +70,33 @@ export function useLeavePolicies() {
   });
 }
 
-export function useLeaveBalances(employeeId?: string) {
+export function useLeaveBalances(
+  employeeId?: string,
+  options?: { selfOnly?: boolean; organizationId?: string | null }
+) {
   const supabase = createClient();
+  const selfOnly = Boolean(options?.selfOnly);
+  const organizationId = options?.organizationId || undefined;
+
   return useQuery<LeaveBalance[]>({
-    queryKey: ["leave-balances", employeeId],
+    queryKey: ["leave-balances", employeeId || null, selfOnly ? "self" : "all", organizationId || null],
     queryFn: async () => {
+      let targetEmployeeId = employeeId;
+      let targetOrgId = organizationId;
+
+      if (selfOnly && !targetEmployeeId && !isDemoModeEnabled()) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        targetEmployeeId =
+          session?.user?.id ||
+          (await supabase.auth.getUser().catch(() => null))?.data?.user?.id ||
+          undefined;
+        if (!targetEmployeeId) {
+          return [];
+        }
+      }
+
       let query = supabase
         .from("leave_balances")
         .select(`
@@ -81,8 +104,11 @@ export function useLeaveBalances(employeeId?: string) {
           leave_types:leave_type_id (*)
         `);
 
-      if (employeeId) {
-        query = query.eq("employee_id", employeeId);
+      if (targetEmployeeId) {
+        query = query.eq("employee_id", targetEmployeeId);
+      }
+      if (targetOrgId) {
+        query = query.eq("organization_id", targetOrgId);
       }
 
       if (isDemoModeEnabled()) {
@@ -98,7 +124,7 @@ export function useLeaveBalances(employeeId?: string) {
           {
             id: "bal-1",
             organization_id: "00000000-0000-0000-0000-000000000001",
-            employee_id: employeeId || "demo-emp",
+            employee_id: targetEmployeeId || "demo-emp",
             leave_type_id: mockLeaveTypes[0].id,
             allocated: 12,
             used: usedByType.get(mockLeaveTypes[0].id) || 0,
@@ -111,7 +137,7 @@ export function useLeaveBalances(employeeId?: string) {
           {
             id: "bal-2",
             organization_id: "00000000-0000-0000-0000-000000000001",
-            employee_id: employeeId || "demo-emp",
+            employee_id: targetEmployeeId || "demo-emp",
             leave_type_id: mockLeaveTypes[1].id,
             allocated: 10,
             used: usedByType.get(mockLeaveTypes[1].id) || 0,
@@ -124,7 +150,7 @@ export function useLeaveBalances(employeeId?: string) {
           {
             id: "bal-3",
             organization_id: "00000000-0000-0000-0000-000000000001",
-            employee_id: employeeId || "demo-emp",
+            employee_id: targetEmployeeId || "demo-emp",
             leave_type_id: mockLeaveTypes[2].id,
             allocated: 15,
             used: usedByType.get(mockLeaveTypes[2].id) || 0,
@@ -139,7 +165,10 @@ export function useLeaveBalances(employeeId?: string) {
 
       const { data, error } = await query;
       if (error) throw error;
-      return (data || []) as LeaveBalance[];
+      const rows = ((data || []) as LeaveBalance[]).filter(
+        (row) => row.leave_types?.is_active !== false
+      );
+      return selfOnly || targetEmployeeId ? deduplicateLeaveBalances(rows) : rows;
     },
   });
 }
@@ -178,11 +207,31 @@ function saveDemoRequests(requests: LeaveRequest[]) {
   } catch {}
 }
 
-export function useLeaveRequests(status?: string) {
+export function useLeaveRequests(
+  status?: string,
+  options?: { selfOnly?: boolean; employeeId?: string | null }
+) {
   const supabase = createClient();
+  const selfOnly = Boolean(options?.selfOnly);
+  const employeeId = options?.employeeId || undefined;
+
   return useQuery<LeaveRequest[]>({
-    queryKey: ["leave-requests", status],
+    queryKey: ["leave-requests", status, selfOnly ? "self" : "all", employeeId || null],
     queryFn: async () => {
+      let targetEmployeeId = employeeId;
+      if (selfOnly && !targetEmployeeId && !isDemoModeEnabled()) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        targetEmployeeId =
+          session?.user?.id ||
+          (await supabase.auth.getUser().catch(() => null))?.data?.user?.id ||
+          undefined;
+        if (!targetEmployeeId) {
+          return [];
+        }
+      }
+
       let query = supabase
         .from("leave_requests")
         .select(`
@@ -191,6 +240,10 @@ export function useLeaveRequests(status?: string) {
           employees:employee_id (id, full_name, email, department_id)
         `)
         .order("created_at", { ascending: false });
+
+      if (targetEmployeeId) {
+        query = query.eq("employee_id", targetEmployeeId);
+      }
 
       if (status && status !== "all") {
         query = query.eq("status", status);

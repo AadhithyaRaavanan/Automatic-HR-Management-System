@@ -223,11 +223,11 @@ export function CurvedSidebar({
   return (
     <aside
       className={cn(
-        "sticky top-0 left-0 hidden md:flex flex-col justify-between py-4 h-screen max-h-screen bg-[#000000] text-white select-none shrink-0 z-40 overflow-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:w-0 [&::-webkit-scrollbar]:h-0",
+        "sticky top-0 left-0 hidden md:flex flex-col justify-between py-4 h-screen max-h-screen bg-[#000000] text-white select-none shrink-0 z-40 overflow-y-hidden [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:w-0 [&::-webkit-scrollbar]:h-0",
         transitionsEnabled && "transition-[width,padding] duration-200 ease-in-out",
         isCollapsed
-          ? "w-[72px] px-2 items-center"
-          : "w-[260px] px-3.5 items-stretch",
+          ? "w-[72px] min-w-[72px] px-2 items-center overflow-x-visible"
+          : "w-[260px] min-w-[260px] px-4 items-stretch overflow-x-clip",
         className
       )}
       aria-label="Sidebar navigation"
@@ -471,7 +471,7 @@ export function CurvedSidebar({
           </>
         ) : (
           <>
-            <div className="flex items-center justify-between p-1.5 rounded-lg bg-[#1A1A1A] border border-[#262626]">
+            <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#1A1A1A] border border-[#262626] w-full min-w-0">
               {session.isLoaded && session.fullName ? (
                 <Link
                   href="/profile"
@@ -510,7 +510,7 @@ export function CurvedSidebar({
               </button>
             </div>
 
-            <div className="text-[10px] text-[#808080] text-center pt-1 font-sans">
+            <div className="text-[10px] text-[#808080] text-center pt-1 px-1 font-sans leading-normal">
               Press {isMac ? "⌘B" : "Ctrl+B"} to collapse
             </div>
           </>
