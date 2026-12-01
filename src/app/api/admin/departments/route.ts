@@ -4,7 +4,7 @@ import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
 import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 import { getSupabaseAdminConfigError } from "@/lib/supabase/admin-config";
 import { createClient } from "@/lib/supabase/server";
-import { isDemoModeEnabled } from "@/lib/config/demo";
+import { isMissingColumnError } from "@/features/admin/department-members";
 
 async function safeDbOp(op: PromiseLike<{ error?: any }>): Promise<{ error?: any }> {
   try {
@@ -18,11 +18,17 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
+    const adminConfigError = getSupabaseAdminConfigError();
+    if (adminConfigError) {
+      return NextResponse.json({ departments: [], error: adminConfigError }, { status: 500 });
+    }
+
+    const adminReader = getAdminClient() as any;
     const authHeader = request.headers.get("Authorization");
     let user = null;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       const token = authHeader.replace("Bearer ", "").trim();
-      const { data: userData } = await supabaseAdmin.auth.getUser(token);
+      const { data: userData } = await adminReader.auth.getUser(token);
       user = userData?.user || null;
     }
     if (!user) {
@@ -35,14 +41,14 @@ export async function GET(request: NextRequest) {
 
     let orgId: string | null = null;
     let userRole = "employee";
-    const adminReader = getAdminClient() as any;
     if (user) {
-      const { data: member } = await adminReader
+      const { data: memberRows } = await adminReader
         .from("organization_members")
         .select("organization_id, role, status")
         .eq("user_id", user.id)
         .eq("status", "active")
-        .maybeSingle();
+        .limit(1);
+      const member = Array.isArray(memberRows) ? memberRows[0] : memberRows;
       if (member?.organization_id) orgId = member.organization_id;
       let rawRole =
         member?.role ||
@@ -64,6 +70,17 @@ export async function GET(request: NextRequest) {
         } catch {}
       }
 
+      if (!orgId) {
+        try {
+          const { data: empOrgRow } = await adminReader
+            .from("employees")
+            .select("organization_id")
+            .eq("id", user.id)
+            .maybeSingle();
+          if (empOrgRow?.organization_id) orgId = empOrgRow.organization_id;
+        } catch {}
+      }
+
       const compactRole = String(rawRole).trim().toLowerCase().replace(/[\s_-]+/g, "");
       userRole = compactRole === "superadmin" || compactRole === "admin" ? "admin" : String(rawRole).trim().toLowerCase();
     }
@@ -74,7 +91,7 @@ export async function GET(request: NextRequest) {
 
     let managerDeptId: string | null = null;
     if (userRole === "manager" && user) {
-      const { data: empRecord } = await (supabaseAdmin as any)
+      const { data: empRecord } = await adminReader
         .from("employees")
         .select("department_id")
         .eq("id", user.id)
@@ -86,8 +103,8 @@ export async function GET(request: NextRequest) {
       orgId = "00000000-0000-0000-0000-000000000001";
     }
 
-    // 1. Fetch departments
-    let deptsQuery = (supabaseAdmin as any)
+    // 1. Fetch departments scoped to org
+    let deptsQuery = adminReader
       .from("departments")
       .select("id, name, code, parent_department_id, department_head_id, created_at")
       .eq("organization_id", orgId)
@@ -100,34 +117,68 @@ export async function GET(request: NextRequest) {
     const { data: depts, error: deptsErr } = await deptsQuery;
 
     if (deptsErr) {
-      return NextResponse.json({ departments: [] });
+      return NextResponse.json({ departments: [], error: deptsErr.message }, { status: 500 });
     }
 
-    // 2. Fetch employees for headcount & head names & designations
-    const { data: emps } = await (supabaseAdmin as any)
+    // 2. Fetch active employees scoped to org for accurate headcount, head names, and member list
+    let empsRes = await adminReader
       .from("employees")
       .select("id, full_name, email, department_id, job_titles:job_title_id(title_name)")
+      .eq("organization_id", orgId)
       .eq("status", "active");
 
+    if (empsRes.error && isMissingColumnError(empsRes.error)) {
+      empsRes = await adminReader
+        .from("employees")
+        .select("id, full_name, email, department_id")
+        .eq("organization_id", orgId)
+        .eq("status", "active");
+
+      if (empsRes.error && isMissingColumnError(empsRes.error)) {
+        empsRes = await adminReader
+          .from("employees")
+          .select("id, full_name, email, department_id")
+          .eq("status", "active");
+      }
+    }
+
+    if (empsRes.error) {
+      return NextResponse.json({ departments: [], error: empsRes.error.message }, { status: 500 });
+    }
+
+    const emps = empsRes.data || [];
+
     // 3. Fetch roles/job_titles count per department
-    const { data: titles } = await (supabaseAdmin as any)
+    const { data: titles } = await adminReader
       .from("job_titles")
       .select("id, title_name, department_id")
       .eq("organization_id", orgId);
 
     const empMap = new Map<string, { id: string; full_name: string; email: string; designation: string }>();
-    const headCounts = new Map<string, number>();
-    (emps || []).forEach((e: any) => {
+    const deptMembersMap = new Map<
+      string,
+      Array<{ id: string; full_name: string; email: string; designation: string | null }>
+    >();
+
+    for (const e of emps) {
+      const designation = e.job_titles?.title_name || null;
       empMap.set(e.id, {
         id: e.id,
         full_name: e.full_name,
         email: e.email,
-        designation: e.job_titles?.title_name || "Department Head",
+        designation: designation || "Department Head",
       });
       if (e.department_id) {
-        headCounts.set(e.department_id, (headCounts.get(e.department_id) || 0) + 1);
+        const list = deptMembersMap.get(e.department_id) || [];
+        list.push({
+          id: e.id,
+          full_name: e.full_name,
+          email: e.email,
+          designation,
+        });
+        deptMembersMap.set(e.department_id, list);
       }
-    });
+    }
 
     const roleCounts = new Map<string, number>();
     (titles || []).forEach((t: any) => {
@@ -141,6 +192,13 @@ export async function GET(request: NextRequest) {
     const mapped = (depts || []).map((d: any) => {
       const headEmp = d.department_head_id ? empMap.get(d.department_head_id) : null;
       const parentName = d.parent_department_id ? deptNameMap.get(d.parent_department_id) || null : null;
+      const rawMembers = deptMembersMap.get(d.id) || [];
+      const members = rawMembers
+        .map((m) => ({
+          ...m,
+          isHead: Boolean(d.department_head_id && d.department_head_id === m.id),
+        }))
+        .sort((a, b) => String(a.full_name || "").localeCompare(String(b.full_name || "")));
 
       return {
         id: d.id,
@@ -162,7 +220,8 @@ export async function GET(request: NextRequest) {
         parentName: parentName,
         parent_department_id: d.parent_department_id || null,
         parent: parentName ? { id: d.parent_department_id, name: parentName } : null,
-        memberCount: headCounts.get(d.id) || 0,
+        memberCount: members.length,
+        members,
         rolesCount: roleCounts.get(d.id) || 0,
         createdAt: d.created_at,
       };
@@ -333,6 +392,15 @@ export async function DELETE(request: NextRequest) {
         .eq("department_id", id)
         .eq("organization_id", context.organizationId),
     ]);
+
+    const blockerQueryError =
+      empBlockersRes?.error || subDeptBlockersRes?.error || roleBlockersRes?.error;
+    if (blockerQueryError) {
+      return NextResponse.json(
+        { error: `Failed to verify department dependencies: ${blockerQueryError.message}` },
+        { status: 500 }
+      );
+    }
 
     const assignedMembersCount =
       empBlockersRes?.count ??

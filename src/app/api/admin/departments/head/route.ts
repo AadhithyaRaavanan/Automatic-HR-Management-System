@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient, getSupabaseAdminConfigError } from "@/lib/supabase/admin";
+import {
+  resilientUpdate,
+  updateMemberDepartmentAssignment,
+} from "@/features/admin/department-members";
 
 export const dynamic = "force-dynamic";
 
@@ -22,8 +27,14 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    const adminConfigError = getSupabaseAdminConfigError();
+    if (adminConfigError) {
+      return NextResponse.json({ error: adminConfigError }, { status: 500 });
+    }
+    const adminClient = getAdminClient() as any;
+
     // 1. Fetch Department & Current Head
-    const { data: dept, error: deptErr } = await (supabaseAdmin as any)
+    const { data: dept, error: deptErr } = await adminClient
       .from("departments")
       .select(`
         id,
@@ -46,7 +57,7 @@ export async function GET(request: NextRequest) {
     }
 
     // 2. Fetch Historical Assignment Audit Records from audit_logs
-    const { data: auditRecords } = await (supabaseAdmin as any)
+    const { data: auditRecords } = await adminClient
       .from("audit_logs")
       .select("*")
       .eq("table_name", "departments")
@@ -59,7 +70,7 @@ export async function GET(request: NextRequest) {
     for (const r of auditRecords || []) {
       if (r.actor_id) actorIds.add(r.actor_id);
     }
-    const { data: actors } = await (supabaseAdmin as any)
+    const { data: actors } = await adminClient
       .from("employees")
       .select("id, full_name, email")
       .in("id", Array.from(actorIds));
@@ -133,8 +144,14 @@ export async function POST(request: NextRequest) {
 
     const startDate = effectiveStartDate || new Date().toISOString().slice(0, 10);
 
+    const adminConfigError = getSupabaseAdminConfigError();
+    if (adminConfigError) {
+      return NextResponse.json({ error: adminConfigError }, { status: 500 });
+    }
+    const adminClient = getAdminClient() as any;
+
     // 1. Validate employee: must exist and be ACTIVE
-    const { data: emp, error: empErr } = await (supabaseAdmin as any)
+    const { data: emp, error: empErr } = await adminClient
       .from("employees")
       .select(`
         id,
@@ -146,6 +163,7 @@ export async function POST(request: NextRequest) {
         job_titles:job_title_id(id, title_name)
       `)
       .eq("id", employeeId)
+      .eq("organization_id", context.organizationId)
       .maybeSingle();
 
     if (empErr || !emp) {
@@ -160,7 +178,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. Validate department
-    const { data: dept, error: deptErr } = await (supabaseAdmin as any)
+    const { data: dept, error: deptErr } = await adminClient
       .from("departments")
       .select(`
         id,
@@ -170,6 +188,7 @@ export async function POST(request: NextRequest) {
         head:department_head_id(id, full_name, job_titles:job_title_id(title_name))
       `)
       .eq("id", departmentId)
+      .eq("organization_id", context.organizationId)
       .maybeSingle();
 
     if (deptErr || !dept) {
@@ -200,55 +219,68 @@ export async function POST(request: NextRequest) {
       "Department Head";
 
     // 4. Update Department record with new department_head_id
-    const { error: updateDeptErr } = await (supabaseAdmin as any)
-      .from("departments")
-      .update({
+    const updateDeptRes = await resilientUpdate({
+      adminClient,
+      table: "departments",
+      updates: {
         department_head_id: employeeId,
         updated_at: new Date().toISOString(),
-      })
-      .eq("id", departmentId);
+      },
+      filters: [
+        { column: "id", value: departmentId },
+        { column: "organization_id", value: context.organizationId },
+      ],
+    });
 
-    if (updateDeptErr) {
-      return NextResponse.json({ error: updateDeptErr.message }, { status: 400 });
+    if (updateDeptRes.error) {
+      return NextResponse.json({ error: updateDeptRes.error.message }, { status: 400 });
     }
 
     // 5. Update or link employee department if not already assigned
     if (emp.department_id !== departmentId) {
-      await (supabaseAdmin as any)
-        .from("employees")
-        .update({
-          department_id: departmentId,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", employeeId);
+      const linkRes = await updateMemberDepartmentAssignment({
+        adminClient,
+        organizationId: context.organizationId,
+        employeeId,
+        departmentId,
+      });
+      if (!linkRes.ok) {
+        return NextResponse.json({ error: linkRes.error || "Failed to link employee to department." }, { status: linkRes.status });
+      }
     }
 
     // 6. Record Historical Audit Event
     const actionType = isReassignment ? "DEPARTMENT_HEAD_REASSIGNED" : "DEPARTMENT_HEAD_ASSIGNED";
-    await (supabaseAdmin as any)
-      .from("audit_logs")
-      .insert({
-        actor_id: context.userId,
-        action: actionType,
-        table_name: "departments",
-        record_id: departmentId,
-        organization_id: context.organizationId,
-        old_data: {
-          previous_head_id: prevHeadId,
-          previous_head_name: prevHeadName,
-          previous_designation: prevDesignation,
-          effective_end_date: startDate,
-        },
-        new_data: {
-          department_id: departmentId,
-          department_name: dept.name,
-          employee_id: employeeId,
-          employee_name: emp.full_name,
-          designation: resolvedDesignation,
-          effective_start_date: startDate,
-          notes: notes?.trim() || `Assigned as Department Head by ${context.email || "Admin"}.`,
-        },
-      });
+    try {
+      await adminClient
+        .from("audit_logs")
+        .insert({
+          actor_id: context.userId,
+          action: actionType,
+          table_name: "departments",
+          record_id: departmentId,
+          organization_id: context.organizationId,
+          old_data: {
+            previous_head_id: prevHeadId,
+            previous_head_name: prevHeadName,
+            previous_designation: prevDesignation,
+            effective_end_date: startDate,
+          },
+          new_data: {
+            department_id: departmentId,
+            department_name: dept.name,
+            employee_id: employeeId,
+            employee_name: emp.full_name,
+            designation: resolvedDesignation,
+            effective_start_date: startDate,
+            notes: notes?.trim() || `Assigned as Department Head by ${context.email || "Admin"}.`,
+          },
+        });
+    } catch {}
+
+    revalidatePath("/ems/departments");
+    revalidatePath("/ems/organization");
+    revalidatePath("/admin/users");
 
     return NextResponse.json({
       success: true,
@@ -284,7 +316,13 @@ export async function DELETE(request: NextRequest) {
   }
 
   try {
-    const { data: dept, error: fetchErr } = await (supabaseAdmin as any)
+    const adminConfigError = getSupabaseAdminConfigError();
+    if (adminConfigError) {
+      return NextResponse.json({ error: adminConfigError }, { status: 500 });
+    }
+    const adminClient = getAdminClient() as any;
+
+    const { data: dept, error: fetchErr } = await adminClient
       .from("departments")
       .select(`
         id,
@@ -294,6 +332,7 @@ export async function DELETE(request: NextRequest) {
         head:department_head_id(id, full_name, job_titles:job_title_id(title_name))
       `)
       .eq("id", departmentId)
+      .eq("organization_id", context.organizationId)
       .maybeSingle();
 
     if (fetchErr || !dept) {
@@ -310,39 +349,49 @@ export async function DELETE(request: NextRequest) {
     const today = new Date().toISOString().slice(0, 10);
 
     // 1. Clear department_head_id
-    const { error: updateErr } = await (supabaseAdmin as any)
-      .from("departments")
-      .update({
+    const updateRes = await resilientUpdate({
+      adminClient,
+      table: "departments",
+      updates: {
         department_head_id: null,
         updated_at: new Date().toISOString(),
-      })
-      .eq("id", departmentId);
+      },
+      filters: [
+        { column: "id", value: departmentId },
+        { column: "organization_id", value: context.organizationId },
+      ],
+    });
 
-    if (updateErr) {
-      return NextResponse.json({ error: updateErr.message }, { status: 400 });
+    if (updateRes.error) {
+      return NextResponse.json({ error: updateRes.error.message }, { status: 400 });
     }
 
     // 2. Record removal in audit_logs
-    await (supabaseAdmin as any)
-      .from("audit_logs")
-      .insert({
-        actor_id: context.userId,
-        action: "DEPARTMENT_HEAD_REMOVED",
-        table_name: "departments",
-        record_id: departmentId,
-        organization_id: context.organizationId,
-        old_data: {
-          previous_head_id: prevHeadId,
-          previous_head_name: prevHeadName,
-          previous_designation: prevDesignation,
-          effective_end_date: today,
-          notes: "Department Head removed by Administrator.",
-        },
-        new_data: {
-          department_head_id: null,
-          status: "vacant",
-        },
-      });
+    try {
+      await adminClient
+        .from("audit_logs")
+        .insert({
+          actor_id: context.userId,
+          action: "DEPARTMENT_HEAD_REMOVED",
+          table_name: "departments",
+          record_id: departmentId,
+          organization_id: context.organizationId,
+          old_data: {
+            previous_head_id: prevHeadId,
+            previous_head_name: prevHeadName,
+            previous_designation: prevDesignation,
+            effective_end_date: today,
+            notes: "Department Head removed by Administrator.",
+          },
+          new_data: {
+            department_head_id: null,
+            status: "vacant",
+          },
+        });
+    } catch {}
+
+    revalidatePath("/ems/departments");
+    revalidatePath("/ems/organization");
 
     return NextResponse.json({
       success: true,

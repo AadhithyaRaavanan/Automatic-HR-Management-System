@@ -196,28 +196,43 @@ export function useTasksData(enabled = true) {
           )
           .order("created_at", { ascending: false });
 
-        const [tasksResAttempt, projectsRes, assigneesApiRes, departmentsRes, typesRes, recurrencesRes] =
-          await Promise.all([
-            tasksResPromise,
-            supabase
-              .from("projects")
-              .select("id, organization_id, department_id, name, code, description, status, created_by, created_at")
-              .order("name", { ascending: true }),
-            fetch("/api/tasks/assignees", {
-              cache: "no-store",
-              headers: {
-                Authorization: `Bearer ${session.access_token}`,
-              },
-            })
-              .then(async (r) => (r.ok ? await r.json() : null))
-              .catch(() => null),
-            supabase
-              .from("departments")
-              .select("id, name, code")
-              .order("name", { ascending: true }),
-            fetch("/api/tasks/types").then((r) => (r.ok ? r.json() : { types: [] })).catch(() => ({ types: [] })),
-            fetch("/api/tasks/recurrences").then((r) => (r.ok ? r.json() : { recurrences: [] })).catch(() => ({ recurrences: [] })),
-          ]);
+        const [
+          tasksResAttempt,
+          projectsResAttempt,
+          projectsApiRes,
+          assigneesApiRes,
+          departmentsRes,
+          typesRes,
+          recurrencesRes,
+        ] = await Promise.all([
+          tasksResPromise,
+          supabase
+            .from("projects")
+            .select("id, organization_id, department_id, name, code, description, status, created_by, created_at")
+            .order("name", { ascending: true }),
+          fetch("/api/tasks/projects", {
+            cache: "no-store",
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+            },
+          })
+            .then(async (r) => (r.ok ? await r.json() : null))
+            .catch(() => null),
+          fetch("/api/tasks/assignees", {
+            cache: "no-store",
+            headers: {
+              Authorization: `Bearer ${session.access_token}`,
+            },
+          })
+            .then(async (r) => (r.ok ? await r.json() : null))
+            .catch(() => null),
+          supabase
+            .from("departments")
+            .select("id, name, code")
+            .order("name", { ascending: true }),
+          fetch("/api/tasks/types").then((r) => (r.ok ? r.json() : { types: [] })).catch(() => ({ types: [] })),
+          fetch("/api/tasks/recurrences").then((r) => (r.ok ? r.json() : { recurrences: [] })).catch(() => ({ recurrences: [] })),
+        ]);
 
         let finalTasksRes = tasksResAttempt;
         if (tasksResAttempt?.error) {
@@ -227,6 +242,14 @@ export function useTasksData(enabled = true) {
               "id, organization_id, project_id, parent_task_id, title, description, creator_id, assignee_id, status, priority, due_date, estimated_minutes, started_at, completed_at, cancelled_at, created_at, updated_at"
             )
             .order("created_at", { ascending: false });
+        }
+
+        let projectsRes = projectsResAttempt;
+        if (projectsResAttempt?.error) {
+          projectsRes = await supabase
+            .from("projects")
+            .select("id, name, code, status, created_at")
+            .order("name", { ascending: true });
         }
 
         if (Array.isArray(assigneesApiRes?.assignees)) {
@@ -310,7 +333,34 @@ export function useTasksData(enabled = true) {
         }
 
         if (finalTasksRes?.data) tasksData = finalTasksRes.data;
-        if (projectsRes?.data) projectsData = projectsRes.data;
+        const apiProjectsList = Array.isArray(projectsApiRes?.projects)
+          ? projectsApiRes.projects
+          : [];
+        const dbProjectsList = Array.isArray(projectsRes?.data) ? projectsRes.data : [];
+        const combinedProjectsMap = new Map<string, any>();
+        for (const p of [...apiProjectsList, ...dbProjectsList]) {
+          if (p?.id && !combinedProjectsMap.has(p.id)) {
+            combinedProjectsMap.set(p.id, p);
+          }
+        }
+        // Also ensure any project attached to loaded tasks is represented even if projects query returned subset
+        for (const t of tasksData) {
+          const embeddedProj = t?.project;
+          if (embeddedProj?.id && embeddedProj?.name && !combinedProjectsMap.has(embeddedProj.id)) {
+            combinedProjectsMap.set(embeddedProj.id, {
+              id: embeddedProj.id,
+              organization_id: t.organization_id || "",
+              department_id: null,
+              name: embeddedProj.name,
+              code: embeddedProj.code || null,
+              description: null,
+              status: "active",
+              created_by: "",
+              created_at: t.created_at || new Date().toISOString(),
+            });
+          }
+        }
+        projectsData = Array.from(combinedProjectsMap.values());
         if (departmentsRes?.data) departmentsData = departmentsRes.data;
         if (typesRes?.types) taskTypesData = typesRes.types;
         if (recurrencesRes?.recurrences) recurrencesData = recurrencesRes.recurrences;

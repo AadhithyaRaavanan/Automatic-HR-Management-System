@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
-import { supabaseAdmin } from "@/lib/supabase/admin";
-import { isDemoModeEnabled } from "@/lib/config/demo";
+import { getAdminClient, getSupabaseAdminConfigError } from "@/lib/supabase/admin";
 import { notify } from "@/features/notifications/notify";
+import {
+  clearStaleDepartmentHeadReferences,
+  resilientUpdate,
+} from "@/features/admin/department-members";
 
 export const dynamic = "force-dynamic";
 
@@ -13,12 +17,16 @@ export async function POST(request: NextRequest) {
   }
   const { context } = authResult;
 
+  const adminConfigError = getSupabaseAdminConfigError();
+  if (adminConfigError) {
+    return NextResponse.json({ error: adminConfigError }, { status: 500 });
+  }
+  const adminClient = getAdminClient() as any;
+
   try {
     const body = await request.json();
     const {
       userId,
-      departmentId,
-      jobTitleId,
       role,
       workMode,
       timezone,
@@ -26,6 +34,10 @@ export async function POST(request: NextRequest) {
       shiftStartTime,
       shiftEndTime,
     } = body;
+    const departmentId =
+      body.departmentId !== undefined ? body.departmentId : body.department_id;
+    const jobTitleId =
+      body.jobTitleId !== undefined ? body.jobTitleId : body.job_title_id;
 
     if (!userId) {
       return NextResponse.json(
@@ -34,11 +46,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const nowIso = new Date().toISOString();
     const employeeUpdates: Record<string, any> = {
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
     };
     const memberUpdates: Record<string, any> = {
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
     };
 
     if (departmentId !== undefined) {
@@ -74,37 +87,56 @@ export async function POST(request: NextRequest) {
       memberUpdates.shift_end_time = endVal;
     }
 
-    if (role !== undefined && ["employee", "manager", "hr", "admin"].includes(role)) {
+    if (role !== undefined && ["employee", "team_lead", "manager", "hr", "admin"].includes(role)) {
       memberUpdates.role = role;
     }
 
-    // 1. Authoritative update to employees
-    const { error: empErr } = await (supabaseAdmin.from("employees") as any)
-      .update(employeeUpdates)
-      .eq("id", userId);
+    // 1. Authoritative update to employees (retries without missing optional columns, never silently fails)
+    const empRes = await resilientUpdate({
+      adminClient,
+      table: "employees",
+      updates: employeeUpdates,
+      filters: [
+        { column: "id", value: userId },
+        ...(context.organizationId ? [{ column: "organization_id", value: context.organizationId }] : []),
+      ],
+    });
 
-    if (empErr) {
-      console.error("Failed to update employees:", empErr.message);
-      if (!isDemoModeEnabled()) {
-        return NextResponse.json({ error: empErr.message }, { status: 500 });
-      }
+    if (empRes.error) {
+      console.error("Failed to update employees:", empRes.error.message);
+      return NextResponse.json({ error: empRes.error.message }, { status: 500 });
     }
 
     // 2. Authoritative update to organization_members
-    const { error: memErr } = await (supabaseAdmin.from("organization_members") as any)
-      .update(memberUpdates)
-      .eq("user_id", userId);
+    const memRes = await resilientUpdate({
+      adminClient,
+      table: "organization_members",
+      updates: memberUpdates,
+      filters: [
+        { column: "user_id", value: userId },
+        ...(context.organizationId ? [{ column: "organization_id", value: context.organizationId }] : []),
+      ],
+      allowMissingTable: true,
+    });
 
-    if (memErr) {
-      console.error("Failed to update organization_members:", memErr.message);
-      if (!isDemoModeEnabled()) {
-        return NextResponse.json({ error: memErr.message }, { status: 500 });
-      }
+    if (memRes.error) {
+      console.error("Failed to update organization_members:", memRes.error.message);
+      return NextResponse.json({ error: memRes.error.message }, { status: 500 });
+    }
+
+    // Clear stale department_head_id if user was unassigned or moved to another department
+    if (departmentId !== undefined) {
+      await clearStaleDepartmentHeadReferences({
+        adminClient,
+        organizationId: context.organizationId,
+        employeeId: userId,
+        keepDepartmentId: departmentId || null,
+      });
     }
 
     // 3. Audit Log
     try {
-      await (supabaseAdmin.from("audit_logs") as any).insert({
+      await adminClient.from("audit_logs").insert({
         organization_id: context.organizationId,
         actor_id: context.userId,
         action: "USER_GOVERNANCE_UPDATED",
@@ -145,6 +177,14 @@ export async function POST(request: NextRequest) {
         });
       }
     } catch {}
+
+    revalidatePath("/ems");
+    revalidatePath("/ems/departments");
+    revalidatePath("/ems/employees");
+    revalidatePath("/ems/organization");
+    revalidatePath("/employees");
+    revalidatePath("/admin/departments");
+    revalidatePath("/admin/users");
 
     return NextResponse.json({
       success: true,
