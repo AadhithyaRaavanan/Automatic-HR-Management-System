@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
 import { getSignedUrl } from "@/features/onboarding/storage";
 import { getSupabaseAdminConfigError } from "@/lib/supabase/admin-config";
 import { permanentlyDeleteEmployee } from "@/features/admin/delete-employee";
+import {
+  clearStaleDepartmentHeadReferences,
+  resilientUpdate,
+} from "@/features/admin/department-members";
 
 export const dynamic = "force-dynamic";
 
@@ -359,11 +363,17 @@ export async function PATCH(
   }
 
   try {
+    const adminConfigError = getSupabaseAdminConfigError();
+    if (adminConfigError) {
+      return NextResponse.json({ error: adminConfigError }, { status: 500 });
+    }
+    const adminClient = getAdminClient() as any;
+
     const body = await request.json();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
     let emp: any = null;
     if (isUuid) {
-      const { data } = await (supabaseAdmin as any)
+      const { data } = await adminClient
         .from("employees")
         .select("*, job_titles:job_title_id(title_name), departments:department_id(name)")
         .eq("id", cleanId)
@@ -371,7 +381,7 @@ export async function PATCH(
         .maybeSingle();
       emp = data;
     } else {
-      const { data } = await (supabaseAdmin as any)
+      const { data } = await adminClient
         .from("employees")
         .select("*, job_titles:job_title_id(title_name), departments:department_id(name)")
         .eq("organization_id", authResult.context.organizationId)
@@ -393,7 +403,7 @@ export async function PATCH(
         return NextResponse.json({ error: "Event type and effective date are required." }, { status: 400 });
       }
 
-      const { data: onb } = await (supabaseAdmin as any)
+      const { data: onb } = await adminClient
         .from("onboarding_profiles")
         .select("*")
         .eq("user_id", targetUserId)
@@ -410,7 +420,7 @@ export async function PATCH(
       });
       edu.career_timeline = timeline;
 
-      await (supabaseAdmin as any)
+      await adminClient
         .from("onboarding_profiles")
         .update({ education_details: edu, updated_at: new Date().toISOString() })
         .eq("user_id", targetUserId);
@@ -419,36 +429,97 @@ export async function PATCH(
     }
 
     // Prepare Employee updates
+    const nowIso = new Date().toISOString();
     const empUpdates: any = {
-      updated_at: new Date().toISOString(),
+      updated_at: nowIso,
     };
+    const memberUpdates: any = {
+      updated_at: nowIso,
+    };
+    let shouldSyncMembership = false;
+
+    const effectiveDeptInput =
+      body.department_id !== undefined ? body.department_id : body.departmentId;
+    const effectiveJobTitleInput =
+      body.job_title_id !== undefined ? body.job_title_id : body.jobTitleId;
 
     if (body.full_name !== undefined) empUpdates.full_name = body.full_name.trim();
-    if (body.department_id !== undefined) empUpdates.department_id = body.department_id || null;
-    if (body.job_title_id !== undefined) empUpdates.job_title_id = body.job_title_id || null;
+    if (effectiveDeptInput !== undefined) {
+      empUpdates.department_id = effectiveDeptInput || null;
+      memberUpdates.department_id = effectiveDeptInput || null;
+      shouldSyncMembership = true;
+    }
+    if (effectiveJobTitleInput !== undefined) {
+      empUpdates.job_title_id = effectiveJobTitleInput || null;
+      memberUpdates.job_title_id = effectiveJobTitleInput || null;
+      shouldSyncMembership = true;
+    }
     if (body.work_mode !== undefined) empUpdates.work_mode = body.work_mode;
     // Note: employment_category is persisted via onboarding_profiles.education_details (employees table does not have an employment_category column)
     if (body.manager_id !== undefined) empUpdates.manager_id = body.manager_id || null;
-    if (body.shift_start_time !== undefined) empUpdates.shift_start_time = body.shift_start_time;
-    if (body.shift_end_time !== undefined) empUpdates.shift_end_time = body.shift_end_time;
+    if (body.shift_start_time !== undefined) {
+      empUpdates.shift_start_time = body.shift_start_time;
+      memberUpdates.shift_start_time = body.shift_start_time;
+      shouldSyncMembership = true;
+    }
+    if (body.shift_end_time !== undefined) {
+      empUpdates.shift_end_time = body.shift_end_time;
+      memberUpdates.shift_end_time = body.shift_end_time;
+      shouldSyncMembership = true;
+    }
     if (body.timezone !== undefined) empUpdates.timezone = body.timezone;
     if (body.work_target_minutes !== undefined) empUpdates.work_target_minutes = Number(body.work_target_minutes) || 480;
-    if (body.status !== undefined) empUpdates.status = body.status;
+    if (body.status !== undefined) {
+      empUpdates.status = body.status;
+      memberUpdates.status = body.status;
+      shouldSyncMembership = true;
+    }
     if (body.phone !== undefined) empUpdates.phone = body.phone;
     if (body.emergency_contact !== undefined) empUpdates.emergency_contact = body.emergency_contact;
 
-    const { error: empErr } = await (supabaseAdmin as any)
-      .from("employees")
-      .update(empUpdates)
-      .eq("id", targetUserId)
-      .eq("organization_id", authResult.context.organizationId);
+    const orgId = authResult.context.organizationId || emp.organization_id;
 
-    if (empErr) {
-      return NextResponse.json({ error: empErr.message }, { status: 400 });
+    const empUpdateRes = await resilientUpdate({
+      adminClient,
+      table: "employees",
+      updates: empUpdates,
+      filters: [
+        { column: "id", value: targetUserId },
+        ...(orgId ? [{ column: "organization_id", value: orgId }] : []),
+      ],
+    });
+
+    if (empUpdateRes.error) {
+      return NextResponse.json({ error: empUpdateRes.error.message }, { status: 400 });
+    }
+
+    if (shouldSyncMembership) {
+      const memUpdateRes = await resilientUpdate({
+        adminClient,
+        table: "organization_members",
+        updates: memberUpdates,
+        filters: [
+          { column: "user_id", value: targetUserId },
+          ...(orgId ? [{ column: "organization_id", value: orgId }] : []),
+        ],
+        allowMissingTable: true,
+      });
+      if (memUpdateRes.error) {
+        return NextResponse.json({ error: memUpdateRes.error.message }, { status: 500 });
+      }
+    }
+
+    if (effectiveDeptInput !== undefined) {
+      await clearStaleDepartmentHeadReferences({
+        adminClient,
+        organizationId: orgId || "",
+        employeeId: targetUserId,
+        keepDepartmentId: effectiveDeptInput || null,
+      });
     }
 
     // Fetch existing onboarding profile to update or insert
-    const { data: onb } = await (supabaseAdmin as any)
+    const { data: onb } = await adminClient
       .from("onboarding_profiles")
       .select("*")
       .eq("user_id", targetUserId)
@@ -494,12 +565,12 @@ export async function PATCH(
     onbUpdates.education_details = edu;
 
     if (onb) {
-      await (supabaseAdmin as any)
+      await adminClient
         .from("onboarding_profiles")
         .update(onbUpdates)
         .eq("user_id", targetUserId);
     } else {
-      await (supabaseAdmin as any)
+      await adminClient
         .from("onboarding_profiles")
         .insert({
           user_id: targetUserId,
@@ -510,6 +581,14 @@ export async function PATCH(
           ...onbUpdates,
         });
     }
+
+    revalidatePath("/ems");
+    revalidatePath("/ems/departments");
+    revalidatePath("/ems/employees");
+    revalidatePath("/ems/organization");
+    revalidatePath("/employees");
+    revalidatePath("/admin/departments");
+    revalidatePath("/admin/users");
 
     return NextResponse.json({ success: true, message: "Profile parameters updated successfully." });
   } catch (err: any) {

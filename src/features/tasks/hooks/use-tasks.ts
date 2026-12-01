@@ -821,7 +821,49 @@ export function useTaskMutations(
         };
       }
 
-      const result = await rpcCall("delete_project", { p_project_id: projectId });
+      let result: any;
+      try {
+        result = await rpcCall("delete_project", { p_project_id: projectId });
+      } catch (err: any) {
+        const msg = String(err?.message || "").toLowerCase();
+        const code = String(err?.code || "").toUpperCase();
+        const isMissingRpc =
+          code === "PGRST202" ||
+          code === "42883" ||
+          msg.includes("could not find the function") ||
+          msg.includes("schema cache") ||
+          msg.includes("does not exist") ||
+          msg.includes("delete_project");
+        if (!isMissingRpc) {
+          throw err;
+        }
+
+        const headers: Record<string, string> = {};
+        try {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (session?.access_token) {
+            headers.Authorization = `Bearer ${session.access_token}`;
+          }
+        } catch {}
+
+        const res = await fetch(
+          `/api/tasks/projects/${encodeURIComponent(projectId)}`,
+          {
+            method: "DELETE",
+            cache: "no-store",
+            headers,
+          }
+        );
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json?.error || "Failed to delete project");
+        }
+        result = json;
+      }
+
+      deleteStoredProject(projectId);
       return result;
     },
     onSuccess: (data: any) => {
