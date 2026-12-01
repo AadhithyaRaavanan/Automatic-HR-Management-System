@@ -9,7 +9,7 @@ import { ConfirmDeleteModal } from "@/components/shared/confirm-delete-modal";
 import { Briefcase, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
-export default function EmsDesignationsPage() {
+function EmsDesignationsContent() {
   const router = useRouter();
   const { userRole, isLoaded } = useAppSession();
   const isAdmin = isLoaded && (userRole === "admin" || userRole === "hr");
@@ -38,8 +38,7 @@ export default function EmsDesignationsPage() {
   }, [loadTitles]);
 
   return (
-    <AppShell>
-      <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
+    <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
         <EmsNavigationHeader />
 
         {/* Toolbar */}
@@ -146,6 +145,13 @@ export default function EmsDesignationsPage() {
           }}
         />
       </div>
+  );
+}
+
+export default function EmsDesignationsPage() {
+  return (
+    <AppShell>
+      <EmsDesignationsContent />
     </AppShell>
   );
 }

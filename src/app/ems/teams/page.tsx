@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-export default function EmsTeamsPage() {
+function EmsTeamsContent() {
   const router = useRouter();
   const { userRole, isLoaded } = useAppSession();
   const isAdmin = isLoaded && (userRole === "admin" || userRole === "hr");
@@ -91,8 +91,7 @@ export default function EmsTeamsPage() {
   };
 
   return (
-    <AppShell>
-      <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
+    <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
         <EmsNavigationHeader />
 
         {/* Toolbar */}
@@ -305,6 +304,13 @@ export default function EmsTeamsPage() {
           }}
         />
       </div>
+  );
+}
+
+export default function EmsTeamsPage() {
+  return (
+    <AppShell>
+      <EmsTeamsContent />
     </AppShell>
   );
 }

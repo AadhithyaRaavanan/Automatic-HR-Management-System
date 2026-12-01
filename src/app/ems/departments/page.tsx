@@ -74,7 +74,7 @@ interface HistoryItem {
   createdAt: string;
 }
 
-export default function EmsDepartmentsPage() {
+function EmsDepartmentsContent() {
   const router = useRouter();
   const { userRole, isLoaded, organizationName } = useAppSession();
   const [canDeleteFromServer, setCanDeleteFromServer] = React.useState(false);
@@ -324,8 +324,7 @@ export default function EmsDepartmentsPage() {
   };
 
   return (
-    <AppShell>
-      <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
+    <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
         <EmsNavigationHeader />
 
         {/* Toolbar */}
@@ -876,8 +875,8 @@ export default function EmsDepartmentsPage() {
                                 isRemoval
                                   ? "bg-status-danger/15 text-status-danger border-status-danger/20"
                                   : isReassignment
-                                  ? "bg-status-warning/15 text-status-warning border-status-warning/20"
-                                  : "bg-status-success/15 text-status-success border-status-success/20"
+                                    ? "bg-status-warning/15 text-status-warning border-status-warning/20"
+                                    : "bg-status-success/15 text-status-success border-status-success/20"
                               )}
                             >
                               {isRemoval ? "Removed" : isReassignment ? "Reassigned" : "Assigned"}
@@ -941,11 +940,9 @@ export default function EmsDepartmentsPage() {
           itemName={deleteDeptTarget?.name || ""}
           itemMeta={
             deleteDeptTarget
-              ? `${deleteDeptTarget.code} • ${deleteDeptTarget.memberCount || 0} ${
-                  deleteDeptTarget.memberCount === 1 ? "member" : "members"
-                } • ${deleteDeptTarget.rolesCount || 0} ${
-                  deleteDeptTarget.rolesCount === 1 ? "role" : "roles"
-                }`
+              ? `${deleteDeptTarget.code} • ${deleteDeptTarget.memberCount || 0} ${deleteDeptTarget.memberCount === 1 ? "member" : "members"
+              } • ${deleteDeptTarget.rolesCount || 0} ${deleteDeptTarget.rolesCount === 1 ? "role" : "roles"
+              }`
               : null
           }
           description="Deleting this department is permanent. Any assigned members, child subdepartments, or linked roles must be reassigned or removed before deletion."
@@ -979,6 +976,13 @@ export default function EmsDepartmentsPage() {
           }}
         />
       </div>
+  );
+}
+
+export default function EmsDepartmentsPage() {
+  return (
+    <AppShell>
+      <EmsDepartmentsContent />
     </AppShell>
   );
 }
