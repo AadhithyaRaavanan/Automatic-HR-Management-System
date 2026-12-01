@@ -4,6 +4,11 @@ import { createClient } from "@/lib/supabase/server";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getStoredUsers, getStoredDepartments, getStoredTeams } from "@/lib/storage/demo-store";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
+import {
+  isMissingTeamsTableError,
+  listFallbackTeamsFromAuditLogs,
+  resolveUserOrganizationId,
+} from "@/features/ems/teams-store";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -80,6 +85,14 @@ export async function GET(request: NextRequest) {
     let emps = empsRes.data || [];
     let depts = deptsRes.data || [];
     let teams = teamsRes.data || [];
+    if (teamsRes.error && isMissingTeamsTableError(teamsRes.error)) {
+      const orgId = await resolveUserOrganizationId(
+        supabaseAdmin as any,
+        user || approvedCheck.user,
+        approvedCheck.employee
+      );
+      teams = await listFallbackTeamsFromAuditLogs(supabaseAdmin as any, orgId);
+    }
     let onbPending = onbRes.data || [];
     let internships = internsRes.data || [];
 

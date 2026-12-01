@@ -484,11 +484,10 @@ export async function inviteSingleEmployee(
   }
 
   // Check cross-tenant uniqueness across organization_members (when table exists) and employees
-  const { data: existingMember, error: exMemErr } = await supabaseAdmin
-    .from("organization_members")
-    .select("organization_id, role, status")
-    .eq("user_id", invitedUserId)
-    .maybeSingle();
+  const { data: existingMembers, error: exMemErr } = await (supabaseAdmin
+    .from("organization_members") as any)
+    .select("*")
+    .eq("user_id", invitedUserId);
 
   const hasOrgMembersTable = !exMemErr || !isMissingRelationError(exMemErr);
 
@@ -501,13 +500,23 @@ export async function inviteSingleEmployee(
     };
   }
 
-  if (existingMember && existingMember.organization_id !== context.organizationId) {
+  const existingMemberList = Array.isArray(existingMembers) ? existingMembers : [];
+  const crossTenantMember = existingMemberList.find(
+    (m: any) => m?.organization_id && m.organization_id !== context.organizationId
+  );
+
+  if (crossTenantMember) {
     return {
       ok: false,
       status: 409,
       error: "Conflict: User already belongs to another organization.",
     };
   }
+
+  const existingSameOrgMember =
+    existingMemberList.find((m: any) => m?.organization_id === context.organizationId) ||
+    existingMemberList[0] ||
+    null;
 
   let existingEmployeeOrgId: string | null = null;
   const existingEmpCheck = await supabaseAdmin
@@ -562,34 +571,88 @@ export async function inviteSingleEmployee(
       provisionData = rpcRes.data;
     }
 
-    let { error: omUpsertErr } = await (supabaseAdmin.from("organization_members") as any).upsert(
-      {
-        organization_id: context.organizationId,
-        user_id: invitedUserId,
-        role: role,
-        status: "active",
-        shift_start_time: startVal,
-        shift_end_time: endVal,
-        department_id: departmentId,
-        job_title_id: jobTitleId,
-        updated_at: nowIso,
-      },
-      { onConflict: "user_id" }
-    );
+    const fullOmPayload = {
+      organization_id: context.organizationId,
+      user_id: invitedUserId,
+      role: role,
+      status: "active",
+      shift_start_time: startVal,
+      shift_end_time: endVal,
+      department_id: departmentId,
+      job_title_id: jobTitleId,
+      updated_at: nowIso,
+    };
 
-    if (omUpsertErr && isMissingColumnOrRelError(omUpsertErr)) {
-      const retryOm = await (supabaseAdmin.from("organization_members") as any).upsert(
-        {
-          organization_id: context.organizationId,
-          user_id: invitedUserId,
-          role: baseSecurityRole,
-          status: "active",
-          updated_at: nowIso,
-        },
-        { onConflict: "user_id" }
-      );
-      omUpsertErr = retryOm.error;
+    const baseOmPayload = {
+      organization_id: context.organizationId,
+      user_id: invitedUserId,
+      role: baseSecurityRole,
+      status: "active",
+      updated_at: nowIso,
+    };
+
+    const minimalOmPayload = {
+      organization_id: context.organizationId,
+      user_id: invitedUserId,
+      role: baseSecurityRole,
+      status: "active",
+    };
+
+    const writeOrgMembership = async (
+      mode: "update" | "insert",
+      payload: Record<string, any>,
+      existingRow?: any
+    ) => {
+      if (mode === "update") {
+        let q = (supabaseAdmin.from("organization_members") as any).update(payload);
+        if (existingRow?.id) {
+          q = q.eq("id", existingRow.id);
+        } else {
+          q = q
+            .eq("organization_id", context.organizationId)
+            .eq("user_id", invitedUserId);
+        }
+        return await q;
+      }
+      return await (supabaseAdmin.from("organization_members") as any).insert(payload);
+    };
+
+    const persistOmWithColumnFallback = async (
+      mode: "update" | "insert",
+      existingRow?: any
+    ) => {
+      let res = await writeOrgMembership(mode, fullOmPayload, existingRow);
+      if (res?.error && isMissingColumnOrRelError(res.error)) {
+        res = await writeOrgMembership(mode, baseOmPayload, existingRow);
+      }
+      if (res?.error && isMissingColumnOrRelError(res.error)) {
+        res = await writeOrgMembership(mode, minimalOmPayload, existingRow);
+      }
+      return res;
+    };
+
+    // Check-then-update/insert avoids ON CONFLICT failures when no matching unique constraint exists
+    let targetExistingOm = existingSameOrgMember;
+    if (!targetExistingOm) {
+      const { data: postRpcMembers } = await (supabaseAdmin.from("organization_members") as any)
+        .select("*")
+        .eq("organization_id", context.organizationId)
+        .eq("user_id", invitedUserId)
+        .limit(1);
+      if (Array.isArray(postRpcMembers) && postRpcMembers.length > 0) {
+        targetExistingOm = postRpcMembers[0];
+      }
     }
+
+    let omSaveRes = targetExistingOm
+      ? await persistOmWithColumnFallback("update", targetExistingOm)
+      : await persistOmWithColumnFallback("insert");
+
+    if (omSaveRes?.error?.code === "23505") {
+      omSaveRes = await persistOmWithColumnFallback("update", targetExistingOm);
+    }
+
+    const omUpsertErr = omSaveRes?.error || null;
 
     if (omUpsertErr) {
       await rollbackNewlyCreatedAuthUser();
@@ -750,22 +813,28 @@ export async function inviteSingleEmployee(
       employment_category: employmentCategory,
     };
 
-    const { error: onbErr } = await (supabaseAdmin as any).from("onboarding_profiles").upsert(
-      {
-        user_id: invitedUserId,
-        full_name: normalizedName,
-        personal_email: normalizedEmail,
-        phone: normalizedPhone,
-        status: existingOnb?.status && existingOnb.status !== "draft" ? existingOnb.status : "draft",
-        candidate_type: employmentCategory === "intern" ? "INTERN" : "GRADUATE_FRESHER",
-        education_details: mergedEduDetails,
-        highest_qualification: "12th Standard",
-        has_experience: false,
-        created_at: existingOnb ? undefined : nowIso,
-        updated_at: nowIso,
-      },
-      { onConflict: "user_id" }
-    );
+    const onbPayload = {
+      user_id: invitedUserId,
+      full_name: normalizedName,
+      personal_email: normalizedEmail,
+      phone: normalizedPhone,
+      status: existingOnb?.status && existingOnb.status !== "draft" ? existingOnb.status : "draft",
+      candidate_type: employmentCategory === "intern" ? "INTERN" : "GRADUATE_FRESHER",
+      education_details: mergedEduDetails,
+      highest_qualification: "12th Standard",
+      has_experience: false,
+      ...(existingOnb ? {} : { created_at: nowIso }),
+      updated_at: nowIso,
+    };
+
+    const { error: onbErr } = existingOnb?.id
+      ? await (supabaseAdmin as any)
+          .from("onboarding_profiles")
+          .update(onbPayload)
+          .eq("id", existingOnb.id)
+      : await (supabaseAdmin as any)
+          .from("onboarding_profiles")
+          .insert(onbPayload);
 
     if (onbErr && !isMissingRelationError(onbErr)) {
       await rollbackNewlyCreatedAuthUser();
