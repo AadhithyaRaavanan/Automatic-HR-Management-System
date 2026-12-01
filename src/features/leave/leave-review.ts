@@ -330,13 +330,24 @@ export async function executeDirectLeaveReview(
   // 7. Deduct leave balance on approval (with rollback on error)
   if (action === "approve" && matchedBalance?.id) {
     const newUsed = Number(matchedBalance.used || 0) + requestedDays;
-    const { error: balUpdateErr } = await db
+    let { error: balUpdateErr } = await db
       .from("leave_balances")
       .update({
         used: newUsed,
         updated_at: nowIso,
       })
       .eq("id", matchedBalance.id);
+
+    if (
+      balUpdateErr &&
+      /column .*updated_at.* does not exist|schema cache/i.test(String(balUpdateErr.message || ""))
+    ) {
+      const retryBal = await db
+        .from("leave_balances")
+        .update({ used: newUsed })
+        .eq("id", matchedBalance.id);
+      balUpdateErr = retryBal.error;
+    }
 
     if (balUpdateErr) {
       try {
@@ -359,15 +370,21 @@ export async function executeDirectLeaveReview(
 
     if (resolvedOrgId) {
       try {
-        await db.from("leave_balance_adjustments").insert({
+        const adjPayload = {
           organization_id: resolvedOrgId,
           employee_id: leaveReq.employee_id,
           leave_type_id: leaveReq.leave_type_id,
           adjusted_by: actorId,
           amount: -requestedDays,
           reason: `Leave approved: ${requestId}`,
+        };
+        const { error: adjErr } = await db.from("leave_balance_adjustments").insert({
+          ...adjPayload,
           idempotency_key: `leave_approve:${requestId}`,
         });
+        if (adjErr && /idempotency_key|schema cache/i.test(String(adjErr.message || ""))) {
+          await db.from("leave_balance_adjustments").insert(adjPayload);
+        }
       } catch {}
     }
   }

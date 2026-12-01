@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { EmsNavigationHeader } from "@/features/ems/components/ems-navigation-header";
 import { ConfirmDeleteModal } from "@/components/shared/confirm-delete-modal";
+import { createClient } from "@/lib/supabase/client";
 import {
   Network,
   Plus,
@@ -33,13 +34,35 @@ function EmsTeamsContent() {
   const [deleteTeamTarget, setDeleteTeamTarget] = React.useState<any | null>(null);
   const [deletingTeam, setDeletingTeam] = React.useState(false);
 
+  const supabase = React.useMemo(() => createClient(), []);
+
+  const getAuthHeaders = React.useCallback(
+    async (withJson = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = {};
+      if (withJson) {
+        headers["Content-Type"] = "application/json";
+      }
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+      return headers;
+    },
+    [supabase]
+  );
+
   const loadData = React.useCallback(async () => {
     setLoading(true);
     try {
+      const headers = await getAuthHeaders(false);
       const [tRes, dRes, eRes] = await Promise.all([
-        fetch("/api/ems/teams", { cache: "no-store" }),
-        fetch("/api/admin/departments", { cache: "no-store" }),
-        fetch("/api/employees", { cache: "no-store" }),
+        fetch("/api/ems/teams", { cache: "no-store", headers }),
+        fetch("/api/admin/departments", { cache: "no-store", headers }),
+        fetch("/api/employees", { cache: "no-store", headers }),
       ]);
       const tJson = await tRes.json();
       const dJson = await dRes.json();
@@ -52,7 +75,7 @@ function EmsTeamsContent() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [getAuthHeaders]);
 
   React.useEffect(() => {
     loadData();
@@ -63,9 +86,10 @@ function EmsTeamsContent() {
     if (!name.trim()) return;
     setSubmitting(true);
     try {
+      const headers = await getAuthHeaders(true);
       const res = await fetch("/api/ems/teams", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           name: name.trim(),
           code: code.trim() || name.slice(0, 3).toUpperCase(),
@@ -283,9 +307,10 @@ function EmsTeamsContent() {
             if (!deleteTeamTarget) return;
             setDeletingTeam(true);
             try {
+              const headers = await getAuthHeaders(false);
               const res = await fetch(
                 `/api/ems/teams?id=${encodeURIComponent(deleteTeamTarget.id)}`,
-                { method: "DELETE" }
+                { method: "DELETE", headers }
               );
               const json = await res.json().catch(() => ({}));
               if (!res.ok || !json?.success) {

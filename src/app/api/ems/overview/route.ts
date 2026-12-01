@@ -3,6 +3,10 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getStoredUsers, getStoredDepartments, getStoredTeams } from "@/lib/storage/demo-store";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
+import {
+  isMissingTeamsTableError,
+  listFallbackTeamsFromAuditLogs,
+} from "@/features/ems/teams-store";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -65,6 +69,9 @@ export async function GET(request: NextRequest) {
     let emps = empsRes.data || [];
     let depts = deptsRes.data || [];
     let teams = teamsRes.data || [];
+    if (teamsRes.error && isMissingTeamsTableError(teamsRes.error)) {
+      teams = await listFallbackTeamsFromAuditLogs(supabaseAdmin as any, orgId);
+    }
     let onbPending = onbRes.data || [];
     let internships = internsRes.data || [];
     const jobTitles = titlesRes.data || [];
