@@ -17,6 +17,11 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import { formatDurationMinutes, formatTimeInTimezone, getEmployeeWorkDate } from "@/lib/date/timezone";
 import { getTamilMonthInfo, resolveTamilHolidayName } from "@/lib/date/holidays-tn";
+import {
+  DEFAULT_HALF_DAY_MINUTES,
+  DEFAULT_TARGET_MINUTES,
+  resolveAttendanceDayStatus,
+} from "@/features/attendance/attendance-status";
 import { AttendanceDayStatus, SessionSource } from "@/types/database.types";
 import {
   Clock,
@@ -93,6 +98,7 @@ function AttendanceCalendarContent() {
     sessions: any[];
     holidays: any[];
     birthdays: any[];
+    policy?: { targetMinutes?: number; halfDayMinutes?: number };
   }>({ days: [], sessions: [], holidays: [], birthdays: [] });
   const [loading, setLoading] = React.useState(true);
   const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
@@ -108,6 +114,7 @@ function AttendanceCalendarContent() {
     let sessList: any[] = [];
     let holidayList: any[] = [];
     let birthdayList: any[] = [];
+    let policyInfo: { targetMinutes?: number; halfDayMinutes?: number } | undefined = undefined;
 
     try {
       const qParams = new URLSearchParams({
@@ -133,6 +140,7 @@ function AttendanceCalendarContent() {
         sessList = calData.sessions || [];
         holidayList = calData.holidays || [];
         birthdayList = calData.birthdays || [];
+        if (calData.policy) policyInfo = calData.policy;
       }
     } catch {
       // fallback
@@ -143,6 +151,7 @@ function AttendanceCalendarContent() {
       sessions: sessList,
       holidays: holidayList,
       birthdays: birthdayList,
+      policy: policyInfo,
     });
     setNowMs(Date.now());
     setSelectedDayKey((prev) =>
@@ -263,19 +272,20 @@ function AttendanceCalendarContent() {
         : dbDay?.total_minutes || computedSessionTotal;
 
       const isSunday = dow === 0;
-      let dayStatus: AttendanceDayStatus | "unrecorded" = "unrecorded";
-
-      if (dbHoliday) {
-        dayStatus = "holiday";
-      } else if (isSunday) {
-        dayStatus = "weekend";
-      } else if (dbDay?.status && dbDay.status !== "absent") {
-        dayStatus = dbDay.status as AttendanceDayStatus;
-      } else if (daySessions.length > 0) {
-        dayStatus = "present";
-      } else {
-        dayStatus = "unrecorded";
-      }
+      const targetMinutes =
+        rawCalendarPayload.policy?.targetMinutes || DEFAULT_TARGET_MINUTES;
+      const halfDayMinutes =
+        rawCalendarPayload.policy?.halfDayMinutes || DEFAULT_HALF_DAY_MINUTES;
+      const dayStatus = resolveAttendanceDayStatus({
+        totalMinutes,
+        targetMinutes,
+        halfDayMinutes,
+        hasOpenSession: hasOpenOnDay,
+        hasAnySession: daySessions.length > 0,
+        existingStatus: dbDay?.status || null,
+        isHoliday: Boolean(dbHoliday),
+        isWeekend: isSunday,
+      }) as AttendanceDayStatus | "unrecorded";
 
       built.push({
         dateKey,

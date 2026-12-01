@@ -92,7 +92,7 @@ export async function GET(request: NextRequest) {
     const paddedEnd = new Date(Date.UTC(year, month - 1, daysInMonth + 1)).toISOString().slice(0, 10);
 
     // 7. Fetch holidays, days, month sessions, open sessions, and target employee info in parallel
-    const [holRes, daysRes, sessRes, openSessRes, targetEmpRes] = await Promise.all([
+    const [holRes, daysRes, sessRes, openSessRes, targetEmpRes, policyRes] = await Promise.all([
       adminClient
         .from("holidays")
         .select("date, name, local_name, region")
@@ -132,6 +132,7 @@ export async function GET(request: NextRequest) {
             shift_start_time,
             shift_end_time,
             work_mode,
+            work_target_minutes,
             department_id,
             job_title_id,
             departments:department_id(name),
@@ -157,6 +158,14 @@ export async function GET(request: NextRequest) {
           .eq("id", targetEmpId)
           .maybeSingle();
       })(),
+      adminClient
+        .from("attendance_policies")
+        .select("half_day_minutes")
+        .eq("organization_id", orgId)
+        .eq("is_active", true)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
     ]);
 
     // 8. Fetch list of accessible employees for the selector dropdown
@@ -310,6 +319,10 @@ export async function GET(request: NextRequest) {
       birthdays,
       accessibleEmployees,
       callerRole,
+      policy: {
+        targetMinutes: Number((targetEmpRes.data as any)?.work_target_minutes) || 480,
+        halfDayMinutes: Number((policyRes.data as any)?.half_day_minutes) || 240,
+      },
     });
   } catch (err: any) {
     return NextResponse.json(
