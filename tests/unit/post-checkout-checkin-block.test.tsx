@@ -16,11 +16,12 @@ vi.mock("@/lib/api/idempotency", () => ({
 }));
 
 const mockToastError = vi.fn();
+const mockToastInfo = vi.fn();
 vi.mock("sonner", () => ({
   toast: {
     error: (...args: any[]) => mockToastError(...args),
     success: vi.fn(),
-    info: vi.fn(),
+    info: (...args: any[]) => mockToastInfo(...args),
   },
 }));
 
@@ -170,6 +171,7 @@ describe("Post-checkout check-in blocking", () => {
     mockState.sessions = [];
     mockState.insertedCount = 0;
     mockToastError.mockReset();
+    mockToastInfo.mockReset();
     mockRequireApprovedUser.mockResolvedValue({
       user: { id: "emp-1", email: "emp@example.com" },
     });
@@ -268,9 +270,26 @@ describe("Post-checkout check-in blocking", () => {
     expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Shift completed for today/i)).toBeTruthy();
     expect(screen.queryByText(/Ready to start your work day\?/i)).toBeNull();
+    expect(mockToastInfo).not.toHaveBeenCalled();
 
     fireEvent.click(button);
     expect(onCheckIn).not.toHaveBeenCalled();
+  });
+
+  it("does not trigger shift-start toast while attendance state is still loading", () => {
+    render(
+      <HeroCheckInCard
+        isCheckedIn={false}
+        hasCheckedOutToday={false}
+        isLoading={true}
+        workDate="2026-12-01"
+        shiftStartTime="09:00:00"
+        shiftEndTime="18:00:00"
+        userTimezone="Asia/Kolkata"
+      />
+    );
+
+    expect(mockToastInfo).not.toHaveBeenCalled();
   });
 
   it("renders HeroCheckInCard with Check in enabled before checking in during shift hours", () => {

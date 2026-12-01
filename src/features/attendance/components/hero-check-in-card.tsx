@@ -70,8 +70,15 @@ export function HeroCheckInCard({
       const status = evaluatePreCheckInLock(shiftStartTime, shiftEndTime, userTimezone, syncedNow);
       setLockStatus(status);
 
-      // Trigger Shift-Start Notification if online at shift start, shift is active/unlocked, and not checked in
-      if (!isCheckedIn && !status.isLocked && status.isShiftStarted && !hasNotifiedShiftStartRef.current) {
+      // Trigger Shift-Start Notification only after attendance state has loaded and user is neither checked in nor checked out today
+      if (
+        !isLoading &&
+        !isCheckedIn &&
+        !hasCheckedOutToday &&
+        !status.isLocked &&
+        status.isShiftStarted &&
+        !hasNotifiedShiftStartRef.current
+      ) {
         hasNotifiedShiftStartRef.current = true;
         toast.info("Your shift starts now! Please check in.", {
           id: "shift-start-alert",
@@ -83,14 +90,14 @@ export function HeroCheckInCard({
     updateLock();
     const interval = setInterval(updateLock, 15000); // Check every 15s
     return () => clearInterval(interval);
-  }, [shiftStartTime, shiftEndTime, userTimezone, isCheckedIn]);
+  }, [shiftStartTime, shiftEndTime, userTimezone, isCheckedIn, hasCheckedOutToday, isLoading]);
 
-  // Reset shift notification flag if user checks in or day changes
+  // Mark shift-start notification as handled if user is already checked in or checked out today
   React.useEffect(() => {
-    if (isCheckedIn) {
+    if (isCheckedIn || hasCheckedOutToday) {
       hasNotifiedShiftStartRef.current = true;
     }
-  }, [isCheckedIn]);
+  }, [isCheckedIn, hasCheckedOutToday]);
 
   const isPostCheckoutLocked = !isCheckedIn && hasCheckedOutToday;
   const isCheckInDisabled =
