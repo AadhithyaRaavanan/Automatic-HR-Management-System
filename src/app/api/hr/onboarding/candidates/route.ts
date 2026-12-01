@@ -69,7 +69,15 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const [{ data: candidates, error: fetchErr }, { data: allDocs }] = await Promise.all([
+    const isMissingColumnError = (err: any) =>
+      Boolean(
+        err &&
+          (err.code === "PGRST204" ||
+            err.code === "42703" ||
+            /column .* does not exist|schema cache/i.test(String(err.message || "")))
+      );
+
+    let [profilesRes, docsRes] = await Promise.all([
       (supabaseAdmin as any)
         .from("onboarding_profiles")
         .select("*")
@@ -83,6 +91,26 @@ export async function GET(request: NextRequest) {
         .in("user_id", orgUserIds)
         .order("uploaded_at", { ascending: true }),
     ]);
+
+    if (isMissingColumnError(profilesRes.error)) {
+      profilesRes = await (supabaseAdmin as any)
+        .from("onboarding_profiles")
+        .select("*")
+        .in("user_id", orgUserIds)
+        .order("created_at", { ascending: false });
+    }
+
+    if (isMissingColumnError(docsRes.error)) {
+      docsRes = await (supabaseAdmin as any)
+        .from("onboarding_documents")
+        .select("*")
+        .in("user_id", orgUserIds)
+        .order("uploaded_at", { ascending: true });
+    }
+
+    const candidates = Array.isArray(profilesRes.data) ? [...profilesRes.data] : [];
+    const fetchErr = profilesRes.error;
+    const allDocs = Array.isArray(docsRes.data) ? docsRes.data : [];
 
     if (fetchErr) {
       return NextResponse.json({ error: fetchErr.message }, { status: 500 });
