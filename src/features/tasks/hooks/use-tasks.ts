@@ -478,14 +478,20 @@ export function useTaskMutations(
       rpc: (
         name: string,
         params: Record<string, unknown>
-      ) => Promise<{ data: unknown; error: { message: string } | null }>;
+      ) => Promise<{ data: unknown; error: { message: string; code?: string } | null }>;
     };
     const { data, error } = await clientWithRpc.rpc(fn, args);
     if (error) {
       if (isDemoModeEnabled()) {
         return { success: true, message: `${fn} executed (demo mode)` };
       }
-      throw new Error(error.message || `RPC ${fn} failed`);
+      const rpcError = new Error(error.message || `RPC ${fn} failed`) as Error & {
+        code?: string;
+      };
+      if (error.code) {
+        rpcError.code = error.code;
+      }
+      throw rpcError;
     }
     return data;
   };
@@ -517,9 +523,39 @@ export function useTaskMutations(
         projectId,
       };
     },
-    onSuccess: (_, vars) => {
+    onSuccess: (result, vars) => {
       if (!vars.silent) {
         toast.success("Project created");
+      }
+      const createdProj = result?.project as Partial<ProjectRecord> | undefined;
+      const resolvedId = result?.projectId || createdProj?.id;
+      if (resolvedId) {
+        const normalizedProject: ProjectRecord = {
+          id: resolvedId,
+          organization_id: createdProj?.organization_id || "",
+          department_id: createdProj?.department_id ?? vars.departmentId ?? null,
+          name: createdProj?.name || vars.name,
+          code:
+            createdProj?.code ??
+            (vars.code || vars.name.slice(0, 4).toUpperCase()),
+          description: createdProj?.description ?? vars.description ?? null,
+          status: createdProj?.status || "active",
+          created_by: createdProj?.created_by || "",
+          created_at: createdProj?.created_at || new Date().toISOString(),
+        };
+        queryClient.setQueryData(["tasks-workspace"], (old: any) => {
+          if (!old) return old;
+          const existingProjects: ProjectRecord[] = Array.isArray(old.projects)
+            ? old.projects
+            : [];
+          if (existingProjects.some((p) => p.id === normalizedProject.id)) {
+            return old;
+          }
+          return {
+            ...old,
+            projects: [normalizedProject, ...existingProjects],
+          };
+        });
       }
       invalidateAll();
     },
@@ -985,6 +1021,19 @@ export function useTaskMutations(
   });
 
   const deleteTask = useMutation({
+    onMutate: async (input: string | { taskId: string; silent?: boolean }) => {
+      const taskId = typeof input === "string" ? input : input.taskId;
+      await queryClient.cancelQueries({ queryKey: ["tasks-workspace"] });
+      const previousData = queryClient.getQueryData(["tasks-workspace"]);
+      queryClient.setQueryData(["tasks-workspace"], (old: any) => {
+        if (!old) return old;
+        return {
+          ...old,
+          tasks: (old.tasks || []).filter((t: any) => t.id !== taskId),
+        };
+      });
+      return { previousData };
+    },
     mutationFn: async (input: string | { taskId: string; silent?: boolean }) => {
       const taskId = typeof input === "string" ? input : input.taskId;
       if (isDemoModeEnabled()) {
@@ -997,16 +1046,32 @@ export function useTaskMutations(
         result = await rpcCall("delete_task", { p_task_id: taskId });
       } catch (err: any) {
         const msg = String(err?.message || "");
+        const code = String(err?.code || "").toUpperCase();
         const isMissingRpc =
+          code === "PGRST202" ||
+          code === "42883" ||
           msg.includes("Could not find the function") ||
+          msg.includes("schema cache") ||
           msg.includes("does not exist") ||
           msg.includes("delete_task");
         if (!isMissingRpc) {
           throw err;
         }
 
+        const headers: Record<string, string> = {};
+        try {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (session?.access_token) {
+            headers.Authorization = `Bearer ${session.access_token}`;
+          }
+        } catch {}
+
         const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}`, {
           method: "DELETE",
+          cache: "no-store",
+          headers,
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -1034,7 +1099,10 @@ export function useTaskMutations(
       }
       invalidateAll();
     },
-    onError: (err: Error, vars) => {
+    onError: (err: Error, vars, context: any) => {
+      if (context?.previousData) {
+        queryClient.setQueryData(["tasks-workspace"], context.previousData);
+      }
       const silent = typeof vars === "object" && Boolean(vars.silent);
       const isForbidden =
         err.message.includes("Only Admins") ||

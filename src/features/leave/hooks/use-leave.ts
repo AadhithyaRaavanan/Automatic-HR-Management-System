@@ -393,13 +393,23 @@ export function useApproveLeave() {
         typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `${requestId}-approve-${Date.now()}`;
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      };
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+
       const res = await fetch("/api/leave/review", {
         method: "POST",
         cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": idempotencyKey,
-        },
+        headers,
         body: JSON.stringify({
           requestId,
           action: "approve",
@@ -451,13 +461,23 @@ export function useRejectLeave() {
         typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `${requestId}-reject-${Date.now()}`;
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      };
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+
       const res = await fetch("/api/leave/review", {
         method: "POST",
         cache: "no-store",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": idempotencyKey,
-        },
+        headers,
         body: JSON.stringify({
           requestId,
           action: "reject",

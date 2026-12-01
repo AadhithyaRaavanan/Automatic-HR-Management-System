@@ -36,12 +36,23 @@ interface CommandPaletteProps {
   userRole?: string;
 }
 
+const COMMAND_ITEM_CLASS =
+  "flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle data-[selected=true]:bg-card-subtle data-[selected=true]:text-text-primary data-[selected=true]:ring-1 data-[selected=true]:ring-border-focus/20 aria-selected:bg-card-subtle aria-selected:text-text-primary aria-selected:ring-1 aria-selected:ring-border-focus/20 cursor-pointer transition-colors";
+
 export function CommandPalette({ open, onOpenChange, userRole = "employee" }: CommandPaletteProps) {
   const router = useRouter();
   const { setTheme, theme } = useTheme();
   const { isCollapsed, toggleSidebar } = useSidebar();
   const attendance = useOptionalAttendanceContext();
   const isCheckedIn = Boolean(attendance?.isCheckedIn);
+  const dialogRef = React.useRef<HTMLDivElement | null>(null);
+  const [selectedValue, setSelectedValue] = React.useState<string>("apply for leave");
+  const selectedValueRef = React.useRef<string>("apply for leave");
+
+  const updateSelectedValue = React.useCallback((nextVal: string) => {
+    selectedValueRef.current = nextVal;
+    setSelectedValue(nextVal);
+  }, []);
 
   // OS detection for modifier key
   const [modKey, setModKey] = React.useState<string>("Ctrl");
@@ -129,6 +140,68 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
     };
   }, [open, onOpenChange, router]);
 
+  const prevOpenRef = React.useRef(false);
+  // Reset selection to the first visible item synchronously when opening
+  React.useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      const firstItem = dialogRef.current?.querySelector<HTMLElement>(
+        '[cmdk-item=""]:not([aria-disabled="true"])'
+      );
+      const firstVal = firstItem?.getAttribute("data-value") || "apply for leave";
+      updateSelectedValue(firstVal);
+    }
+    prevOpenRef.current = open;
+  }, [open, updateSelectedValue]);
+
+  const handleDialogKeyDownCapture = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+
+      const items = Array.from(
+        dialogRef.current?.querySelectorAll<HTMLElement>(
+          '[cmdk-item=""]:not([aria-disabled="true"])'
+        ) || []
+      ).filter((el) => !el.closest("[hidden]"));
+
+      if (items.length === 0) return;
+
+      e.preventDefault();
+
+      const activeVal = selectedValueRef.current;
+      let currentIndex = items.findIndex((el) => {
+        const val = el.getAttribute("data-value");
+        return val !== null && val === activeVal;
+      });
+      if (currentIndex < 0) {
+        currentIndex = items.findIndex(
+          (el) =>
+            el.getAttribute("aria-selected") === "true" ||
+            el.getAttribute("data-selected") === "true"
+        );
+      }
+
+      const nextIndex =
+        e.key === "ArrowDown"
+          ? currentIndex < 0
+            ? 0
+            : (currentIndex + 1) % items.length
+          : currentIndex <= 0
+            ? items.length - 1
+            : currentIndex - 1;
+
+      const nextItem = items[nextIndex];
+      const nextVal = nextItem.getAttribute("data-value") || "";
+      if (nextVal) {
+        updateSelectedValue(nextVal);
+      }
+      if (typeof nextItem.scrollIntoView === "function") {
+        nextItem.scrollIntoView({ block: "nearest" });
+      }
+    },
+    [updateSelectedValue]
+  );
+
   // Close Command Palette cleanly on Escape even while Command.Input is focused
   React.useEffect(() => {
     if (!open) return;
@@ -178,13 +251,20 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
       }}
     >
       <div
+        ref={dialogRef}
+        onKeyDownCapture={handleDialogKeyDownCapture}
         className="w-full max-w-lg bg-card rounded-xl shadow-float border border-border-light overflow-hidden flex flex-col"
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
         onClick={(e) => e.stopPropagation()}
       >
-        <Command className="flex flex-col w-full">
+        <Command
+          value={selectedValue}
+          onValueChange={updateSelectedValue}
+          loop
+          className="flex flex-col w-full"
+        >
           <div className="flex items-center px-4 py-3.5 border-b border-border-light">
             <Search className="w-4 h-4 text-text-secondary mr-2 shrink-0" />
             <Command.Input
@@ -217,8 +297,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
             {/* Quick Actions */}
             <Command.Group heading="Quick actions" className="px-2 py-1 text-[11px] font-medium text-text-tertiary">
               <Command.Item
+                value="apply for leave"
                 onSelect={() => navigate("/leave")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <Calendar className="w-4 h-4 text-text-secondary" />
@@ -231,8 +312,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
 
               {FEATURES.TASKS && (
                 <Command.Item
+                  value="new task"
                   onSelect={() => navigate("/tasks?create=1")}
-                  className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                  className={COMMAND_ITEM_CLASS}
                 >
                   <div className="flex items-center gap-2.5">
                     <Plus className="w-4 h-4 text-text-secondary" />
@@ -245,8 +327,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               )}
 
               <Command.Item
+                value="submit correction request"
                 onSelect={() => navigate("/requests")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <FileText className="w-4 h-4 text-text-secondary" />
@@ -255,8 +338,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value={isCheckedIn ? "check out" : "check in"}
                 onSelect={() => navigate("/")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   {isCheckedIn ? (
@@ -272,8 +356,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="mark all notifications as read"
                 onSelect={handleMarkAllNotificationsRead}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <Bell className="w-4 h-4 text-text-secondary" />
@@ -285,8 +370,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
             {/* Navigation Destinations */}
             <Command.Group heading="Navigation" className="px-2 py-1 text-[11px] font-medium text-text-tertiary mt-2">
               <Command.Item
+                value="dashboard"
                 onSelect={() => navigate("/")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <Clock className="w-4 h-4 text-text-secondary" />
@@ -298,8 +384,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="attendance"
                 onSelect={() => navigate("/attendance")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <Calendar className="w-4 h-4 text-text-secondary" />
@@ -312,8 +399,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
 
               {FEATURES.TASKS && (
                 <Command.Item
+                  value="tasks"
                   onSelect={() => navigate("/tasks")}
-                  className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                  className={COMMAND_ITEM_CLASS}
                 >
                   <div className="flex items-center gap-2.5">
                     <CheckSquare className="w-4 h-4 text-text-secondary" />
@@ -326,8 +414,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               )}
 
               <Command.Item
+                value="leave"
                 onSelect={() => navigate("/leave")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <Calendar className="w-4 h-4 text-text-secondary" />
@@ -339,8 +428,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="requests"
                 onSelect={() => navigate("/requests")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <FileText className="w-4 h-4 text-text-secondary" />
@@ -349,8 +439,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="holidays"
                 onSelect={() => navigate("/holidays")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <Calendar className="w-4 h-4 text-text-secondary" />
@@ -359,8 +450,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="notifications"
                 onSelect={() => navigate("/notifications")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <Bell className="w-4 h-4 text-text-secondary" />
@@ -369,8 +461,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="profile"
                 onSelect={() => navigate("/profile")}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <User className="w-4 h-4 text-text-secondary" />
@@ -380,8 +473,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
 
               {FEATURES.KPI && (
                 <Command.Item
+                  value="performance"
                   onSelect={() => navigate("/kpi")}
-                  className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                  className={COMMAND_ITEM_CLASS}
                 >
                   <div className="flex items-center gap-2.5">
                     <Target className="w-4 h-4 text-text-secondary" />
@@ -393,8 +487,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               {(userRole === "hr" || userRole === "admin") && (
                 <>
                   <Command.Item
+                    value="employees"
                     onSelect={() => navigate("/ems")}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                    className={COMMAND_ITEM_CLASS}
                   >
                     <div className="flex items-center gap-2.5">
                       <Users className="w-4 h-4 text-text-secondary" />
@@ -403,8 +498,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
                   </Command.Item>
 
                   <Command.Item
+                    value="onboarding reviews"
                     onSelect={() => navigate("/hr/onboarding")}
-                    className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                    className={COMMAND_ITEM_CLASS}
                   >
                     <div className="flex items-center gap-2.5">
                       <UserCheck className="w-4 h-4 text-text-secondary" />
@@ -418,11 +514,12 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
             {/* Preferences & Tools */}
             <Command.Group heading="Preferences and tools" className="px-2 py-1 text-[11px] font-medium text-text-tertiary mt-2">
               <Command.Item
+                value="collapse sidebar"
                 onSelect={() => {
                   if (!isCollapsed) toggleSidebar();
                   onOpenChange(false);
                 }}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <PanelLeft className="w-4 h-4 text-text-secondary" />
@@ -434,11 +531,12 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="expand sidebar"
                 onSelect={() => {
                   if (isCollapsed) toggleSidebar();
                   onOpenChange(false);
                 }}
-                className="flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
                 <div className="flex items-center gap-2.5">
                   <PanelLeft className="w-4 h-4 text-text-secondary" />
@@ -450,23 +548,29 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
               </Command.Item>
 
               <Command.Item
+                value="export data"
                 onSelect={() => {
                   toast.success("Exporting attendance data...");
                   onOpenChange(false);
                 }}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                className={COMMAND_ITEM_CLASS}
               >
-                <FileSpreadsheet className="w-4 h-4 text-text-secondary" />
-                <span>Export data</span>
+                <div className="flex items-center gap-2.5">
+                  <FileSpreadsheet className="w-4 h-4 text-text-secondary" />
+                  <span>Export data</span>
+                </div>
               </Command.Item>
 
               {isDemoModeEnabled() && (
                 <Command.Item
+                  value="component gallery"
                   onSelect={() => navigate("/gallery")}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-text-primary hover:bg-card-subtle cursor-pointer transition-colors"
+                  className={COMMAND_ITEM_CLASS}
                 >
-                  <Shield className="w-4 h-4 text-text-secondary" />
-                  <span>Component gallery</span>
+                  <div className="flex items-center gap-2.5">
+                    <Shield className="w-4 h-4 text-text-secondary" />
+                    <span>Component gallery</span>
+                  </div>
                 </Command.Item>
               )}
             </Command.Group>

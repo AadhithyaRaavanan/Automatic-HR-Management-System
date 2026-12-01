@@ -14,9 +14,45 @@ export async function DELETE(
       return authResult.response;
     }
 
-    const { user, employee } = authResult;
+    const { user, employee, role } = authResult;
     const adminClient = getAdminClient() as any;
+
+    // Resolve authoritative organization_id and role for the caller (admin exempts employee lookup in requireApprovedUser)
+    const [{ data: memberRow }, { data: empRow }] = await Promise.all([
+      adminClient
+        .from("organization_members")
+        .select("organization_id, role, status")
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .maybeSingle(),
+      adminClient
+        .from("employees")
+        .select("organization_id")
+        .eq("id", user.id)
+        .maybeSingle(),
+    ]);
+
+    const normalizedRole = String(
+      memberRow?.role ||
+        role ||
+        (user?.app_metadata as any)?.user_role ||
+        (user?.user_metadata as any)?.role ||
+        "employee"
+    )
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/g, "");
+
+    if (normalizedRole !== "admin" && normalizedRole !== "superadmin") {
+      return NextResponse.json(
+        { error: "Forbidden: Only administrators can delete tasks." },
+        { status: 403 }
+      );
+    }
+
     const orgId =
+      memberRow?.organization_id ||
+      empRow?.organization_id ||
       employee?.organization_id ||
       (user?.app_metadata as any)?.organization_id ||
       (user?.user_metadata as any)?.organization_id ||
@@ -47,6 +83,30 @@ export async function DELETE(
         { status: 404 }
       );
     }
+
+    // Safely detach or remove dependent rows before deleting the task
+    try {
+      await adminClient
+        .from("tasks")
+        .update({ parent_task_id: null })
+        .eq("parent_task_id", id)
+        .eq("organization_id", orgId);
+    } catch {}
+    try {
+      await adminClient
+        .from("task_recurrences")
+        .update({ last_created_task_id: null })
+        .eq("last_created_task_id", id);
+    } catch {}
+    try {
+      await adminClient.from("task_comments").delete().eq("task_id", id);
+    } catch {}
+    try {
+      await adminClient.from("task_time_logs").delete().eq("task_id", id);
+    } catch {}
+    try {
+      await adminClient.from("task_events").delete().eq("task_id", id);
+    } catch {}
 
     const { error: deleteError } = await adminClient
       .from("tasks")

@@ -597,6 +597,9 @@ function TasksWorkspaceContent() {
   const [groupByProject, setGroupByProject] = React.useState<boolean>(false);
   const [collapsedAssigneeGroups, setCollapsedAssigneeGroups] = React.useState<Record<string, boolean>>({});
   const [expandedProjectIds, setExpandedProjectIds] = React.useState<Record<string, boolean>>({});
+  const [highlightedProjectId, setHighlightedProjectId] = React.useState<string | null>(null);
+  const [pinnedProjectId, setPinnedProjectId] = React.useState<string | null>(null);
+  const projectRowRefs = React.useRef<Record<string, HTMLTableRowElement | null>>({});
   const [tablePage, setTablePage] = React.useState<number>(1);
   const [isBulkUpdating, setIsBulkUpdating] = React.useState<boolean>(false);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = React.useState<boolean>(false);
@@ -1469,31 +1472,56 @@ function TasksWorkspaceContent() {
       sortedListTasks.map((t) => t.project_id).filter(Boolean) as string[]
     );
 
-    if (safeTablePage === totalTablePages) {
+    if (safeTablePage === 1) {
       for (const proj of projects) {
         if (
           (projectFilter === "all" || projectFilter === proj.id) &&
-          !allSortedProjectIds.has(proj.id) &&
-          !groups.has(proj.id)
+          !groups.has(proj.id) &&
+          (!allSortedProjectIds.has(proj.id) || proj.id === pinnedProjectId)
         ) {
+          const projTasks =
+            proj.id === pinnedProjectId
+              ? sortedListTasks.filter((t) => t.project_id === proj.id)
+              : [];
           groups.set(proj.id, {
             key: proj.id,
             code: proj.code || null,
             label: proj.code ? `${proj.code} · ${proj.name}` : proj.name,
             isUnassignedProject: false,
-            tasks: [],
+            tasks: projTasks,
           });
         }
       }
     }
 
     const list = Array.from(groups.values());
-    // Ensure "No Project" always appears at the bottom
+    // Pin newly created project at top and keep "No Project" at the bottom
     return list.sort((a, b) => {
+      if (pinnedProjectId) {
+        if (a.key === pinnedProjectId && b.key !== pinnedProjectId) return -1;
+        if (b.key === pinnedProjectId && a.key !== pinnedProjectId) return 1;
+      }
       if (a.isUnassignedProject === b.isUnassignedProject) return 0;
       return a.isUnassignedProject ? 1 : -1;
     });
-  }, [paginatedListTasks, sortedListTasks, projects, projectFilter, safeTablePage, totalTablePages]);
+  }, [paginatedListTasks, sortedListTasks, projects, projectFilter, safeTablePage, pinnedProjectId]);
+
+  React.useEffect(() => {
+    if (!highlightedProjectId || viewMode !== "list" || !groupByProject) return;
+
+    const targetRow = projectRowRefs.current[highlightedProjectId];
+    if (targetRow && typeof targetRow.scrollIntoView === "function") {
+      targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    const timer = window.setTimeout(() => {
+      setHighlightedProjectId((prev) => (prev === highlightedProjectId ? null : prev));
+    }, 4000);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [highlightedProjectId, viewMode, groupByProject, groupedByProjectTasks]);
 
   const scopedTasks = React.useMemo(() => {
     return tasks.filter((t) => {
@@ -1775,6 +1803,25 @@ function TasksWorkspaceContent() {
       setProjTaskDraftAssignee("");
       setProjTaskDraftDueDate(getPresetDateIso(0));
       setCreateProjectOpen(false);
+
+      if (createdProjectId) {
+        setViewMode("list");
+        setGroupByProject(true);
+        setGroupByAssignee(false);
+        setExpandedColumn(null);
+        setSelectedTaskIds(new Set());
+        setBulkDeleteConfirmOpen(false);
+        setTablePage(1);
+        if (projectFilter !== "all" && projectFilter !== createdProjectId) {
+          setProjectFilter("all");
+        }
+        setExpandedProjectIds((prev) => ({
+          ...prev,
+          [createdProjectId]: true,
+        }));
+        setPinnedProjectId(createdProjectId);
+        setHighlightedProjectId(createdProjectId);
+      }
     } catch {
       // Toast handled in mutation onError
     } finally {
@@ -2353,9 +2400,8 @@ function TasksWorkspaceContent() {
         !(
           viewMode === "list" &&
           groupByProject &&
-          projectFilter === "all" &&
-          !hasActiveFilters &&
-          projects.length > 0
+          projects.length > 0 &&
+          ((projectFilter === "all" && !hasActiveFilters) || Boolean(pinnedProjectId))
         ) ? (
         <div className="w-full h-full flex items-center justify-center">
           {projectFilter !== "all" && projectFilter !== "none" ? (
@@ -2867,11 +2913,24 @@ function TasksWorkspaceContent() {
                   if (groupByProject) {
                     return groupedByProjectTasks.map((group) => {
                       const isExpanded = expandedProjectIds[group.key] ?? true;
+                      const isHighlighted = highlightedProjectId === group.key;
                       return (
                         <React.Fragment key={group.key}>
                           <tr
+                            ref={(el) => {
+                              if (!group.isUnassignedProject) {
+                                projectRowRefs.current[group.key] = el;
+                              }
+                            }}
+                            data-project-group-id={group.key}
+                            data-highlighted={isHighlighted ? "true" : undefined}
                             onClick={() => toggleProjectGroup(group.key)}
-                            className="bg-[#FAFAFA] hover:bg-[#F2F2F2] cursor-pointer transition-colors"
+                            className={cn(
+                              "cursor-pointer transition-colors",
+                              isHighlighted
+                                ? "bg-[#B7FF00]/20 hover:bg-[#B7FF00]/30 ring-2 ring-inset ring-black"
+                                : "bg-[#FAFAFA] hover:bg-[#F2F2F2]"
+                            )}
                           >
                             <td colSpan={7} className="py-2 px-3">
                               <div className="flex items-center justify-between gap-2 min-w-0 w-full">
