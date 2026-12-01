@@ -15,9 +15,33 @@ import {
   parseNoteBreaks,
 } from "@/features/attendance/break-note";
 
-const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
-const INACTIVITY_TIMEOUT_MS = 20 * 60 * 1000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const SHIFT_REMINDER_INTERVAL_MS = 30_000;
 const BREAK_OVERSTAY_GRACE_MINUTES = 15;
+
+/**
+ * Runs a callback on a fixed interval using a Blob Web Worker when available
+ * so background browser tabs are not throttled past the 1-minute tab-close grace window.
+ */
+function startUnthrottledInterval(callback: () => void, intervalMs: number): () => void {
+  if (typeof window !== "undefined" && typeof Worker !== "undefined" && typeof Blob !== "undefined") {
+    try {
+      const workerCode = `setInterval(() => postMessage("tick"), ${intervalMs});`;
+      const blob = new Blob([workerCode], { type: "application/javascript" });
+      const url = URL.createObjectURL(blob);
+      const worker = new Worker(url);
+      worker.onmessage = () => callback();
+      return () => {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+      };
+    } catch {
+      // Fallback to window.setInterval if Worker creation is blocked (e.g. CSP/jsdom)
+    }
+  }
+  const timer = setInterval(callback, intervalMs);
+  return () => clearInterval(timer);
+}
 
 interface AttendanceContextValue {
   data: TodayAttendanceData | undefined;
@@ -60,7 +84,6 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
   const checkInAt = activeSession?.check_in_at || null;
   const [maxBreakMinutes, setMaxBreakMinutes] = React.useState<number>(DEFAULT_MAX_BREAK_MINUTES);
   const timeoutSyncInFlightRef = React.useRef<boolean>(false);
-  const lastUserActivityMsRef = React.useRef<number>(Date.now());
 
   const { activeBreak, completedBreakSeconds } = React.useMemo(() => {
     return parseActiveSessionBreaks(activeSession?.note || null);
@@ -153,36 +176,12 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
     };
   }, [syncTimeoutCheck]);
 
-  // Reset idle timer on mouse/keyboard/tab focus while checked in and ping heartbeat every 2 mins when active
+  // Send heartbeats every 20s while the Pulse tab is open (even in background tabs or when mouse/keyboard is idle).
+  // Only closing the tab for > 1 minute (or exceeding break grace) ends the session.
   React.useEffect(() => {
     if (!isCheckedIn) return;
-    lastUserActivityMsRef.current = Date.now();
 
-    const markActive = () => {
-      lastUserActivityMsRef.current = Date.now();
-    };
-
-    const activityEvents: Array<keyof WindowEventMap> = [
-      "mousemove",
-      "keydown",
-      "mousedown",
-      "touchstart",
-      "focus",
-    ];
-    for (const evt of activityEvents) {
-      window.addEventListener(evt, markActive, { passive: true });
-    }
-
-    const heartbeatInterval = setInterval(async () => {
-      const idleMs = Date.now() - lastUserActivityMsRef.current;
-      // Only extend last_seen_at if user had recent activity in this heartbeat window
-      if (!isOnBreak && idleMs >= INACTIVITY_TIMEOUT_MS) {
-        await syncTimeoutCheck();
-        return;
-      }
-      if (idleMs > HEARTBEAT_INTERVAL_MS || document.visibilityState !== "visible") {
-        return;
-      }
+    const sendHeartbeat = async () => {
       try {
         const res = await fetch("/api/attendance/heartbeat", {
           method: "POST",
@@ -198,15 +197,49 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
           }
         }
       } catch {}
+    };
+
+    const stopWorkerInterval = startUnthrottledInterval(() => {
+      void sendHeartbeat();
     }, HEARTBEAT_INTERVAL_MS);
 
     return () => {
-      clearInterval(heartbeatInterval);
-      for (const evt of activityEvents) {
-        window.removeEventListener(evt, markActive);
-      }
+      stopWorkerInterval();
     };
-  }, [isCheckedIn, isOnBreak, queryClient, syncTimeoutCheck]);
+  }, [isCheckedIn, queryClient]);
+
+  // Evaluate shift reminders (2m before start, late beyond grace, 2m before end, 5m after end)
+  React.useEffect(() => {
+    const checkShiftReminders = async () => {
+      try {
+        const res = await fetch("/api/attendance/shift-reminders", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const json = await res.json().catch(() => null);
+        if (Array.isArray(json?.sent) && json.sent.length > 0) {
+          await queryClient.invalidateQueries({ queryKey: ["notifications"] });
+          for (const item of json.sent) {
+            if (item.kind === "shift_late" || item.kind === "shift_ended") {
+              toast.warning(item.title, { description: item.body, duration: 8000 });
+            } else {
+              toast.info(item.title, { description: item.body, duration: 8000 });
+            }
+          }
+        }
+      } catch {}
+    };
+
+    void checkShiftReminders();
+    const stopReminderInterval = startUnthrottledInterval(() => {
+      void checkShiftReminders();
+    }, SHIFT_REMINDER_INTERVAL_MS);
+
+    return () => {
+      stopReminderInterval();
+    };
+  }, [queryClient]);
 
   // Monitor active break against allowed break duration + 15m grace window
   React.useEffect(() => {

@@ -34,6 +34,7 @@ export interface TodayAttendanceData {
   shiftStartTime?: string;
   shiftEndTime?: string;
   activeSession: AttendanceSessionItem | null;
+  hasCheckedOutToday: boolean;
   sessions: AttendanceSessionItem[];
   daySummary: DaySummaryRow | null;
   weekTotalMinutes: number;
@@ -73,6 +74,7 @@ export function useAttendanceToday() {
         const storedSessions = getStoredAttendanceSessions().filter((s) => s.work_date === todayDate);
         const storedDays = getStoredAttendanceDays().find((d) => d.work_date === todayDate);
         const activeSess = storedSessions.find((s) => !s.check_out_at);
+        const hasCheckedOutToday = !activeSess && storedSessions.some((s) => Boolean(s.check_out_at));
 
         return {
           workDate: todayDate,
@@ -91,6 +93,7 @@ export function useAttendanceToday() {
                 note: null,
               }
             : null,
+          hasCheckedOutToday,
           sessions: storedSessions.map((s) => ({
             id: s.id,
             employee_id: s.employee_id,
@@ -172,6 +175,7 @@ export function useAttendanceToday() {
 
       const sessionList = (sessions || []) as AttendanceSessionItem[];
       const active = (activeOpenSession as AttendanceSessionItem | null) || sessionList.find((s) => s.check_out_at === null) || null;
+      const hasCheckedOutToday = !active && sessionList.some((s) => Boolean(s.check_out_at));
 
       // 2. Fetch today's day summary
       const { data: summaryData } = await supabase
@@ -211,6 +215,7 @@ export function useAttendanceToday() {
         shiftStartTime,
         shiftEndTime,
         activeSession: active,
+        hasCheckedOutToday,
         sessions: sessionList,
         daySummary: daySummary || null,
         weekTotalMinutes: weekTotal || (daySummary?.total_minutes || 0),

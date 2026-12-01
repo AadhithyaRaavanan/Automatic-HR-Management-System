@@ -10,6 +10,7 @@ import { FEATURES } from "@/lib/features";
 
 interface HeroCheckInCardProps {
   isCheckedIn?: boolean;
+  hasCheckedOutToday?: boolean;
   isOnBreak?: boolean;
   activeTime?: string;
   workDate?: string;
@@ -25,6 +26,7 @@ interface HeroCheckInCardProps {
 
 export function HeroCheckInCard({
   isCheckedIn = false,
+  hasCheckedOutToday = false,
   isOnBreak = false,
   activeTime = "00:00:00",
   workDate = "Today",
@@ -90,13 +92,18 @@ export function HeroCheckInCard({
     }
   }, [isCheckedIn]);
 
+  const isPostCheckoutLocked = !isCheckedIn && hasCheckedOutToday;
   const isCheckInDisabled =
-    isLoading || (!isCheckedIn && lockStatus.isLocked);
+    isLoading || isPostCheckoutLocked || (!isCheckedIn && lockStatus.isLocked);
 
   const handleToggle = () => {
     if (isCheckedIn) {
       onCheckOut?.();
     } else {
+      if (hasCheckedOutToday) {
+        toast.error("You have already checked out for today's shift.");
+        return;
+      }
       if (lockStatus.isLocked) {
         toast.error(
           lockStatus.message ||
@@ -138,7 +145,12 @@ export function HeroCheckInCard({
             </span>
 
             {/* Shift Lock Status Badge */}
-            {!isCheckedIn && lockStatus.isLocked && (
+            {isPostCheckoutLocked ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-card-subtle text-text-secondary border border-border-light">
+                <Lock className="w-3 h-3" />
+                <span>Shift completed for today</span>
+              </span>
+            ) : !isCheckedIn && lockStatus.isLocked && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-status-warning/10 text-status-warning border border-status-warning/30">
                 <Lock className="w-3 h-3" />
                 <span>
@@ -162,11 +174,13 @@ export function HeroCheckInCard({
               <Clock className="w-3.5 h-3.5" />
               {isCheckedIn
                 ? `Session running for ${workDate}`
-                : lockStatus.isLocked
-                  ? lockStatus.reason === "after_shift"
-                    ? `Shift ended (${shiftStartTime.slice(0, 5)} - ${shiftEndTime.slice(0, 5)})`
-                    : `Scheduled shift: ${shiftStartTime.slice(0, 5)} - ${shiftEndTime.slice(0, 5)}`
-                  : "Ready to start your work day?"}
+                : isPostCheckoutLocked
+                  ? "You have checked out for today. Check-in is locked until your next shift."
+                  : lockStatus.isLocked
+                    ? lockStatus.reason === "after_shift"
+                      ? `Shift ended (${shiftStartTime.slice(0, 5)} - ${shiftEndTime.slice(0, 5)})`
+                      : `Scheduled shift: ${shiftStartTime.slice(0, 5)} - ${shiftEndTime.slice(0, 5)}`
+                    : "Ready to start your work day?"}
             </p>
           </div>
         </div>
@@ -180,7 +194,7 @@ export function HeroCheckInCard({
               "w-full sm:w-auto px-5 py-2.5 rounded-lg font-medium text-xs sm:text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer select-none disabled:opacity-50 disabled:cursor-not-allowed",
               isCheckedIn
                 ? "bg-status-danger-bg text-status-danger-text hover:bg-status-danger-bg/80 border border-status-danger-dot/20"
-                : lockStatus.isLocked
+                : (isPostCheckoutLocked || lockStatus.isLocked)
                   ? "bg-card-subtle text-text-tertiary border border-border-light hover:bg-card-subtle"
                   : "bg-brand-navy text-white hover:bg-brand-navy-hover border border-border-light/20"
             )}
@@ -189,6 +203,11 @@ export function HeroCheckInCard({
               <>
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>Check Out Now</span>
+              </>
+            ) : isPostCheckoutLocked ? (
+              <>
+                <Lock className="w-3.5 h-3.5" />
+                <span>Checked out for today</span>
               </>
             ) : lockStatus.isLocked ? (
               <>
@@ -207,7 +226,7 @@ export function HeroCheckInCard({
             )}
           </button>
 
-          {!isCheckedIn && lockStatus.isLocked && (
+          {!isCheckedIn && !isPostCheckoutLocked && lockStatus.isLocked && (
             <span className="text-[11px] text-text-tertiary text-right">
               {lockStatus.reason === "after_shift"
                 ? `Shift: ${shiftStartTime.slice(0, 5)} - ${shiftEndTime.slice(0, 5)}`

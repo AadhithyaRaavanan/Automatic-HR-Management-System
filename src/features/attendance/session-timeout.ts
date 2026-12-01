@@ -9,10 +9,10 @@ import { resolveOrgMaxBreakMinutes } from "@/features/attendance/break-timeout";
 import { formatTimeInDeclaredTimezone } from "@/features/attendance/early-checkout-alert";
 import { sendInactivityAutoLogoutEmail } from "@/lib/email/resend";
 
-export const DEFAULT_INACTIVITY_TIMEOUT_MINUTES = 20;
+export const DEFAULT_INACTIVITY_TIMEOUT_MINUTES = 1;
 export const DEFAULT_BREAK_OVERSTAY_GRACE_MINUTES = 15;
 export const AUTO_LOGOUT_CHECKOUT_REASON =
-  "Auto-logged out due to inactivity / break timeout";
+  "Auto-logged out after Pulse tab was closed for over 1 minute / break timeout";
 
 export function resolveInactivityTimeoutMinutes(): number {
   const raw = process.env.INACTIVITY_TIMEOUT_MINUTES;

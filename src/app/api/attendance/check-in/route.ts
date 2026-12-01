@@ -106,22 +106,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 3. Check if an active open session already exists
-    const { data: activeSession } = await (supabaseAdmin as any)
-      .from("attendance_sessions")
-      .select("id")
-      .eq("employee_id", user.id)
-      .is("check_out_at", null)
-      .maybeSingle();
-
-    if (activeSession) {
-      return NextResponse.json(
-        { error: "Active session already exists. Please check out first.", code: "ACTIVE_SESSION_EXISTS" },
-        { status: 409 }
-      );
-    }
-
-    // 4. Create new attendance session with initial last_seen_at heartbeat
+    // 3. Resolve organization and effective work date, then check for active or completed sessions
     const effectiveWorkDate = getEmployeeWorkDate(timezone, new Date(), shiftStartTime, shiftEndTime);
     const nowIso = new Date().toISOString();
     const orgId = emp?.organization_id;
@@ -131,6 +116,44 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       );
     }
+
+    const [{ data: activeSession }, { data: completedSession }] = await Promise.all([
+      (supabaseAdmin as any)
+        .from("attendance_sessions")
+        .select("id")
+        .eq("employee_id", user.id)
+        .is("check_out_at", null)
+        .maybeSingle(),
+      (supabaseAdmin as any)
+        .from("attendance_sessions")
+        .select("id")
+        .eq("organization_id", orgId)
+        .eq("employee_id", user.id)
+        .eq("work_date", effectiveWorkDate)
+        .not("check_out_at", "is", null)
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    if (activeSession) {
+      return NextResponse.json(
+        { error: "Active session already exists. Please check out first.", code: "ACTIVE_SESSION_EXISTS" },
+        { status: 409 }
+      );
+    }
+
+    if (completedSession) {
+      return NextResponse.json(
+        {
+          error: "You have already checked out for today's shift. Check-in is locked until your next shift.",
+          code: "ALREADY_CHECKED_OUT",
+          work_date: effectiveWorkDate,
+        },
+        { status: 409 }
+      );
+    }
+
+    // 4. Create new attendance session with initial last_seen_at heartbeat
     const initialNote = JSON.stringify({
       originalNote: body.note || "",
       breaks: [],

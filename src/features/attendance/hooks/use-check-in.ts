@@ -33,6 +33,10 @@ export function useCheckIn() {
           queryClient.invalidateQueries({ queryKey: ["attendance"] });
           throw new Error(data.error || "You are already checked in with an active session.");
         }
+        if (res.status === 409 && data.code === "ALREADY_CHECKED_OUT") {
+          queryClient.invalidateQueries({ queryKey: ["attendance"] });
+          throw new Error(data.error || "You have already checked out for today's shift.");
+        }
         if (isDemoModeEnabled()) {
           return { check_in_at: new Date().toISOString() };
         }

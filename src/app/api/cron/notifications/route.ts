@@ -5,6 +5,7 @@ import { getManagersOf, getHrUsers } from "@/features/notifications/recipients";
 import { dispatchBirthdayNotifications } from "@/features/notifications/birthdays";
 import { enforceBreakTimeouts } from "@/features/attendance/break-timeout";
 import { processSessionTimeouts } from "@/features/attendance/session-timeout";
+import { processShiftNotifications } from "@/features/attendance/shift-notifications";
 import { calculateWorkingDaysAhead, countWorkingDaysBetween } from "@/lib/date/working-days";
 import { requireCronAuthorization } from "@/features/auth/tenant-context";
 
@@ -198,95 +199,22 @@ export async function GET(request: NextRequest) {
     }
 
     // ------------------------------------------------------------------------
-    // Rule 3: Shift Start Passed with No Check-In
+    // Rules 3 & 4: Shift Start (2m before / late beyond grace) & Shift End (2m before / 5m after)
     // ------------------------------------------------------------------------
     try {
-      const { data: activeEmployees } = await (supabaseAdmin.from("employees") as any)
-        .select("id, shift_start_time, shift_end_time, status")
-        .eq("status", "active")
-        .not("shift_start_time", "is", null);
-
-      if (activeEmployees) {
-        for (const emp of activeEmployees) {
-          const [sh = 9, sm = 0] = (emp.shift_start_time || "09:00:00").split(":").map(Number);
-          const shiftStartMins = sh * 60 + sm;
-
-          // Check if shift start + 30 mins has passed in Kolkata time
-          if (currentTotalMins > shiftStartMins + 30) {
-            // Check if checked in today:
-            // 1. Check if an active or completed session exists for today
-            const { data: todaySession } = await (supabaseAdmin.from("attendance_sessions") as any)
-              .select("id")
-              .eq("employee_id", emp.id)
-              .eq("work_date", kolkataDate)
-              .limit(1)
-              .maybeSingle();
-
-            if (todaySession) {
-              // Employee already has a session logged for today, do not remind
-              continue;
-            }
-
-            // 2. Fallback check on attendance_days
-            const { data: attDay } = await (supabaseAdmin.from("attendance_days") as any)
-              .select("id, status, is_present")
-              .eq("employee_id", emp.id)
-              .eq("work_date", kolkataDate)
-              .maybeSingle();
-
-            if (!attDay || attDay.status === "absent" || attDay.is_present === false) {
-              await notify({
-                userIds: [emp.id],
-                type: "reminder_shift_missed_checkin",
-                typeGroup: "reminders",
-                title: "Shift Check-in Reminder",
-                body: `Your shift started at ${emp.shift_start_time.slice(0, 5)}. You have not logged your check-in for today yet.`,
-                link: "/",
-                entityType: "attendance_days",
-                dedupeKey: `shift-missed-checkin:${emp.id}:${kolkataDate}`,
-              });
-              stats.shiftMissedCheckIn++;
-            }
-          }
+      const shiftResult = await processShiftNotifications({
+        adminClient: supabaseAdmin,
+        now,
+      });
+      for (const item of shiftResult.sent) {
+        if (item.kind === "shift_starting_soon" || item.kind === "shift_late") {
+          stats.shiftMissedCheckIn++;
+        } else if (item.kind === "shift_ending_soon" || item.kind === "shift_ended") {
+          stats.shiftLateCheckOut++;
         }
       }
     } catch (err) {
-      console.error("[Cron: Shift Missed Checkin Error]:", err);
-    }
-
-    // ------------------------------------------------------------------------
-    // Rule 4: Still Checked In After Shift End + 30 Min
-    // ------------------------------------------------------------------------
-    try {
-      const { data: openSessions } = await (supabaseAdmin.from("attendance_sessions") as any)
-        .select("id, employee_id, work_date, employees:employee_id(shift_end_time)")
-        .eq("work_date", kolkataDate)
-        .is("punch_out", null);
-
-      if (openSessions) {
-        for (const sess of openSessions) {
-          const shiftEndTime = sess.employees?.shift_end_time || "17:00:00";
-          const [eh = 17, em = 0] = shiftEndTime.split(":").map(Number);
-          const shiftEndMins = eh * 60 + em;
-
-          if (currentTotalMins > shiftEndMins + 30) {
-            await notify({
-              userIds: [sess.employee_id],
-              type: "reminder_shift_late_checkout",
-              typeGroup: "reminders",
-              title: "Shift Check-out Reminder",
-              body: `Your shift concluded at ${shiftEndTime.slice(0, 5)}. You are currently still clocked in. Please remember to check out.`,
-              link: "/",
-              entityType: "attendance_sessions",
-              entityId: sess.id,
-              dedupeKey: `shift-late-checkout:${sess.id}:${kolkataDate}`,
-            });
-            stats.shiftLateCheckOut++;
-          }
-        }
-      }
-    } catch (err) {
-      console.error("[Cron: Late Checkout Error]:", err);
+      console.error("[Cron: Shift Notifications Error]:", err);
     }
 
     // ------------------------------------------------------------------------
