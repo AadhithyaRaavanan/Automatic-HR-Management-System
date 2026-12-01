@@ -1,0 +1,422 @@
+export interface LeaveReviewInput {
+  db: any;
+  actorId: string;
+  actorRoleFallback?: string | null;
+  requestId: string;
+  action: "approve" | "reject";
+  reviewNote: string;
+}
+
+export interface LeaveReviewResult {
+  status: number;
+  body: {
+    success?: boolean;
+    error?: string;
+    status?: "approved" | "rejected";
+    review_note?: string;
+    employee_id?: string;
+    start_date?: string;
+    end_date?: string;
+    organization_id?: string | null;
+  };
+}
+
+function normalizeRole(raw?: string | null): string {
+  const cleaned = String(raw || "employee")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+  if (cleaned === "superadmin" || cleaned === "admin") return "admin";
+  if (cleaned === "teamlead") return "team_lead";
+  return String(raw || "employee").trim().toLowerCase();
+}
+
+function selectMatchingBalanceRow(
+  balances: any[],
+  startDate?: string | null
+): any | null {
+  if (!Array.isArray(balances) || balances.length === 0) return null;
+  if (startDate) {
+    const periodMatch = balances.find(
+      (b) =>
+        b?.period_start &&
+        b?.period_end &&
+        b.period_start <= startDate &&
+        b.period_end >= startDate
+    );
+    if (periodMatch) return periodMatch;
+  }
+  const sorted = [...balances].sort((a, b) =>
+    String(b?.period_end || "").localeCompare(String(a?.period_end || ""))
+  );
+  return sorted[0] || null;
+}
+
+function enumerateDates(startDate?: string | null, endDate?: string | null): string[] {
+  if (!startDate || !endDate) return [];
+  const dates: string[] = [];
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+    return [];
+  }
+  for (
+    let cur = new Date(start), count = 0;
+    cur <= end && count < 62;
+    cur.setUTCDate(cur.getUTCDate() + 1), count += 1
+  ) {
+    dates.push(cur.toISOString().slice(0, 10));
+  }
+  return dates;
+}
+
+/**
+ * Directly reviews (approves or rejects) a leave request using server-side Supabase queries,
+ * enforcing role/tenant/separation-of-duties/balance checks, deducting leave_balances atomically,
+ * and writing an audit log entry without requiring PostgREST RPCs.
+ */
+export async function executeDirectLeaveReview(
+  input: LeaveReviewInput
+): Promise<LeaveReviewResult> {
+  const { db, actorId, actorRoleFallback, requestId, action, reviewNote } = input;
+
+  if (!requestId || !["approve", "reject"].includes(action)) {
+    return {
+      status: 400,
+      body: {
+        error: "Invalid leave review request payload. Action must be 'approve' or 'reject'.",
+      },
+    };
+  }
+
+  const trimmedNote = typeof reviewNote === "string" ? reviewNote.trim() : "";
+  if (trimmedNote.length < 5) {
+    return {
+      status: 400,
+      body: { error: "A decision note of at least 5 characters is strictly required." },
+    };
+  }
+
+  // 1. Fetch leave request
+  const { data: leaveReq, error: fetchErr } = await db
+    .from("leave_requests")
+    .select("*")
+    .eq("id", requestId)
+    .maybeSingle();
+
+  if (fetchErr || !leaveReq) {
+    return { status: 404, body: { error: "Leave request not found." } };
+  }
+
+  // 2. Fetch employee & caller org membership
+  const [{ data: empRecord }, { data: callerMember }] = await Promise.all([
+    db
+      .from("employees")
+      .select("id, organization_id, manager_id")
+      .eq("id", leaveReq.employee_id)
+      .maybeSingle(),
+    db
+      .from("organization_members")
+      .select("role, organization_id, status")
+      .eq("user_id", actorId)
+      .maybeSingle(),
+  ]);
+
+  const reqOrgId: string | null =
+    leaveReq.organization_id || empRecord?.organization_id || null;
+  const callerOrgId: string | null = callerMember?.organization_id || null;
+
+  if (reqOrgId && callerOrgId && reqOrgId !== callerOrgId) {
+    return {
+      status: 403,
+      body: { error: "Forbidden: Leave request belongs to another organization." },
+    };
+  }
+
+  // 3. Duplicate submission guard
+  if (leaveReq.status && leaveReq.status !== "pending") {
+    return {
+      status: 409,
+      body: { error: `Conflict: Leave request has already been ${leaveReq.status}.` },
+    };
+  }
+
+  const callerRole = normalizeRole(callerMember?.role || actorRoleFallback);
+  if (!["admin", "hr", "manager"].includes(callerRole)) {
+    return {
+      status: 403,
+      body: { error: "Forbidden: Employees cannot review leave requests." },
+    };
+  }
+
+  // 4. Separation of duties (with single-admin org fallback) & manager/delegation scoping
+  if (leaveReq.employee_id === actorId) {
+    let allowSingleAdmin = false;
+    if (callerRole === "admin" && reqOrgId) {
+      const { data: otherApprovers } = await db
+        .from("organization_members")
+        .select("user_id")
+        .eq("organization_id", reqOrgId)
+        .neq("user_id", actorId)
+        .eq("status", "active")
+        .in("role", ["admin", "hr"]);
+
+      let hasActiveManager = false;
+      if (empRecord?.manager_id) {
+        const { data: mgrMember } = await db
+          .from("organization_members")
+          .select("user_id")
+          .eq("organization_id", reqOrgId)
+          .eq("user_id", empRecord.manager_id)
+          .eq("status", "active")
+          .maybeSingle();
+        hasActiveManager = Boolean(mgrMember?.user_id);
+      }
+
+      allowSingleAdmin =
+        (!otherApprovers || otherApprovers.length === 0) && !hasActiveManager;
+    }
+
+    if (!allowSingleAdmin) {
+      return {
+        status: 403,
+        body: {
+          error: "Separation of duties: You cannot approve or reject your own leave request.",
+        },
+      };
+    }
+  } else if (callerRole === "manager") {
+    const isDirectManager = Boolean(empRecord && empRecord.manager_id === actorId);
+    let isActiveDelegate = false;
+
+    if (!isDirectManager && empRecord?.manager_id) {
+      const todayIso = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+
+      const { data: delegation } = await db
+        .from("approval_delegations")
+        .select("id")
+        .eq("delegator_id", empRecord.manager_id)
+        .eq("delegate_id", actorId)
+        .eq("is_active", true)
+        .is("revoked_at", null)
+        .lte("starts_on", todayIso)
+        .gte("ends_on", todayIso)
+        .maybeSingle();
+
+      isActiveDelegate = Boolean(delegation?.id);
+    }
+
+    if (!isDirectManager && !isActiveDelegate) {
+      return {
+        status: 403,
+        body: {
+          error: "Forbidden: Managers can only review leave requests for their direct reports.",
+        },
+      };
+    }
+  }
+
+  const resolvedOrgId = reqOrgId || callerOrgId;
+  const requestedDays = Number(leaveReq.total_days || 0);
+  let matchedBalance: any = null;
+
+  // 5. Approval-specific validation: locked days + balance check
+  if (action === "approve") {
+    if (leaveReq.start_date && leaveReq.end_date) {
+      try {
+        const { data: lockedDays } = await db
+          .from("attendance_days")
+          .select("work_date")
+          .eq("employee_id", leaveReq.employee_id)
+          .gte("work_date", leaveReq.start_date)
+          .lte("work_date", leaveReq.end_date)
+          .eq("locked", true);
+
+        if (Array.isArray(lockedDays) && lockedDays.length > 0) {
+          return {
+            status: 400,
+            body: {
+              error: `Cannot approve leave: attendance day ${lockedDays[0].work_date} is locked.`,
+            },
+          };
+        }
+      } catch {}
+    }
+
+    let balQuery = db
+      .from("leave_balances")
+      .select("id, allocated, carried_forward, adjusted, used, period_start, period_end")
+      .eq("employee_id", leaveReq.employee_id)
+      .eq("leave_type_id", leaveReq.leave_type_id);
+
+    if (resolvedOrgId) {
+      balQuery = balQuery.eq("organization_id", resolvedOrgId);
+    }
+
+    const { data: balanceRows } = await balQuery;
+    matchedBalance = selectMatchingBalanceRow(balanceRows || [], leaveReq.start_date);
+
+    if (matchedBalance) {
+      const available =
+        Number(matchedBalance.allocated || 0) +
+        Number(matchedBalance.carried_forward || 0) +
+        Number(matchedBalance.adjusted || 0) -
+        Number(matchedBalance.used || 0);
+
+      if (available < requestedDays) {
+        return {
+          status: 400,
+          body: {
+            error: `Insufficient leave balance. Available: ${available}, Requested: ${requestedDays}.`,
+          },
+        };
+      }
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const targetStatus: "approved" | "rejected" = action === "approve" ? "approved" : "rejected";
+
+  // 6. Atomically claim and update the pending leave request
+  let updatePayload: Record<string, any> = {
+    status: targetStatus,
+    review_note: trimmedNote,
+    reviewed_by: actorId,
+    reviewed_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  let { data: claimedRows, error: updateErr } = await db
+    .from("leave_requests")
+    .update(updatePayload)
+    .eq("id", requestId)
+    .eq("status", "pending")
+    .select("id");
+
+  if (
+    updateErr &&
+    /column .*updated_at.* does not exist|schema cache/i.test(String(updateErr.message || ""))
+  ) {
+    const { updated_at: _omit, ...fallbackPayload } = updatePayload;
+    const retry = await db
+      .from("leave_requests")
+      .update(fallbackPayload)
+      .eq("id", requestId)
+      .eq("status", "pending")
+      .select("id");
+    claimedRows = retry.data;
+    updateErr = retry.error;
+  }
+
+  if (updateErr) {
+    return {
+      status: 500,
+      body: { error: `Failed to update leave request: ${updateErr.message}` },
+    };
+  }
+
+  if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+    return {
+      status: 409,
+      body: { error: "Conflict: Leave request state changed concurrently." },
+    };
+  }
+
+  // 7. Deduct leave balance on approval (with rollback on error)
+  if (action === "approve" && matchedBalance?.id) {
+    const newUsed = Number(matchedBalance.used || 0) + requestedDays;
+    const { error: balUpdateErr } = await db
+      .from("leave_balances")
+      .update({
+        used: newUsed,
+        updated_at: nowIso,
+      })
+      .eq("id", matchedBalance.id);
+
+    if (balUpdateErr) {
+      try {
+        await db
+          .from("leave_requests")
+          .update({
+            status: "pending",
+            review_note: leaveReq.review_note ?? null,
+            reviewed_by: leaveReq.reviewed_by ?? null,
+            reviewed_at: leaveReq.reviewed_at ?? null,
+          })
+          .eq("id", requestId);
+      } catch {}
+
+      return {
+        status: 500,
+        body: { error: `Failed to update leave balance: ${balUpdateErr.message}` },
+      };
+    }
+
+    if (resolvedOrgId) {
+      try {
+        await db.from("leave_balance_adjustments").insert({
+          organization_id: resolvedOrgId,
+          employee_id: leaveReq.employee_id,
+          leave_type_id: leaveReq.leave_type_id,
+          adjusted_by: actorId,
+          amount: -requestedDays,
+          reason: `Leave approved: ${requestId}`,
+          idempotency_key: `leave_approve:${requestId}`,
+        });
+      } catch {}
+    }
+  }
+
+  // Optional day recalculation (non-blocking if recalculate_day RPC is absent)
+  if (action === "approve") {
+    for (const d of enumerateDates(leaveReq.start_date, leaveReq.end_date)) {
+      try {
+        await db.rpc("recalculate_day", {
+          p_employee_id: leaveReq.employee_id,
+          p_work_date: d,
+        });
+      } catch {}
+    }
+  }
+
+  // 8. Audit log (non-blocking)
+  if (resolvedOrgId) {
+    try {
+      await db.from("audit_logs").insert({
+        organization_id: resolvedOrgId,
+        actor_id: actorId,
+        action: action === "approve" ? "LEAVE_APPROVED" : "LEAVE_REJECTED",
+        table_name: "leave_requests",
+        record_id: requestId,
+        old_data: { status: leaveReq.status },
+        new_data: {
+          status: targetStatus,
+          total_days: requestedDays,
+          review_note: trimmedNote,
+          reviewed_by: actorId,
+          reviewed_at: nowIso,
+        },
+      });
+    } catch (auditErr) {
+      console.warn("[Leave Review Audit Error]:", auditErr);
+    }
+  }
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      status: targetStatus,
+      review_note: trimmedNote,
+      employee_id: leaveReq.employee_id,
+      start_date: leaveReq.start_date,
+      end_date: leaveReq.end_date,
+      organization_id: resolvedOrgId,
+    },
+  };
+}

@@ -120,10 +120,25 @@ export async function GET(request: NextRequest) {
       nextCursor = nextItem.created_at;
     }
 
+    // Authoritative unread count from DB (excluding example notifications)
+    let unreadCount = items.filter((n: any) => !n?.read_at).length;
+    try {
+      const countClient: any = isSupabaseAdminConfigured() ? supabaseAdmin : supabase;
+      const { count, error: countErr } = await (countClient.from("notifications") as any)
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", user.id)
+        .is("read_at", null)
+        .not("body", "ilike", "%Example Notification%");
+      if (!countErr && typeof count === "number") {
+        unreadCount = count;
+      }
+    } catch {}
+
     return NextResponse.json(
       {
         notifications: items,
         nextCursor,
+        unreadCount,
       },
       {
         headers: {

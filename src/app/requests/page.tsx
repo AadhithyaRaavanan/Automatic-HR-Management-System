@@ -119,23 +119,28 @@ function RequestsPageContent() {
     if (!reviewTarget || !isDecisionNoteValid) return;
     const note = decisionNote.trim();
 
-    if (reviewTarget.type === "regularization") {
-      if (reviewTarget.action === "approve") {
-        await approveRegMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
+    try {
+      if (reviewTarget.type === "regularization") {
+        if (reviewTarget.action === "approve") {
+          await approveRegMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
+        } else {
+          await rejectRegMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
+        }
+        await refetchRegs();
       } else {
-        await rejectRegMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
+        if (reviewTarget.action === "approve") {
+          await approveLeaveMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
+        } else {
+          await rejectLeaveMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
+        }
+        await refetchLeaves();
       }
-      refetchRegs();
-    } else {
-      if (reviewTarget.action === "approve") {
-        await approveLeaveMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
-      } else {
-        await rejectLeaveMutation.mutateAsync({ requestId: reviewTarget.id, reviewNote: note });
-      }
-    }
 
-    setReviewTarget(null);
-    setDecisionNote("");
+      setReviewTarget(null);
+      setDecisionNote("");
+    } catch {
+      // Mutation onError handler surfaces toast; keep modal open so user can review/retry
+    }
   };
 
   const loadDelegations = React.useCallback(async (throwOnError = false) => {

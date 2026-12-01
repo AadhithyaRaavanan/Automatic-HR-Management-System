@@ -389,18 +389,27 @@ export function useApproveLeave() {
       requestId: string;
       reviewNote: string;
     }) => {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${requestId}-approve-${Date.now()}`;
       const res = await fetch("/api/leave/review", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify({
           requestId,
           action: "approve",
           reviewNote,
+          idempotencyKey,
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Failed to approve leave request.");
       }
 
@@ -411,7 +420,7 @@ export function useApproveLeave() {
         );
         saveDemoRequests(updated);
       }
-      return { success: true };
+      return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
@@ -438,18 +447,27 @@ export function useRejectLeave() {
       requestId: string;
       reviewNote: string;
     }) => {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${requestId}-reject-${Date.now()}`;
       const res = await fetch("/api/leave/review", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify({
           requestId,
           action: "reject",
           reviewNote,
+          idempotencyKey,
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Failed to reject leave request.");
       }
 
@@ -460,7 +478,7 @@ export function useRejectLeave() {
         );
         saveDemoRequests(updated);
       }
-      return { success: true };
+      return data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
