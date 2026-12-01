@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { RequestCard } from "@/features/requests/components/request-card";
 import { RequestModal } from "@/features/requests/components/request-modal";
+import { ApplyLeaveModal } from "@/features/leave/components/apply-leave-modal";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -110,6 +111,7 @@ function RequestsPageContent() {
   const [savingDelegation, setSavingDelegation] = React.useState(false);
 
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [leaveModalOpen, setLeaveModalOpen] = React.useState(false);
   const [statusFilter, setStatusFilter] = React.useState<"all" | RegularizationStatus>("all");
 
   // Auto-open punch correction modal when arriving from KPI with ?date=YYYY-MM-DD (for self)
@@ -407,6 +409,15 @@ function RequestsPageContent() {
             >
               <Plus className="w-3.5 h-3.5" />
               <span>New delegation</span>
+            </button>
+          ) : inboxModule === "leave" ? (
+            <button
+              type="button"
+              onClick={() => setLeaveModalOpen(true)}
+              className="px-3.5 py-1.5 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New leave request</span>
             </button>
           ) : (
             <button
@@ -938,6 +949,10 @@ function RequestsPageContent() {
           </div>
         </form>
       </Modal>
+
+      {leaveModalOpen && (
+        <ApplyLeaveModal open={leaveModalOpen} onOpenChange={setLeaveModalOpen} />
+      )}
 
       {/* Mandatory Decision Note Modal for Requests Inbox */}
       <Modal
