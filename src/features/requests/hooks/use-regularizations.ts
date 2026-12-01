@@ -49,20 +49,7 @@ export function useRegularizations() {
         .order("created_at", { ascending: false });
 
       if (error) {
-        return stored.map((row) => ({
-          id: row.id,
-          employee_id: row.employee_id,
-          employee_name: row.employee_name,
-          work_date: row.work_date,
-          requested_in: row.requested_in,
-          requested_out: row.requested_out,
-          reason: row.reason,
-          status: row.status,
-          reviewed_by: row.reviewed_by || null,
-          reviewed_at: row.reviewed_at || null,
-          review_note: row.review_note || null,
-          created_at: row.created_at,
-        }));
+        throw error;
       }
 
       return (data || []).map((row: any) => ({
@@ -177,18 +164,27 @@ export function useApproveRegularization() {
       requestId: string;
       reviewNote: string;
     }) => {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${requestId}-approve-${Date.now()}`;
       const res = await fetch("/api/requests/review", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify({
           requestId,
           action: "approve",
           reviewNote,
+          idempotencyKey,
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Failed to approve regularization request.");
       }
 
@@ -198,7 +194,7 @@ export function useApproveRegularization() {
         reviewed_at: new Date().toISOString(),
       });
 
-      return { success: true };
+      return data;
     },
     onSuccess: () => {
       toast.success("Request approved! Attendance day has been recalculated.");
@@ -223,18 +219,27 @@ export function useRejectRegularization() {
       requestId: string;
       reviewNote: string;
     }) => {
+      const idempotencyKey =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${requestId}-reject-${Date.now()}`;
       const res = await fetch("/api/requests/review", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
+        },
         body: JSON.stringify({
           requestId,
           action: "reject",
           reviewNote,
+          idempotencyKey,
         }),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Failed to reject regularization request.");
       }
 
@@ -244,7 +249,7 @@ export function useRejectRegularization() {
         reviewed_at: new Date().toISOString(),
       });
 
-      return { success: true };
+      return data;
     },
     onSuccess: () => {
       toast.info("Request rejected");

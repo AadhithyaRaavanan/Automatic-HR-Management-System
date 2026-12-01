@@ -27,6 +27,16 @@ function isMissingRelationOrColumnError(err: any): boolean {
   );
 }
 
+function isReadOnlyViewOrPermissionError(err: any): boolean {
+  if (!err) return false;
+  const msg = String(err.message || "");
+  return (
+    err.code === "42501" ||
+    err.code === "55000" ||
+    /permission denied|cannot delete from view|cannot update view|row-level security/i.test(msg)
+  );
+}
+
 async function safeDbOp(op: PromiseLike<{ error?: any }>): Promise<{ error?: any }> {
   try {
     const res = await op;
@@ -165,23 +175,44 @@ export async function permanentlyDeleteEmployee(
     safeDbOp(supabaseAdmin.from("profiles").delete().eq("id", targetUserId)),
   ]);
 
-  // 4. Delete role, org membership, and employee row
-  const urDel = await safeDbOp(supabaseAdmin.from("user_roles").delete().eq("user_id", targetUserId));
-  if (urDel.error && !isMissingRelationOrColumnError(urDel.error)) {
-    return {
-      ok: false,
-      status: 500,
-      error: `Failed to delete user roles: ${urDel.error.message}`,
-    };
+  // 4. Delete org membership (authoritative role store), legacy user_roles, and employee row
+  let omQuery = supabaseAdmin
+    .from("organization_members")
+    .delete()
+    .eq("user_id", targetUserId);
+  if (context.organizationId) {
+    omQuery = omQuery.eq("organization_id", context.organizationId);
   }
-
-  const omDel = await safeDbOp(supabaseAdmin.from("organization_members").delete().eq("user_id", targetUserId));
+  const omDel = await safeDbOp(omQuery);
   if (omDel.error && !isMissingRelationOrColumnError(omDel.error)) {
     return {
       ok: false,
       status: 500,
       error: `Failed to delete organization membership: ${omDel.error.message}`,
     };
+  }
+
+  // `public.user_roles` is a read-only compatibility view over `organization_members` in
+  // multi-tenant schemas (`REVOKE ALL; GRANT SELECT`), or an optional legacy table with
+  // `ON DELETE CASCADE` on `auth.users`. Attempt cleanup cleanly without blocking deletion
+  // when PostgreSQL reports read-only view / ACL denial.
+  const urDel = await safeDbOp(supabaseAdmin.from("user_roles").delete().eq("user_id", targetUserId));
+  if (
+    urDel.error &&
+    !isMissingRelationOrColumnError(urDel.error) &&
+    !isReadOnlyViewOrPermissionError(urDel.error)
+  ) {
+    return {
+      ok: false,
+      status: 500,
+      error: `Failed to delete user roles: ${urDel.error.message}`,
+    };
+  }
+  if (urDel.error && isReadOnlyViewOrPermissionError(urDel.error)) {
+    console.warn(
+      "[permanentlyDeleteEmployee] Skipping user_roles delete (read-only view or table ACL; organization_members & auth cascade handle cleanup):",
+      urDel.error.message
+    );
   }
 
   if (emp) {

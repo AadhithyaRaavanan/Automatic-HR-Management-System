@@ -121,9 +121,7 @@ export function HeroCheckInCard({
             <span
               className={cn(
                 "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium",
-                isOnBreak
-                  ? "bg-brand-purple/15 text-brand-purple border border-brand-purple/30"
-                  : isCheckedIn
+                isCheckedIn
                   ? "bg-status-success-bg text-status-success-text"
                   : "bg-card-subtle text-text-secondary"
               )}
@@ -131,14 +129,12 @@ export function HeroCheckInCard({
               <span
                 className={cn(
                   "w-1.5 h-1.5 rounded-full",
-                  isOnBreak
-                    ? "bg-brand-purple animate-pulse"
-                    : isCheckedIn
+                  isCheckedIn
                     ? "bg-status-success-dot"
                     : "bg-text-tertiary"
                 )}
               />
-              {isOnBreak ? "On break (Shift paused)" : isCheckedIn ? "Active session" : "Checked out"}
+              {isCheckedIn ? "Active session" : "Checked out"}
             </span>
 
             {/* Shift Lock Status Badge */}
@@ -164,9 +160,7 @@ export function HeroCheckInCard({
             </div>
             <p className="text-xs text-text-secondary mt-1 flex items-center gap-1">
               <Clock className="w-3.5 h-3.5" />
-              {isOnBreak
-                ? "Shift timer paused during break"
-                : isCheckedIn
+              {isCheckedIn
                 ? `Session running for ${workDate}`
                 : lockStatus.isLocked
                   ? lockStatus.reason === "after_shift"

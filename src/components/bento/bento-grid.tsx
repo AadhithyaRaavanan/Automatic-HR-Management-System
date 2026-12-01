@@ -10,7 +10,7 @@ export function BentoGrid({ children, className }: BentoGridProps) {
   return (
     <div
       className={cn(
-        "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-5 w-full",
+        "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-5 w-full min-w-0",
         className
       )}
     >

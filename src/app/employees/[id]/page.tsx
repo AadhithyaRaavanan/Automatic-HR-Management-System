@@ -466,7 +466,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
 
   if (loading) {
     return (
-      <div className="space-y-4 max-w-7xl mx-auto">
+      <div className="space-y-4 w-full min-w-0 max-w-7xl mx-auto overflow-x-hidden">
         <div className="h-6 w-32 bg-card-subtle rounded-lg animate-pulse" />
         <div className="h-44 bg-card-subtle rounded-3xl animate-pulse" />
       </div>
@@ -637,58 +637,59 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
   };
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-6 w-full min-w-0 max-w-7xl mx-auto overflow-x-hidden">
       {/* Back Link */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between min-w-0">
         <Link
           href="/employees"
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#808080] hover:text-black transition-colors"
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
+          <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
           Back to Employee Directory
         </Link>
       </div>
 
       {/* Hero Card */}
-      <div className="p-6 rounded-[14px] bg-white border border-[#E6E6E6] shadow-none flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 rounded-xl bg-[#F5F5F5] border border-[#E6E6E6] flex items-center justify-center text-base font-semibold text-black">
+      <div className="p-6 rounded-[14px] bg-white border border-[#E6E6E6] shadow-none flex flex-wrap xl:flex-nowrap items-start justify-between gap-4 min-w-0 w-full">
+        <div className="flex items-start sm:items-center gap-4 min-w-0 flex-1">
+          <div className="w-14 h-14 rounded-xl bg-[#F5F5F5] border border-[#E6E6E6] flex items-center justify-center text-base font-semibold text-black shrink-0">
             {emp.full_name?.slice(0, 2).toUpperCase() || "ZX"}
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold text-black tracking-tight">{emp.full_name}</h1>
-              <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-[#F5F5F5] text-[#808080] border border-[#E6E6E6]">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h1 className="text-xl font-bold text-black tracking-tight truncate">{emp.full_name}</h1>
+              <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-[#F5F5F5] text-[#808080] border border-[#E6E6E6] shrink-0">
                 {emp.employee_number || emp.id?.slice(0, 8)}
               </span>
             </div>
-            <p className="text-xs text-[#808080] mt-1">
+            <p className="text-xs text-[#808080] mt-1 truncate">
               {emp.job_titles?.title_name || "Specialist"} • {emp.departments?.name || "Zenxea"}
             </p>
-            <div className="flex flex-wrap items-center gap-3 mt-2 text-xs text-[#808080]">
-              <span className="flex items-center gap-1">
-                <Mail className="w-3 h-3 text-black" />
-                {emp.email}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 mt-2 text-xs text-[#808080] min-w-0">
+              <span className="flex items-center gap-1 min-w-0">
+                <Mail className="w-3 h-3 text-black shrink-0" />
+                <span className="truncate max-w-[220px]">{emp.email}</span>
               </span>
-              <span className="flex items-center gap-1">
-                <Phone className="w-3 h-3 text-black" />
+              <span className="flex items-center gap-1 shrink-0">
+                <Phone className="w-3 h-3 text-black shrink-0" />
                 {emp.phone || onb.phone || "Not set"}
               </span>
-              <span className="flex items-center gap-1 text-[#FF1493] font-medium" title="Emergency Contact">
-                <ShieldAlert className="w-3.5 h-3.5 text-[#FF1493]" />
-                <span className="text-[#808080]">Emergency:</span> {emergencyContactDisplay}
+              <span className="flex items-center gap-1 text-[#FF1493] font-medium min-w-0" title="Emergency Contact">
+                <ShieldAlert className="w-3.5 h-3.5 text-[#FF1493] shrink-0" />
+                <span className="text-[#808080] shrink-0">Emergency:</span>{" "}
+                <span className="truncate">{emergencyContactDisplay}</span>
               </span>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
           {isLoaded && userRole !== "admin" && userId === emp.id && (
             <button
               onClick={() => setPermissionModalOpen(true)}
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-[#F5F5F5] border border-[#E6E6E6] text-black shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-[#F5F5F5] border border-[#E6E6E6] text-black shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <Clock className="w-3.5 h-3.5" />
+              <Clock className="w-3.5 h-3.5 shrink-0" />
               Request Hourly Permission
             </button>
           )}
@@ -696,9 +697,9 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
           {isAdminOrHr && (
             <button
               onClick={openEditModal}
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-[#1A1A1A] text-white shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-[#1A1A1A] text-white shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <Pencil className="w-3.5 h-3.5" />
+              <Pencil className="w-3.5 h-3.5 shrink-0" />
               Edit Parameters
             </button>
           )}
@@ -707,9 +708,9 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
             <button
               type="button"
               onClick={() => setDeleteModalOpen(true)}
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-rose-50 border border-rose-200 text-rose-600 shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-white hover:bg-rose-50 border border-rose-200 text-rose-600 shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
               Delete Employee
             </button>
           )}
@@ -717,7 +718,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 border-b border-border-light pb-2 overflow-x-auto text-xs font-semibold">
+      <div className="flex items-center gap-1.5 border-b border-border-light pb-2 w-full min-w-0 max-w-full overflow-x-auto text-xs font-semibold">
         {[
           { id: "overview", label: "360° Overview" },
           { id: "employment", label: "Employment & Governance" },
@@ -734,7 +735,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
             key={tab.id}
             onClick={() => setActiveTab(tab.id as any)}
             className={cn(
-              "px-3.5 py-1.5 rounded-lg transition-colors whitespace-nowrap",
+              "px-3.5 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0",
               activeTab === tab.id
                 ? "bg-black text-white font-semibold shadow-xs"
                 : "text-[#808080] hover:text-black hover:bg-[#F5F5F5]"
@@ -747,79 +748,103 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
 
       {/* Tab 1: Overview */}
       {activeTab === "overview" && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
+        <div className="space-y-4 min-w-0 w-full">
+          <div className="flex items-center justify-between min-w-0">
             <h3 className="text-sm font-bold text-black">Comprehensive 360° Employee Dossier</h3>
           </div>
-          <BentoGrid className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <BentoCard title={<span className="flex items-center gap-2"><Briefcase className="w-4 h-4 text-brand-purple" /> Employment Overview</span>}>
-              <div className="space-y-2.5 text-xs">
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Category:</span>
-                  <span className="font-semibold text-text-primary uppercase tracking-wider">
+          <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-5 min-w-0 w-full">
+            <BentoCard
+              className="min-w-0 w-full"
+              title={
+                <span className="flex items-center gap-2 min-w-0 text-sm font-semibold text-text-primary">
+                  <Briefcase className="w-4 h-4 text-brand-purple shrink-0" />
+                  <span className="break-normal">Employment Overview</span>
+                </span>
+              }
+            >
+              <div className="space-y-2.5 text-xs min-w-0">
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Category:</span>
+                  <span className="font-semibold text-text-primary uppercase tracking-wider min-w-0 text-right break-words">
                     {emp.employment_category?.replace("_", " ")}
                   </span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Department:</span>
-                  <span className="font-semibold text-text-primary">{emp.departments?.name || "General"}</span>
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Department:</span>
+                  <span className="font-semibold text-text-primary min-w-0 text-right break-words">{emp.departments?.name || "General"}</span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Designation:</span>
-                  <span className="font-semibold text-text-primary">{emp.job_titles?.title_name || "Specialist"}</span>
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Designation:</span>
+                  <span className="font-semibold text-text-primary min-w-0 text-right break-words">{emp.job_titles?.title_name || "Specialist"}</span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Work Mode:</span>
-                  <span className="font-semibold text-text-primary capitalize">{emp.work_mode || "Remote"}</span>
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Work Mode:</span>
+                  <span className="font-semibold text-text-primary capitalize min-w-0 text-right break-words">{emp.work_mode || "Remote"}</span>
                 </div>
-                <div className="flex justify-between py-1">
-                  <span className="text-text-muted">Joined Date:</span>
-                  <span className="font-semibold text-text-primary">{emp.joined_on}</span>
+                <div className="flex items-start justify-between gap-4 py-1 min-w-0">
+                  <span className="text-text-muted shrink-0">Joined Date:</span>
+                  <span className="font-semibold text-text-primary min-w-0 text-right break-words">{emp.joined_on}</span>
                 </div>
               </div>
             </BentoCard>
 
-            <BentoCard title={<span className="flex items-center gap-2"><Building2 className="w-4 h-4 text-brand-cyan" /> Reporting Hierarchy</span>}>
-              <div className="space-y-2.5 text-xs">
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Reporting Manager:</span>
-                  <span className="font-semibold text-text-primary">
+            <BentoCard
+              className="min-w-0 w-full"
+              title={
+                <span className="flex items-center gap-2 min-w-0 text-sm font-semibold text-text-primary">
+                  <Building2 className="w-4 h-4 text-brand-cyan shrink-0" />
+                  <span className="break-normal">Reporting Hierarchy</span>
+                </span>
+              }
+            >
+              <div className="space-y-2.5 text-xs min-w-0">
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Reporting Manager:</span>
+                  <span className="font-semibold text-text-primary min-w-0 text-right break-words">
                     {emp.manager?.full_name || "Not Assigned"}
                   </span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Timezone:</span>
-                  <span className="font-mono text-text-primary">{emp.timezone || "Asia/Kolkata"}</span>
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Timezone:</span>
+                  <span className="font-mono text-text-primary min-w-0 text-right break-words">{emp.timezone || "Asia/Kolkata"}</span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Target Hours:</span>
-                  <span className="font-semibold text-text-primary">{(emp.work_target_minutes || 480) / 60} hrs / day</span>
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Target Hours:</span>
+                  <span className="font-semibold text-text-primary min-w-0 text-right break-words">{(emp.work_target_minutes || 480) / 60} hrs / day</span>
                 </div>
-                <div className="flex justify-between py-1">
-                  <span className="text-text-muted">Account Status:</span>
-                  <span className="font-semibold text-black uppercase">{emp.status || "Active"}</span>
+                <div className="flex items-start justify-between gap-4 py-1 min-w-0">
+                  <span className="text-text-muted shrink-0">Account Status:</span>
+                  <span className="font-semibold text-black uppercase min-w-0 text-right break-words">{emp.status || "Active"}</span>
                 </div>
               </div>
             </BentoCard>
 
-            <BentoCard title={<span className="flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-brand-purple" /> Identity & Banking</span>}>
-              <div className="space-y-2.5 text-xs">
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">PAN Card:</span>
-                  <span className="font-mono text-text-primary">
+            <BentoCard
+              className="min-w-0 w-full"
+              title={
+                <span className="flex items-center gap-2 min-w-0 text-sm font-semibold text-text-primary">
+                  <ShieldCheck className="w-4 h-4 text-brand-purple shrink-0" />
+                  <span className="break-normal">Identity &amp; Banking</span>
+                </span>
+              }
+            >
+              <div className="space-y-2.5 text-xs min-w-0">
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">PAN Card:</span>
+                  <span className="font-mono text-text-primary min-w-0 text-right break-words">
                     {resolvedPanNumber || "Not Specified"}
                   </span>
                 </div>
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Bank Name:</span>
-                  <span className="font-semibold text-text-primary">
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Bank Name:</span>
+                  <span className="font-semibold text-text-primary min-w-0 text-right break-words">
                     {resolvedBankName || "Not Specified"}
                   </span>
                 </div>
-                <div className="flex justify-between items-center py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Bank A/C:</span>
-                  <div className="flex items-center gap-1.5 font-mono text-text-primary">
-                    <span>
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Bank A/C:</span>
+                  <div className="flex items-center justify-end gap-1.5 font-mono text-text-primary min-w-0">
+                    <span className="break-words text-right">
                       {resolvedBankAccountNumber
                         ? showFullAccount
                           ? resolvedBankAccountNumber
@@ -830,7 +855,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                       <button
                         type="button"
                         onClick={() => setShowFullAccount(!showFullAccount)}
-                        className="text-text-muted hover:text-brand-purple p-0.5 rounded transition-colors cursor-pointer"
+                        className="text-text-muted hover:text-brand-purple p-0.5 rounded transition-colors cursor-pointer shrink-0"
                         title={showFullAccount ? "Hide Account Number" : "Show Full Account Number"}
                       >
                         {showFullAccount ? (
@@ -843,21 +868,21 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                   </div>
                 </div>
                 {resolvedBankIfsc && (
-                  <div className="flex justify-between py-1 border-b border-border-light/40">
-                    <span className="text-text-muted">Bank IFSC:</span>
-                    <span className="font-mono text-text-primary uppercase">{resolvedBankIfsc}</span>
+                  <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                    <span className="text-text-muted shrink-0">Bank IFSC:</span>
+                    <span className="font-mono text-text-primary uppercase min-w-0 text-right break-words">{resolvedBankIfsc}</span>
                   </div>
                 )}
-                <div className="flex justify-between py-1 border-b border-border-light/40">
-                  <span className="text-text-muted">Emergency Contact:</span>
-                  <span className="font-semibold text-text-primary text-right max-w-[65%] truncate" title={emergencyContactDisplay}>
+                <div className="flex items-start justify-between gap-4 py-1 border-b border-border-light/40 min-w-0">
+                  <span className="text-text-muted shrink-0">Emergency Contact:</span>
+                  <span className="font-semibold text-text-primary min-w-0 text-right break-words" title={emergencyContactDisplay}>
                     {emergencyContactDisplay}
                   </span>
                 </div>
-                <div className="flex justify-between py-1">
-                  <span className="text-text-muted">Onboarding:</span>
+                <div className="flex items-start justify-between gap-4 py-1 min-w-0">
+                  <span className="text-text-muted shrink-0">Onboarding:</span>
                   <span className={cn(
-                    "font-semibold",
+                    "font-semibold min-w-0 text-right break-words",
                     isOnboardingCompleted ? "text-status-success" :
                     isOnboardingUnderReview ? "text-status-warning" :
                     isOnboardingChangesRequested ? "text-status-danger" : "text-brand-purple"
@@ -869,7 +894,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                 </div>
               </div>
             </BentoCard>
-          </BentoGrid>
+          </div>
         </div>
       )}
 

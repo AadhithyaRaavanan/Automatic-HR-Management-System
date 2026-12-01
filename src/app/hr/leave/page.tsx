@@ -120,21 +120,24 @@ export default function HRLeavePage() {
 
   const handleReviewSubmit = async () => {
     if (!reviewTarget || !isReviewNoteValid) return;
-    if (reviewTarget.action === "approve") {
-      await approveMutation.mutateAsync({
-        requestId: reviewTarget.id,
-        reviewNote: reviewNote.trim(),
-      });
-    } else {
-      await rejectMutation.mutateAsync({
-        requestId: reviewTarget.id,
-        reviewNote: reviewNote.trim(),
-      });
+    try {
+      if (reviewTarget.action === "approve") {
+        await approveMutation.mutateAsync({
+          requestId: reviewTarget.id,
+          reviewNote: reviewNote.trim(),
+        });
+      } else {
+        await rejectMutation.mutateAsync({
+          requestId: reviewTarget.id,
+          reviewNote: reviewNote.trim(),
+        });
+      }
+      setReviewTarget(null);
+      setReviewNote("");
+      await Promise.all([refetchReqs(), refetchBals()]);
+    } catch {
+      // Mutation onError surfaces toast; keep modal open for review
     }
-    setReviewTarget(null);
-    setReviewNote("");
-    refetchReqs();
-    refetchBals();
   };
 
   const handleExport = () => {

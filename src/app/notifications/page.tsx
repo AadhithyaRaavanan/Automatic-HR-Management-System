@@ -30,6 +30,7 @@ import {
   readOrgSelectionCookie,
 } from "@/features/notifications/hooks/use-notifications";
 import { playNotificationTone } from "@/features/notifications/sound";
+import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
 
 function getNotificationIcon(type?: string | null, title?: string | null) {
@@ -148,12 +149,37 @@ function NotificationsPageContent() {
     mutationFn: async (id: string) => {
       const res = await fetch("/api/notifications/read", {
         method: "POST",
+        cache: "no-store",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({ ids: [id] }),
       });
-      if (!res.ok) throw new Error("Failed to mark notification as read");
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.error || "Failed to mark notification as read");
+      }
+      return res.json().catch(() => ({}));
     },
-    onSuccess: () => {
+    onMutate: async (id) => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ["notifications"] }),
+        queryClient.cancelQueries({ queryKey: ["notifications-all"] }),
+      ]);
+      const nowIso = new Date().toISOString();
+      queryClient.setQueryData<NotificationItemRecord[]>(["notifications"], (curr) =>
+        Array.isArray(curr)
+          ? curr.map((n) => (n && n.id === id ? { ...n, read_at: n.read_at || nowIso } : n))
+          : curr
+      );
+      queryClient.setQueryData<NotificationItemRecord[]>(["notifications-all", "all"], (curr) =>
+        Array.isArray(curr)
+          ? curr.map((n) => (n && n.id === id ? { ...n, read_at: n.read_at || nowIso } : n))
+          : curr
+      );
+      queryClient.setQueryData<NotificationItemRecord[]>(["notifications-all", "unread"], (curr) =>
+        Array.isArray(curr) ? curr.filter((n) => n && n.id !== id) : curr
+      );
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["notifications-all"] });
       queryClient.invalidateQueries({ queryKey: ["notifications-unread-total"] });
@@ -164,20 +190,55 @@ function NotificationsPageContent() {
     mutationFn: async () => {
       const res = await fetch("/api/notifications/read", {
         method: "POST",
+        cache: "no-store",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({ all: true }),
       });
-      if (!res.ok) throw new Error("Failed to mark all as read");
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody?.error || "Failed to mark all as read");
+      }
       return res.json().catch(() => ({}));
+    },
+    onMutate: async () => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ["notifications"] }),
+        queryClient.cancelQueries({ queryKey: ["notifications-all"] }),
+      ]);
+      const previous = queryClient.getQueryData<NotificationItemRecord[]>(["notifications"]);
+      const previousAll = queryClient.getQueryData<NotificationItemRecord[]>(["notifications-all", "all"]);
+      const previousUnread = queryClient.getQueryData<NotificationItemRecord[]>(["notifications-all", "unread"]);
+      const nowIso = new Date().toISOString();
+
+      queryClient.setQueryData<NotificationItemRecord[]>(["notifications"], (curr) =>
+        Array.isArray(curr) ? curr.map((n) => (n ? { ...n, read_at: n.read_at || nowIso } : n)) : curr
+      );
+      queryClient.setQueryData<NotificationItemRecord[]>(["notifications-all", "all"], (curr) =>
+        Array.isArray(curr) ? curr.map((n) => (n ? { ...n, read_at: n.read_at || nowIso } : n)) : curr
+      );
+      queryClient.setQueryData<NotificationItemRecord[]>(["notifications-all", "unread"], []);
+
+      return { previous, previousAll, previousUnread };
     },
     onSuccess: () => {
       toast.success("All notifications marked as read");
+    },
+    onError: (err: any, _vars, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(["notifications"], context.previous);
+      }
+      if (context?.previousAll) {
+        queryClient.setQueryData(["notifications-all", "all"], context.previousAll);
+      }
+      if (context?.previousUnread) {
+        queryClient.setQueryData(["notifications-all", "unread"], context.previousUnread);
+      }
+      toast.error(err?.message || "Failed to mark all as read");
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["notifications-all"] });
       queryClient.invalidateQueries({ queryKey: ["notifications-unread-total"] });
-    },
-    onError: () => {
-      toast.error("Failed to mark all as read");
     },
   });
 

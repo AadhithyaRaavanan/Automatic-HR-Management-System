@@ -31,7 +31,7 @@ export function StatCard({
   return (
     <div
       className={cn(
-        "bg-white rounded-[14px] border border-[#E6E6E6] p-5 justify-between h-full min-h-[148px] flex flex-col shadow-none select-none transition-colors",
+        "bg-white rounded-[14px] border border-[#E6E6E6] p-5 justify-between h-full min-h-[148px] flex flex-col shadow-none select-none transition-colors min-w-0",
         className
       )}
     >

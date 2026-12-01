@@ -84,6 +84,7 @@ export async function GET(request: NextRequest) {
           role: userRole,
           phone: employee?.phone || onboardingProfile?.phone || "",
           emergency_contact: employee?.emergency_contact || "",
+          avatarUrl: employee?.avatar_url || null,
           storage_folder: onboardingProfile?.storage_folder || null,
         },
         organization: context.organizationId

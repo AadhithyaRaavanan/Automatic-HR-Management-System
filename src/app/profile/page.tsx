@@ -31,6 +31,7 @@ import {
   AlertCircle,
   BadgeCheck,
   MapPin,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
@@ -61,6 +62,7 @@ function ProfilePageContent() {
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+  const [removingAvatar, setRemovingAvatar] = React.useState(false);
 
   const [fullName, setFullName] = React.useState(sessionFullName || "");
   const [email, setEmail] = React.useState("");
@@ -203,6 +205,13 @@ function ProfilePageContent() {
               if (u.employeeId) setEmployeeIdFormatted(u.employeeId);
               if (u.phone) setPhone(u.phone);
               if (u.emergency_contact) setEmergencyContact(u.emergency_contact);
+              if (u.avatarUrl) {
+                setAvatarPath(u.avatarUrl);
+                void resolveAvatarSignedUrl(u.avatarUrl);
+              } else {
+                setAvatarPath(null);
+                setAvatarSignedUrl(null);
+              }
             }
 
             // Compute Onboarding Status
@@ -293,16 +302,14 @@ function ProfilePageContent() {
           if (data.emergency_contact) {
             setEmergencyContact(data.emergency_contact);
           }
-          if (data.avatar_url) setAvatarPath(data.avatar_url);
+          setAvatarPath(data.avatar_url || null);
           if (data.timezone) setTimezone(data.timezone);
           if (data.work_mode) setWorkMode(data.work_mode);
           if (data.work_target_minutes) setWorkTargetMinutes(data.work_target_minutes);
           if (data.departments?.name) setDepartmentName(data.departments.name);
           if (data.job_titles?.title_name) setJobTitleName(data.job_titles.title_name);
           setEmployeeIdFormatted(`EMP-${data.id.slice(0, 6).toUpperCase()}`);
-          if (data.avatar_url) {
-            await resolveAvatarSignedUrl(data.avatar_url);
-          }
+          await resolveAvatarSignedUrl(data.avatar_url || null);
         }
       } catch (err) {
         console.warn("[Profile Load Error]:", err);
@@ -382,6 +389,7 @@ function ProfilePageContent() {
 
     if (isDemoModeEnabled()) {
       const preview = URL.createObjectURL(file);
+      setAvatarPath("demo-avatar");
       setAvatarSignedUrl(preview);
       toast.success("Avatar updated successfully! (demo session)");
       return;
@@ -426,6 +434,56 @@ function ProfilePageContent() {
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
       }
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (removingAvatar || uploadingAvatar) return;
+
+    if (isDemoModeEnabled()) {
+      if (avatarSignedUrl && avatarSignedUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(avatarSignedUrl);
+      }
+      setAvatarPath(null);
+      setAvatarSignedUrl(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      toast.success("Profile photo removed");
+      return;
+    }
+
+    setRemovingAvatar(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+
+      const res = await fetch("/api/profile/avatar", {
+        method: "DELETE",
+        cache: "no-store",
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload?.error || "Failed to remove profile photo.");
+      }
+
+      if (avatarSignedUrl && avatarSignedUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(avatarSignedUrl);
+      }
+      setAvatarPath(null);
+      setAvatarSignedUrl(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      toast.success("Profile photo removed");
+      router.refresh();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to remove profile photo.");
+    } finally {
+      setRemovingAvatar(false);
     }
   };
 
@@ -632,6 +690,7 @@ function ProfilePageContent() {
                 <img
                   src={avatarSignedUrl}
                   alt={fullName || "User avatar"}
+                  onError={() => setAvatarSignedUrl(null)}
                   className="w-24 h-24 rounded-full object-cover border border-border-light"
                 />
               ) : (
@@ -642,7 +701,7 @@ function ProfilePageContent() {
 
               <button
                 type="button"
-                disabled={uploadingAvatar || loading}
+                disabled={uploadingAvatar || removingAvatar || loading}
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Upload avatar photo"
                 className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-brand-navy hover:bg-brand-navy-hover text-white flex items-center justify-center cursor-pointer transition-colors disabled:opacity-50"
@@ -689,14 +748,28 @@ function ProfilePageContent() {
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={uploadingAvatar || loading}
-              onClick={() => fileInputRef.current?.click()}
-              className="w-full py-2.5 px-4 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary cursor-pointer transition-colors disabled:opacity-50"
-            >
-              {uploadingAvatar ? "Compressing & Uploading..." : "Change Profile Photo"}
-            </button>
+            <div className="w-full space-y-2">
+              <button
+                type="button"
+                disabled={uploadingAvatar || removingAvatar || loading}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-2.5 px-4 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {uploadingAvatar ? "Compressing & Uploading..." : "Change Profile Photo"}
+              </button>
+
+              {(avatarSignedUrl || avatarPath) && (
+                <button
+                  type="button"
+                  disabled={uploadingAvatar || removingAvatar || loading}
+                  onClick={() => void handleRemoveAvatar()}
+                  className="w-full py-2.5 px-4 rounded-xl bg-transparent border border-red-200 hover:bg-red-50 text-xs font-bold text-red-600 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{removingAvatar ? "Removing..." : "Remove Photo"}</span>
+                </button>
+              )}
+            </div>
 
             {userRole !== "admin" && (
               <button

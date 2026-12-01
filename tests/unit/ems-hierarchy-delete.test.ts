@@ -55,14 +55,17 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
     mockVerifyAdminRouteCaller.mockResolvedValue({ context: adminContext });
   });
 
-  function createMockDb(singleLookup: Record<string, any>) {
+  function createMockDb(
+    singleLookup: Record<string, any>,
+    countsByTable: Record<string, number> = {}
+  ) {
     const ops: Array<{ table: string; op: string; payload?: any; filters: Array<[string, any]> }> = [];
 
     const from = vi.fn((table: string) => {
-      const makeChain = (op: string, payload?: any) => {
+      const makeChain = (op: string, payload?: any, selectOpts?: any) => {
         const filters: Array<[string, any]> = [];
         const chain: any = {
-          select: vi.fn(() => makeChain("select")),
+          select: vi.fn((_cols?: string, opts?: any) => makeChain("select", undefined, opts)),
           update: vi.fn((upd: any) => makeChain("update", upd)),
           delete: vi.fn(() => makeChain("delete")),
           insert: vi.fn(async (ins: any) => {
@@ -79,6 +82,13 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
           })),
           then: (resolve: any) => {
             ops.push({ table, op, payload, filters });
+            if (op === "select" && selectOpts?.head) {
+              const isParentCheck =
+                table === "departments" &&
+                filters.some(([c]) => c === "parent_department_id");
+              const key = isParentCheck ? "subdepartments" : table;
+              return resolve({ data: null, count: countsByTable[key] ?? 0, error: null });
+            }
             return resolve({ data: null, error: null });
           },
         };
@@ -104,7 +114,33 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
     expect(ops.some((o) => o.op === "delete")).toBe(false);
   });
 
-  it("unlinks department references cleanly before deleting department and revalidating", async () => {
+  it("returns 400 with clear blocker details when department still has assigned members, subdepartments, or roles", async () => {
+    const { client, ops } = createMockDb(
+      {
+        departments: { id: "dept-mkt", name: "Marketing", code: "MKT", organization_id: "org-1" },
+      },
+      {
+        employees: 2,
+        subdepartments: 1,
+        job_titles: 1,
+      }
+    );
+    mockGetAdminClient.mockReturnValue(client);
+
+    const req = new NextRequest("http://localhost:3000/api/admin/departments?id=dept-mkt", {
+      method: "DELETE",
+    });
+    const res = await deleteDepartment(req);
+    const json = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(json.error).toContain("2 assigned members");
+    expect(json.error).toContain("1 child subdepartment");
+    expect(json.error).toContain("1 linked role");
+    expect(ops.some((o) => o.table === "departments" && o.op === "delete")).toBe(false);
+  });
+
+  it("cleans non-blocking links and deletes unblocked department cleanly", async () => {
     const { client, ops } = createMockDb({
       departments: { id: "dept-mkt", name: "Marketing", code: "MKT", organization_id: "org-1" },
     });
@@ -119,12 +155,6 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
     expect(res.status).toBe(200);
     expect(json).toEqual({ success: true, deletedId: "dept-mkt" });
     expect(ops).toContainEqual({
-      table: "employees",
-      op: "update",
-      payload: { department_id: null },
-      filters: [["department_id", "dept-mkt"], ["organization_id", "org-1"]],
-    });
-    expect(ops).toContainEqual({
       table: "organization_members",
       op: "update",
       payload: { department_id: null },
@@ -135,6 +165,12 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
       op: "delete",
       payload: undefined,
       filters: [["id", "dept-mkt"], ["organization_id", "org-1"]],
+    });
+    expect(ops).toContainEqual({
+      table: "department_head_assignments",
+      op: "delete",
+      payload: undefined,
+      filters: [["department_id", "dept-mkt"]],
     });
     expect(mockRevalidatePath).toHaveBeenCalledWith("/ems/departments");
     expect(mockRevalidatePath).toHaveBeenCalledWith("/employees");

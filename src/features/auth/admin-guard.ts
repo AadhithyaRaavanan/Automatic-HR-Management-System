@@ -14,6 +14,18 @@ export interface AuthenticatedCallerContext {
   departmentId?: string | null;
 }
 
+function normalizeCallerRole(raw: unknown): EmployeeRole {
+  const compact = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+  if (compact === "superadmin" || compact === "admin") return "admin";
+  if (compact === "hr" || compact === "manager" || compact === "employee") {
+    return compact as EmployeeRole;
+  }
+  return "employee";
+}
+
 /**
  * Validates that an incoming API request comes from an authenticated user
  * with an active membership in the specified roles, strictly resolving tenant context

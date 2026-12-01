@@ -140,4 +140,52 @@ describe("DELETE /api/employees/[id]", () => {
     expect(mockRevalidatePath).toHaveBeenCalledWith("/admin/users");
     expect(mockRevalidatePath).toHaveBeenCalledWith("/tasks");
   });
+
+  it("completes deletion when user_roles is a read-only view or returns 42501 permission denied while organization_members deletes cleanly", async () => {
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      context: { userId: adminId, organizationId: orgId, role: "admin", aal: "aal2" },
+    });
+    const { client, deleteUser } = createMockAdminDb(orgId);
+    const baseFrom = client.from;
+    client.from = vi.fn((table: string) => {
+      if (table === "user_roles") {
+        const chain: any = {
+          delete: () => chain,
+          eq: async () => ({
+            data: null,
+            error: {
+              code: "42501",
+              message: "permission denied for table user_roles",
+            },
+          }),
+        };
+        return chain;
+      }
+      return baseFrom(table);
+    });
+    mockGetAdminClient.mockReturnValue(client);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const req = new NextRequest(`http://localhost:3000/api/employees/${targetId}`, { method: "DELETE" });
+    const res = await deleteEmployeeRoute(req, { params: { id: targetId } });
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json).toEqual({ success: true, deletedUserId: targetId });
+    expect(deleteUser).toHaveBeenCalledWith(targetId);
+    warnSpy.mockRestore();
+  });
+
+  it("returns 403 when non-admin attempts employee/role deletion", async () => {
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      response: new Response(
+        JSON.stringify({ error: "Forbidden: Only Admins can delete employees and roles." }),
+        { status: 403, headers: { "content-type": "application/json" } }
+      ),
+    });
+
+    const req = new NextRequest(`http://localhost:3000/api/employees/${targetId}`, { method: "DELETE" });
+    const res = await deleteEmployeeRoute(req, { params: { id: targetId } });
+    expect(res.status).toBe(403);
+  });
 });

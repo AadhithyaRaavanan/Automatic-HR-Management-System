@@ -52,7 +52,7 @@ export function TopNavBar({
     <>
       <header
         className={cn(
-          "w-full flex items-center justify-between gap-4 pb-6 select-none",
+          "w-full min-w-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 pb-6 select-none",
           className
         )}
       >
@@ -75,7 +75,7 @@ export function TopNavBar({
         )}
 
         {/* Right: Organization Context/Switcher + Actions */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 max-w-full min-w-0">
           {session.isLoaded && (session.organizations?.length || 0) > 1 ? (
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#E6E6E6]">
               <Building2 className="w-3.5 h-3.5 text-black shrink-0" />
@@ -110,7 +110,6 @@ export function TopNavBar({
               <span className="max-w-[160px] truncate">{session.organizationName}</span>
             </div>
           ) : null}
-
           {/* Notification Bell */}
           <button
             id="notification-bell"

@@ -3,6 +3,7 @@ import { getNotificationAuth } from "@/features/notifications/auth";
 import { isSupabaseAdminConfigured, supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 export async function GET(request: NextRequest) {
   try {
@@ -11,7 +12,16 @@ export async function GET(request: NextRequest) {
       return errorResponse;
     }
     if (!user) {
-      return NextResponse.json({ unreadCount: 0 });
+      return NextResponse.json(
+        { unreadCount: 0 },
+        {
+          headers: {
+            "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+            Pragma: "no-cache",
+            Expires: "0",
+          },
+        }
+      );
     }
     if (!organizationId) {
       return NextResponse.json(
@@ -41,7 +51,16 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 403 });
     }
 
-    return NextResponse.json({ unreadCount: count || 0, organizationId });
+    return NextResponse.json(
+      { unreadCount: count || 0, organizationId },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+          Pragma: "no-cache",
+          Expires: "0",
+        },
+      }
+    );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Internal server error" },

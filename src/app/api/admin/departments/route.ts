@@ -118,7 +118,11 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    return NextResponse.json({ departments: mapped });
+    return NextResponse.json({
+      departments: mapped,
+      callerRole: userRole,
+      canDelete: userRole === "admin",
+    });
   } catch (err: any) {
     return NextResponse.json({ departments: [], error: err.message }, { status: 500 });
   }
@@ -260,7 +264,68 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Safely unlink dependent references before deleting the department
+    // Check for active dependencies before deleting so admins get a clear actionable 400 error
+    const [empBlockersRes, subDeptBlockersRes, roleBlockersRes] = await Promise.all([
+      adminClient
+        .from("employees")
+        .select("id", { count: "exact", head: true })
+        .eq("department_id", id)
+        .eq("organization_id", context.organizationId)
+        .eq("status", "active"),
+      adminClient
+        .from("departments")
+        .select("id", { count: "exact", head: true })
+        .eq("parent_department_id", id)
+        .eq("organization_id", context.organizationId),
+      adminClient
+        .from("job_titles")
+        .select("id", { count: "exact", head: true })
+        .eq("department_id", id)
+        .eq("organization_id", context.organizationId),
+    ]);
+
+    const assignedMembersCount =
+      empBlockersRes?.count ??
+      (Array.isArray(empBlockersRes?.data) ? empBlockersRes.data.length : 0);
+    const childSubdeptsCount =
+      subDeptBlockersRes?.count ??
+      (Array.isArray(subDeptBlockersRes?.data) ? subDeptBlockersRes.data.length : 0);
+    const linkedRolesCount =
+      roleBlockersRes?.count ??
+      (Array.isArray(roleBlockersRes?.data) ? roleBlockersRes.data.length : 0);
+
+    const blockers: string[] = [];
+    if (assignedMembersCount > 0) {
+      blockers.push(
+        `${assignedMembersCount} assigned ${assignedMembersCount === 1 ? "member" : "members"}`
+      );
+    }
+    if (childSubdeptsCount > 0) {
+      blockers.push(
+        `${childSubdeptsCount} child ${childSubdeptsCount === 1 ? "subdepartment" : "subdepartments"}`
+      );
+    }
+    if (linkedRolesCount > 0) {
+      blockers.push(
+        `${linkedRolesCount} linked ${linkedRolesCount === 1 ? "role" : "roles"}`
+      );
+    }
+
+    if (blockers.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Cannot delete department '${existing.name}': it still has ${blockers.join(", ")}. Please reassign or remove them first.`,
+          blockers: {
+            members: assignedMembersCount,
+            subdepartments: childSubdeptsCount,
+            roles: linkedRolesCount,
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    // Safely clean up non-blocking references before deleting the department
     await Promise.all([
       safeDbOp(
         adminClient
@@ -278,20 +343,6 @@ export async function DELETE(request: NextRequest) {
       ),
       safeDbOp(
         adminClient
-          .from("departments")
-          .update({ parent_department_id: null })
-          .eq("parent_department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("job_titles")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
           .from("teams")
           .update({ department_id: null })
           .eq("department_id", id)
@@ -303,6 +354,12 @@ export async function DELETE(request: NextRequest) {
           .update({ department_id: null })
           .eq("department_id", id)
           .eq("organization_id", context.organizationId)
+      ),
+      safeDbOp(
+        adminClient
+          .from("department_head_assignments")
+          .delete()
+          .eq("department_id", id)
       ),
     ]);
 

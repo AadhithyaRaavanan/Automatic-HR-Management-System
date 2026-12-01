@@ -157,10 +157,25 @@ export async function GET(request: NextRequest) {
     const nextCursor =
       hasMore && lastItem ? encodeNotificationCursor(lastItem.created_at, lastItem.id) : null;
 
+    // Authoritative unread count scoped to caller's active organization
+    let unreadCount = items.filter((n: any) => !n?.read_at).length;
+    try {
+      const countClient: any = isSupabaseAdminConfigured() ? supabaseAdmin : supabase;
+      const { count, error: countErr } = await (countClient.from("notifications") as any)
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", user.id)
+        .eq("organization_id", organizationId)
+        .is("read_at", null);
+      if (!countErr && typeof count === "number") {
+        unreadCount = count;
+      }
+    } catch {}
+
     return NextResponse.json(
       {
         notifications: items,
         nextCursor,
+        unreadCount,
         organizationId,
       },
       {

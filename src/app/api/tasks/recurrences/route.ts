@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -11,23 +11,17 @@ export async function GET(request: NextRequest) {
       return authResult.response;
     }
 
-    const { user, role, organizationId: orgId } = authResult;
+    const { organizationId: orgId } = authResult;
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     if (!orgId) return NextResponse.json({ recurrences: [] });
 
-    let query = (supabaseAdmin as any)
+    const { data, error } = await adminClient
       .from("task_recurrences")
       .select("*")
       .eq("organization_id", orgId)
       .order("created_at", { ascending: false });
 
-    // Non-HR/admin only see their own recurrences
-    if (!["admin", "hr"].includes(role)) {
-      query = query.eq("created_by", user.id);
-    }
-
-    const { data, error } = await query;
     if (error) {
-      // Return empty array if table not yet migrated
       return NextResponse.json({ recurrences: [] });
     }
 
@@ -51,6 +45,7 @@ export async function POST(request: NextRequest) {
     if (!orgId) {
       return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
     }
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     const body = await request.json().catch(() => ({}));
 
     const {
@@ -76,7 +71,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid recurrence frequency." }, { status: 400 });
     }
 
-    const { data: rec, error } = await (supabaseAdmin as any)
+    const { data: rec, error } = await adminClient
       .from("task_recurrences")
       .insert({
         organization_id: orgId,

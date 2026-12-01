@@ -46,7 +46,7 @@ export function BentoCard({
     <section
       onClick={onClick}
       className={cn(
-        "relative rounded-xl p-5 flex flex-col justify-between transition-colors duration-150",
+        "relative rounded-xl p-5 flex flex-col justify-between transition-colors duration-150 min-w-0 w-full",
         variantStyles[variant],
         isInteractive && "cursor-pointer",
         className
@@ -79,7 +79,7 @@ export function BentoCard({
         </p>
       )}
 
-      <div className={cn("w-full flex-1", bodyClassName)}>{children}</div>
+      <div className={cn("w-full flex-1 min-w-0", bodyClassName)}>{children}</div>
     </section>
   );
 }

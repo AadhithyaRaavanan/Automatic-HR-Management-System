@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -14,15 +14,16 @@ export async function PATCH(
       return authResult.response;
     }
 
-    const { user, role, organizationId: orgId } = authResult;
+    const { organizationId: orgId } = authResult;
     if (!orgId) {
       return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
     }
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     const { id } = await params;
     const body = await request.json().catch(() => ({}));
 
     // Fetch existing recurrence
-    const { data: rec, error: fetchErr } = await (supabaseAdmin as any)
+    const { data: rec, error: fetchErr } = await adminClient
       .from("task_recurrences")
       .select("*")
       .eq("id", id)
@@ -31,29 +32,6 @@ export async function PATCH(
 
     if (fetchErr || !rec) {
       return NextResponse.json({ error: "Recurrence not found." }, { status: 404 });
-    }
-
-    // Permission check: creator, HR, admin, or manager of assignee
-    const isCreator = rec.created_by === user.id;
-    const isHrOrAdmin = ["admin", "hr"].includes(role);
-    let isManager = false;
-
-    if (role === "manager" && rec.assignee_id) {
-      const { data: assignee } = await (supabaseAdmin as any)
-        .from("employees")
-        .select("manager_id")
-        .eq("id", rec.assignee_id)
-        .single();
-      if (assignee?.manager_id === user.id) {
-        isManager = true;
-      }
-    }
-
-    if (!isCreator && !isHrOrAdmin && !isManager) {
-      return NextResponse.json(
-        { error: "Forbidden: You do not have permission to modify this recurrence." },
-        { status: 403 }
-      );
     }
 
     const updates: Record<string, any> = {
@@ -73,7 +51,7 @@ export async function PATCH(
       updates.next_run_date = body.next_run_date;
     }
 
-    const { data: updated, error } = await (supabaseAdmin as any)
+    const { data: updated, error } = await adminClient
       .from("task_recurrences")
       .update(updates)
       .eq("id", id)
@@ -107,9 +85,10 @@ export async function DELETE(
     if (!orgId) {
       return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
     }
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     const { id } = await params;
 
-    const { data: existingRec } = await (supabaseAdmin as any)
+    const { data: existingRec } = await adminClient
       .from("task_recurrences")
       .select("id, created_by")
       .eq("id", id)
@@ -128,7 +107,7 @@ export async function DELETE(
     }
 
     // Soft delete / deactivate recurrence to preserve foreign keys
-    const { data: rec, error } = await (supabaseAdmin as any)
+    const { data: rec, error } = await adminClient
       .from("task_recurrences")
       .update({ is_active: false, updated_at: new Date().toISOString() })
       .eq("id", id)
