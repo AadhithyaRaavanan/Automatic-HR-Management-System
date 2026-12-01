@@ -647,18 +647,36 @@ export function useTaskMutations(
       try {
         result = await rpcCall("delete_project", { p_project_id: projectId });
       } catch (err: any) {
-        const msg = String(err?.message || "");
+        const msg = String(err?.message || "").toLowerCase();
+        const code = String(err?.code || "").toUpperCase();
         const isMissingRpc =
-          msg.includes("Could not find the function") ||
+          code === "PGRST202" ||
+          code === "42883" ||
+          msg.includes("could not find the function") ||
+          msg.includes("schema cache") ||
           msg.includes("does not exist") ||
           msg.includes("delete_project");
         if (!isMissingRpc) {
           throw err;
         }
 
+        const headers: Record<string, string> = {};
+        try {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (session?.access_token) {
+            headers.Authorization = `Bearer ${session.access_token}`;
+          }
+        } catch {}
+
         const res = await fetch(
           `/api/tasks/projects/${encodeURIComponent(projectId)}`,
-          { method: "DELETE" }
+          {
+            method: "DELETE",
+            cache: "no-store",
+            headers,
+          }
         );
         const json = await res.json().catch(() => ({}));
         if (!res.ok) {
