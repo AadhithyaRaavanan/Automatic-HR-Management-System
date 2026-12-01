@@ -160,7 +160,9 @@ function DashboardContent({
   const weekProgress = Math.min(Math.round((weekMinutes / weeklyTarget) * 100), 100);
 
   const firstName = fullName ? fullName.split(/\s+/)[0] : "there";
-  const topNotifications = (Array.isArray(notifications) ? notifications : []).filter(Boolean).slice(0, 3);
+  const topNotifications = (Array.isArray(notifications) ? notifications : [])
+    .filter((n) => Boolean(n) && !n.read_at)
+    .slice(0, 3);
   const recentRegularizations = (Array.isArray(regularizations) ? regularizations : []).filter(Boolean).slice(0, 2);
 
   // Authoritative shift & lock status matching the check-in card
@@ -341,29 +343,6 @@ function DashboardContent({
             aria-label="Refresh attendance records"
           >
             <RefreshCw className={cn("w-4 h-4 text-text-secondary", isRefreshing && "animate-spin text-black")} />
-          </button>
-
-          {/* Synchronized Header Action Button */}
-          <button
-            type="button"
-            disabled={(!isCheckedIn && lockStatus.isLocked) || checkInMutation.isPending || isCheckingOut || checkOutMutation.isPending}
-            onClick={onTogglePunch}
-            title={!isCheckedIn && lockStatus.isLocked ? lockStatus.message : undefined}
-            className={cn(
-              "px-4 py-2 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5",
-              (!isCheckedIn && lockStatus.isLocked) || checkInMutation.isPending || isCheckingOut || checkOutMutation.isPending
-                ? "bg-card-subtle text-text-tertiary border border-border-light cursor-not-allowed opacity-75"
-                : "bg-brand-navy hover:bg-brand-navy-hover text-white cursor-pointer"
-            )}
-          >
-            {!isCheckedIn && lockStatus.isLocked && <Lock className="w-3.5 h-3.5" />}
-            {checkInMutation.isPending || isCheckingOut || checkOutMutation.isPending
-              ? "Updating..."
-              : isCheckedIn
-              ? "Check out"
-              : lockStatus.isLocked
-                ? "Outside shift hours"
-                : "Check in"}
           </button>
         </div>
       </section>
@@ -551,7 +530,7 @@ function DashboardContent({
             <EmptyState
               className="py-6 border-dashed shadow-none bg-card-subtle/40"
               icon={<Bell className="w-5 h-5" />}
-              title="No new notifications"
+              title="No unread notifications for now"
               description="Leave updates, approvals, and missed checkout alerts will appear here."
             />
           )}
