@@ -197,18 +197,33 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 5. Check out the session
+    // 5. Check out the session (preserve structured break/heartbeat JSON in note)
     const reason = body.reason?.trim() || null;
     let updatedNote = activeSession.note || "";
     if (isEarlyCheckout) {
-      const earlyPayload = JSON.stringify({
+      const earlyMeta = {
         early_checkout: true,
         early_checkout_reason: reason,
         minutes_early: effectiveMinutesEarly,
         worked_minutes: totalWorkedMinutes,
         target_minutes: targetMinutes,
-      });
-      updatedNote = updatedNote ? `${updatedNote} [EARLY_CHECKOUT: ${earlyPayload}]` : earlyPayload;
+      };
+      try {
+        const markerIdx = updatedNote.indexOf(" [EARLY_CHECKOUT:");
+        const baseStr = markerIdx > 0 ? updatedNote.slice(0, markerIdx).trim() : updatedNote;
+        const parsed = baseStr ? JSON.parse(baseStr) : {};
+        if (parsed && typeof parsed === "object") {
+          updatedNote = JSON.stringify({
+            ...parsed,
+            ...earlyMeta,
+            checkoutReason: reason || parsed.checkoutReason,
+          });
+        } else {
+          updatedNote = JSON.stringify({ originalNote: updatedNote, breaks: [], ...earlyMeta });
+        }
+      } catch {
+        updatedNote = JSON.stringify({ originalNote: updatedNote, breaks: [], ...earlyMeta });
+      }
     }
 
     const updatePayload: Record<string, any> = {

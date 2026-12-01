@@ -26,8 +26,10 @@ export interface NoteState {
  */
 export function parseNoteBreaks(rawNote: string | null | undefined): NoteState {
   if (!rawNote) return { originalNote: "", breaks: [] };
+  const earlyMarkerIdx = rawNote.indexOf(" [EARLY_CHECKOUT:");
+  const candidateJson = earlyMarkerIdx > 0 ? rawNote.slice(0, earlyMarkerIdx).trim() : rawNote;
   try {
-    const parsed = JSON.parse(rawNote);
+    const parsed = JSON.parse(candidateJson);
     if (parsed && Array.isArray(parsed.breaks)) {
       return {
         originalNote: typeof parsed.originalNote === "string" ? parsed.originalNote : "",
