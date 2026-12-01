@@ -15,7 +15,7 @@ import { toast } from "sonner";
 export default function EmsTeamsPage() {
   const router = useRouter();
   const { userRole, isLoaded } = useAppSession();
-  const isAdmin = isLoaded && userRole === "admin";
+  const isAdmin = isLoaded && (userRole === "admin" || userRole === "hr");
   const [teams, setTeams] = React.useState<any[]>([]);
   const [departments, setDepartments] = React.useState<any[]>([]);
   const [employees, setEmployees] = React.useState<any[]>([]);

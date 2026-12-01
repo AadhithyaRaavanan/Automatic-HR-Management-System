@@ -78,7 +78,7 @@ export default function EmsDepartmentsPage() {
   const router = useRouter();
   const { userRole, isLoaded, organizationName } = useAppSession();
   const [canDeleteFromServer, setCanDeleteFromServer] = React.useState(false);
-  const isAdmin = isLoaded && (canDeleteFromServer || userRole === "admin");
+  const isAdmin = isLoaded && (canDeleteFromServer || userRole === "admin" || userRole === "hr");
   const [departments, setDepartments] = React.useState<DepartmentRecord[]>([]);
   const [activeEmployees, setActiveEmployees] = React.useState<ActiveEmployee[]>([]);
   const [designations, setDesignations] = React.useState<string[]>([]);

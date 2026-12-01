@@ -12,7 +12,7 @@ import { toast } from "sonner";
 export default function EmsDesignationsPage() {
   const router = useRouter();
   const { userRole, isLoaded } = useAppSession();
-  const isAdmin = isLoaded && userRole === "admin";
+  const isAdmin = isLoaded && (userRole === "admin" || userRole === "hr");
   const [managerOpen, setManagerOpen] = React.useState(false);
   const [titles, setTitles] = React.useState<any[]>([]);
   const [loading, setLoading] = React.useState(true);

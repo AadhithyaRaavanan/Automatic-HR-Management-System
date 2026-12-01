@@ -185,7 +185,7 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const authResult = await verifyAdminRouteCaller(request, ["admin"]);
+  const authResult = await verifyAdminRouteCaller(request, ["admin", "hr"]);
   if ("response" in authResult) {
     return authResult.response;
   }

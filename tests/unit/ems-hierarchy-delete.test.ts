@@ -217,4 +217,24 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
     expect(titleDelIdx).toBeGreaterThan(empUnlinkIdx);
     expect(mockRevalidatePath).toHaveBeenCalledWith("/ems/designations");
   });
+
+  it("allows both admin and hr roles to delete departments, teams, and designations", async () => {
+    const { client } = createMockDb({
+      departments: { id: "dept-1", name: "Ops", code: "OPS", organization_id: "org-1" },
+      teams: { id: "team-1", name: "Core", code: "CORE", organization_id: "org-1" },
+      job_titles: { id: "jt-1", title_name: "Analyst", organization_id: "org-1" },
+    });
+    mockGetAdminClient.mockReturnValue(client);
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      context: { ...adminContext, role: "hr" },
+    });
+
+    await deleteDepartment(new NextRequest("http://localhost:3000/api/admin/departments?id=dept-1", { method: "DELETE" }));
+    await deleteTeam(new NextRequest("http://localhost:3000/api/ems/teams?id=team-1", { method: "DELETE" }));
+    await deleteJobTitle(new NextRequest("http://localhost:3000/api/admin/job-titles?id=jt-1", { method: "DELETE" }));
+
+    expect(mockVerifyAdminRouteCaller).toHaveBeenNthCalledWith(1, expect.anything(), ["admin", "hr"]);
+    expect(mockVerifyAdminRouteCaller).toHaveBeenNthCalledWith(2, expect.anything(), ["admin", "hr"]);
+    expect(mockVerifyAdminRouteCaller).toHaveBeenNthCalledWith(3, expect.anything(), ["admin", "hr"]);
+  });
 });
