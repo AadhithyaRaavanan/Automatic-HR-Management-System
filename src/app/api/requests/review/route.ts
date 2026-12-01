@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { notify } from "@/features/notifications/notify";
 import { resolveTenantCaller } from "@/features/auth/tenant-context";
+import { executeDirectRegularizationReview } from "@/features/requests/regularization-review";
 
 export const dynamic = "force-dynamic";
 
@@ -50,24 +51,52 @@ export async function POST(request: NextRequest) {
       }
     );
 
+    let effectiveResult = rpcResult;
+
     if (rpcErr) {
       const msg = String(rpcErr.message || "Failed to review regularization request.");
-      const status =
-        rpcErr.code === "P0002" || /not found/i.test(msg)
-          ? 404
-          : rpcErr.code === "42501" || /forbidden|separation of duties|authorized|membership/i.test(msg)
-          ? 403
-          : rpcErr.code === "P0001" || /conflict|already been|concurrently/i.test(msg)
-          ? 409
-          : 400;
-      return NextResponse.json({ error: msg }, { status });
+      const code = String(rpcErr.code || "").toUpperCase();
+      const isMissingRpc =
+        code === "PGRST202" ||
+        code === "42883" ||
+        /could not find the function|schema cache|does not exist/i.test(msg);
+
+      if (!isMissingRpc) {
+        const status =
+          rpcErr.code === "P0002" || /not found/i.test(msg)
+            ? 404
+            : rpcErr.code === "42501" || /forbidden|separation of duties|authorized|membership/i.test(msg)
+            ? 403
+            : rpcErr.code === "P0001" || /conflict|already been|concurrently/i.test(msg)
+            ? 409
+            : 400;
+        return NextResponse.json({ error: msg }, { status });
+      }
+
+      const direct = await executeDirectRegularizationReview({
+        db: supabaseAdmin,
+        actorId: context.userId,
+        actorRoleFallback: context.role,
+        requestId,
+        action,
+        reviewNote: trimmedNote,
+      });
+
+      if (direct.status !== 200 || !direct.body?.success) {
+        return NextResponse.json(
+          { error: direct.body?.error || "Failed to review regularization request." },
+          { status: direct.status || 400 }
+        );
+      }
+
+      effectiveResult = direct.body;
     }
 
-    if (!rpcResult?.idempotent_replay && rpcResult?.employee_id) {
-      const targetStatus = rpcResult.status || (action === "approve" ? "approved" : "rejected");
+    if (!effectiveResult?.idempotent_replay && effectiveResult?.employee_id) {
+      const targetStatus = effectiveResult.status || (action === "approve" ? "approved" : "rejected");
       try {
         await notify({
-          userIds: [rpcResult.employee_id],
+          userIds: [effectiveResult.employee_id],
           organizationId: context.organizationId,
           type: targetStatus === "approved" ? "request_approved" : "request_rejected",
           typeGroup: "requests",
@@ -75,7 +104,7 @@ export async function POST(request: NextRequest) {
             targetStatus === "approved"
               ? "Attendance Regularization Approved"
               : "Attendance Regularization Rejected",
-          body: `Your attendance regularization for ${rpcResult.work_date || "date"} has been ${targetStatus}.\nReviewer note: "${trimmedNote}"`,
+          body: `Your attendance regularization for ${effectiveResult.work_date || "date"} has been ${targetStatus}.\nReviewer note: "${trimmedNote}"`,
           link: "/requests",
           entityType: "regularization_requests",
           entityId: requestId,
@@ -89,10 +118,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      status: rpcResult?.status,
-      review_note: rpcResult?.review_note || trimmedNote,
-      total_minutes: rpcResult?.total_minutes ?? null,
-      idempotentReplay: Boolean(rpcResult?.idempotent_replay),
+      status: effectiveResult?.status,
+      review_note: effectiveResult?.review_note || trimmedNote,
+      total_minutes: effectiveResult?.total_minutes ?? null,
+      idempotentReplay: Boolean(effectiveResult?.idempotent_replay),
     });
   } catch (err: any) {
     return NextResponse.json(
