@@ -125,8 +125,8 @@ export default function EmsInternshipsPage() {
         </div>
 
         {/* Overview KPI Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 w-full min-w-0">
+          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between min-w-0">
             <div className="flex items-center justify-between text-[#808080] mb-2">
               <span className="text-xs font-semibold">Active Interns</span>
               <div className="w-7 h-7 rounded-lg bg-[#F5F5F5] flex items-center justify-center text-black">
@@ -139,10 +139,10 @@ export default function EmsInternshipsPage() {
             <p className="text-[11px] text-[#808080] mt-1">Currently enrolled cohorts</p>
           </div>
 
-          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between">
+          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between min-w-0">
             <div className="flex items-center justify-between text-[#808080] mb-2">
-              <span className="text-xs font-semibold">Mentors Assigned</span>
-              <div className="w-7 h-7 rounded-lg bg-[#F5F5F5] flex items-center justify-center text-black">
+              <span className="text-xs font-semibold truncate">Mentors Assigned</span>
+              <div className="w-7 h-7 rounded-lg bg-[#F5F5F5] flex items-center justify-center text-black shrink-0">
                 <UserCheck className="w-3.5 h-3.5" />
               </div>
             </div>
@@ -152,10 +152,10 @@ export default function EmsInternshipsPage() {
             <p className="text-[11px] text-[#808080] mt-1">Active 1:1 mentorships</p>
           </div>
 
-          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between">
+          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between min-w-0">
             <div className="flex items-center justify-between text-[#808080] mb-2">
-              <span className="text-xs font-semibold">Departments</span>
-              <div className="w-7 h-7 rounded-lg bg-[#F5F5F5] flex items-center justify-center text-black">
+              <span className="text-xs font-semibold truncate">Departments</span>
+              <div className="w-7 h-7 rounded-lg bg-[#F5F5F5] flex items-center justify-center text-black shrink-0">
                 <Building2 className="w-3.5 h-3.5" />
               </div>
             </div>
@@ -165,10 +165,10 @@ export default function EmsInternshipsPage() {
             <p className="text-[11px] text-[#808080] mt-1">Sponsoring business units</p>
           </div>
 
-          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between">
+          <div className="p-4 rounded-xl bg-white border border-[#E6E6E6] flex flex-col justify-between min-w-0">
             <div className="flex items-center justify-between text-[#808080] mb-2">
-              <span className="text-xs font-semibold">Certifications</span>
-              <div className="w-7 h-7 rounded-lg bg-[#F5F5F5] flex items-center justify-center text-black">
+              <span className="text-xs font-semibold truncate">Certifications</span>
+              <div className="w-7 h-7 rounded-lg bg-[#F5F5F5] flex items-center justify-center text-black shrink-0">
                 <Award className="w-3.5 h-3.5" />
               </div>
             </div>
@@ -180,16 +180,16 @@ export default function EmsInternshipsPage() {
         </div>
 
         {/* Toolbar: Search & Filters */}
-        <div className="p-3 rounded-xl bg-white border border-[#E6E6E6] flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex flex-1 items-center gap-2.5 w-full">
-            <div className="relative flex-1">
+        <div className="p-3 rounded-xl bg-white border border-[#E6E6E6] w-full min-w-0 max-w-full flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-1 flex-wrap items-center gap-2.5 w-full min-w-0">
+            <div className="relative flex-1 min-w-[200px]">
               <Search className="w-3.5 h-3.5 text-[#808080] absolute left-3 top-2.5" />
               <input
                 type="text"
                 placeholder="Search by intern name, ID, role, or mentor..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] focus:bg-white text-xs text-black placeholder:text-[#808080] transition-all outline-none"
+                className="w-full min-w-0 pl-8 pr-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] focus:bg-white text-xs text-black placeholder:text-[#808080] transition-all outline-none"
               />
             </div>
 
@@ -197,7 +197,7 @@ export default function EmsInternshipsPage() {
               aria-label="Filter by department"
               value={selectedDept}
               onChange={(e) => setSelectedDept(e.target.value)}
-              className="px-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] text-xs font-medium text-black cursor-pointer outline-none"
+              className="min-w-0 max-w-full px-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] text-xs font-medium text-black cursor-pointer outline-none"
             >
               <option value="all">All Departments</option>
               {departmentList.map((d) => (
@@ -211,7 +211,7 @@ export default function EmsInternshipsPage() {
               aria-label="Filter by mentor"
               value={mentorFilter}
               onChange={(e) => setMentorFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] text-xs font-medium text-black cursor-pointer outline-none"
+              className="min-w-0 max-w-full px-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] text-xs font-medium text-black cursor-pointer outline-none"
             >
               <option value="all">All Mentors</option>
               <option value="assigned">Mentor Assigned</option>
@@ -219,7 +219,7 @@ export default function EmsInternshipsPage() {
             </select>
           </div>
 
-          <div className="text-xs text-[#808080] font-medium shrink-0">
+          <div className="text-xs text-[#808080] font-medium shrink-0 whitespace-nowrap self-end lg:self-auto">
             {filteredInternships.length} of {internships.length}{" "}
             {internships.length === 1 ? "intern" : "interns"}
           </div>
@@ -227,11 +227,11 @@ export default function EmsInternshipsPage() {
 
         {/* Internships Grid */}
         {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 w-full min-w-0">
             {[1, 2, 3].map((i) => (
               <div
                 key={i}
-                className="h-56 rounded-2xl bg-white border border-[#E6E6E6] animate-pulse p-5"
+                className="h-56 rounded-2xl bg-white border border-[#E6E6E6] animate-pulse p-5 min-w-0"
               />
             ))}
           </div>
@@ -262,7 +262,7 @@ export default function EmsInternshipsPage() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 w-full min-w-0">
             {filteredInternships.map((intern) => {
               const deptName = getInternshipDepartmentName(intern);
               const jobTitle = getInternshipJobTitle(intern);
@@ -278,12 +278,12 @@ export default function EmsInternshipsPage() {
               return (
                 <div
                   key={intern.id}
-                  className="p-5 rounded-2xl bg-white border border-[#E6E6E6] hover:border-black/30 hover:shadow-xs transition-all flex flex-col justify-between space-y-4"
+                  className="p-5 rounded-2xl bg-white border border-[#E6E6E6] hover:border-black/30 hover:shadow-xs transition-all flex flex-col justify-between space-y-4 min-w-0"
                 >
                   {/* Card Header */}
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
                         <div className="w-11 h-11 rounded-xl bg-black text-white flex items-center justify-center font-bold text-xs shrink-0 tracking-wider">
                           {initials}
                         </div>

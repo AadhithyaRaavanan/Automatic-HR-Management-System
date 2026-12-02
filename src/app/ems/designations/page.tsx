@@ -39,11 +39,11 @@ export default function EmsDesignationsPage() {
 
   return (
     <AppShell>
-      <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
+      <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto overflow-x-clip pb-12">
         <EmsNavigationHeader />
 
         {/* Toolbar */}
-        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-4 min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-4 min-w-0">
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-bold text-text-primary truncate">Job Designation Management</h2>
             <p className="text-xs text-text-secondary">

@@ -93,16 +93,16 @@ export default function EmsRolesPage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 w-full min-w-0">
           {rolesList.map((r) => (
             <div
               key={r.code}
-              className="p-5 rounded-xl bg-card border border-border-light flex flex-col justify-between space-y-4"
+              className="p-5 rounded-xl bg-card border border-border-light flex flex-col justify-between space-y-4 min-w-0"
             >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="font-semibold text-sm text-text-primary">{r.role}</h3>
-                  <span className={cn("text-[11px] font-medium px-2 py-0.5 rounded-md border uppercase", r.badgeColor)}>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-w-0">
+                  <h3 className="font-semibold text-sm text-text-primary truncate">{r.role}</h3>
+                  <span className={cn("text-[11px] font-medium px-2 py-0.5 rounded-md border uppercase shrink-0", r.badgeColor)}>
                     {r.code}
                   </span>
                 </div>

@@ -424,10 +424,10 @@ function HrOnboardingContent() {
     selectedCandidate.status !== "approved";
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto">
         {/* Page Header */}
-        <section data-tour="onboarding-hub" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
+        <section data-tour="onboarding-hub" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+          <div className="min-w-0">
             <h1 className="text-2xl font-semibold text-text-primary tracking-tight">
               Onboarding reviews
             </h1>
@@ -436,12 +436,12 @@ function HrOnboardingContent() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <a
               href="https://drive.google.com/drive/folders/1lDOzwBbZa4FG1M3pRzQDj7cNt8RJ-mdZ?usp=sharing"
               target="_blank"
               rel="noopener noreferrer"
-              className="px-3.5 py-1.5 rounded-lg bg-card border border-border-light hover:bg-card-subtle text-xs font-medium text-text-primary transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-lg bg-card border border-border-light hover:bg-card-subtle text-xs font-medium text-text-primary transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <FolderOpen className="w-3.5 h-3.5 text-text-secondary" />
               <span>Google Drive</span>
@@ -451,7 +451,7 @@ function HrOnboardingContent() {
             <button
               type="button"
               onClick={loadCandidates}
-              className="px-3.5 py-1.5 rounded-lg bg-card border border-border-light hover:bg-card-subtle text-xs font-medium text-text-primary transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-lg bg-card border border-border-light hover:bg-card-subtle text-xs font-medium text-text-primary transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5 text-text-secondary" />
               <span>Refresh</span>
@@ -460,52 +460,52 @@ function HrOnboardingContent() {
         </section>
 
         {/* Summary Metric Cards */}
-        <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          <div className="p-3.5 rounded-xl bg-card border border-border-light">
-            <p className="text-xs font-medium text-text-secondary">Total</p>
+        <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 w-full min-w-0">
+          <div className="p-3.5 rounded-xl bg-card border border-border-light min-w-0">
+            <p className="text-xs font-medium text-text-secondary truncate">Total</p>
             <p className="text-2xl font-semibold text-text-primary tabular-nums mt-1">{summary.total}</p>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-card border border-border-light">
-            <p className="text-xs font-medium text-text-secondary">Pending</p>
+          <div className="p-3.5 rounded-xl bg-card border border-border-light min-w-0">
+            <p className="text-xs font-medium text-text-secondary truncate">Pending</p>
             <p className="text-2xl font-semibold text-brand-purple tabular-nums mt-1">{summary.pending}</p>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-card border border-border-light">
-            <p className="text-xs font-medium text-text-secondary">Under review</p>
+          <div className="p-3.5 rounded-xl bg-card border border-border-light min-w-0">
+            <p className="text-xs font-medium text-text-secondary truncate">Under review</p>
             <p className="text-2xl font-semibold text-text-primary tabular-nums mt-1">{summary.under_review}</p>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-card border border-border-light">
-            <p className="text-xs font-medium text-text-secondary">Corrections</p>
+          <div className="p-3.5 rounded-xl bg-card border border-border-light min-w-0">
+            <p className="text-xs font-medium text-text-secondary truncate">Corrections</p>
             <p className="text-2xl font-semibold text-status-danger-text tabular-nums mt-1">{summary.correction_required}</p>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-card border border-border-light">
-            <p className="text-xs font-medium text-text-secondary">Approved</p>
+          <div className="p-3.5 rounded-xl bg-card border border-border-light min-w-0">
+            <p className="text-xs font-medium text-text-secondary truncate">Approved</p>
             <p className="text-2xl font-semibold text-status-success-text tabular-nums mt-1">{summary.approved}</p>
           </div>
 
-          <div className="p-3.5 rounded-xl bg-card border border-border-light">
-            <p className="text-xs font-medium text-text-secondary">Completed</p>
+          <div className="p-3.5 rounded-xl bg-card border border-border-light min-w-0">
+            <p className="text-xs font-medium text-text-secondary truncate">Completed</p>
             <p className="text-2xl font-semibold text-text-primary tabular-nums mt-1">{summary.completed}</p>
           </div>
         </section>
 
         {/* Filters and Search Bar */}
-        <section className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
+        <section className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 w-full min-w-0">
+          <div className="relative flex-1 min-w-0 lg:max-w-md">
             <Search className="w-4 h-4 text-text-tertiary absolute left-3 top-2.5" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search by candidate name, employee ID, or department..."
-              className="w-full pl-9 pr-4 py-2 rounded-lg bg-card border border-border-light text-xs font-medium text-text-primary focus:outline-none focus:border-brand-purple"
+              className="w-full min-w-0 pl-9 pr-4 py-2 rounded-lg bg-card border border-border-light text-xs font-medium text-text-primary focus:outline-none focus:border-brand-purple"
             />
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
             {[
               { id: "all", label: "All" },
               { id: "pending", label: "Pending" },
@@ -518,7 +518,7 @@ function HrOnboardingContent() {
                 type="button"
                 onClick={() => setStatusFilter(f.id)}
                 className={cn(
-                  "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer",
+                  "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap cursor-pointer shrink-0",
                   statusFilter === f.id
                     ? "bg-brand-navy text-white shadow-sm"
                     : "bg-card border border-border-light text-text-secondary hover:bg-card-subtle"
@@ -531,7 +531,7 @@ function HrOnboardingContent() {
         </section>
 
         {/* Candidates Table */}
-        <section className="bg-card rounded-2xl border border-border-light shadow-sm overflow-hidden">
+        <section className="bg-card rounded-2xl border border-border-light shadow-sm overflow-hidden w-full min-w-0 max-w-full">
           {!mounted || loading ? (
             <div className="p-12 text-center text-xs font-bold text-text-tertiary">
               Loading candidates table...
@@ -543,17 +543,17 @@ function HrOnboardingContent() {
               description="No onboarding submissions match the current search or status filter."
             />
           ) : (
-            <div className="overflow-x-auto">
+            <div className="w-full min-w-0 overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-border-light bg-card-subtle/50 text-text-secondary uppercase font-bold text-[10px] tracking-wider">
-                    <th className="py-3 px-4">Employee ID</th>
-                    <th className="py-3 px-4">Candidate Name</th>
-                    <th className="py-3 px-4">Department / Role</th>
-                    <th className="py-3 px-4">Submission Date</th>
-                    <th className="py-3 px-4">Doc Progress</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 px-4 text-right">Action</th>
+                    <th className="py-3 px-3 lg:px-4 whitespace-nowrap">Employee ID</th>
+                    <th className="py-3 px-3 lg:px-4 whitespace-nowrap">Candidate Name</th>
+                    <th className="py-3 px-3 lg:px-4 whitespace-nowrap">Department / Role</th>
+                    <th className="py-3 px-3 lg:px-4 whitespace-nowrap">Submission Date</th>
+                    <th className="py-3 px-3 lg:px-4 whitespace-nowrap">Doc Progress</th>
+                    <th className="py-3 px-3 lg:px-4 whitespace-nowrap">Status</th>
+                    <th className="py-3 px-3 lg:px-4 text-right whitespace-nowrap">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-light">
@@ -569,21 +569,21 @@ function HrOnboardingContent() {
 
                     return (
                       <tr key={c.id} className="hover:bg-card-subtle/40 transition-colors">
-                        <td className="py-3 px-4 font-mono font-bold text-text-primary">
+                        <td className="py-3 px-3 lg:px-4 font-mono font-bold text-text-primary whitespace-nowrap">
                           {c.employee_id}
                         </td>
-                        <td className="py-3 px-4">
-                          <p className="font-extrabold text-text-primary">{c.full_name}</p>
-                          <p className="text-[11px] text-text-tertiary truncate max-w-xs">{c.email}</p>
+                        <td className="py-3 px-3 lg:px-4 max-w-[200px]">
+                          <p className="font-extrabold text-text-primary truncate">{c.full_name}</p>
+                          <p className="text-[11px] text-text-tertiary truncate">{c.email}</p>
                         </td>
-                        <td className="py-3 px-4">
-                          <p className="font-bold text-text-primary">{c.department}</p>
-                          <p className="text-[11px] text-text-tertiary">{c.designation}</p>
+                        <td className="py-3 px-3 lg:px-4 max-w-[180px]">
+                          <p className="font-bold text-text-primary truncate">{c.department}</p>
+                          <p className="text-[11px] text-text-tertiary truncate">{c.designation}</p>
                         </td>
-                        <td className="py-3 px-4 text-text-secondary whitespace-nowrap">
+                        <td className="py-3 px-3 lg:px-4 text-text-secondary whitespace-nowrap">
                           {c.submission_date ? new Date(c.submission_date).toLocaleDateString() : "—"}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-3 lg:px-4 whitespace-nowrap">
                           <div className="flex items-center gap-2">
                             <div className="w-16 h-2 bg-card-subtle rounded-full overflow-hidden border border-border-light">
                               <div
@@ -596,17 +596,17 @@ function HrOnboardingContent() {
                             </span>
                           </div>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-3 lg:px-4 whitespace-nowrap">
                           <span
                             className={cn(
-                              "px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider border",
+                              "px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider border whitespace-nowrap",
                               statusBadgeClass
                             )}
                           >
                             {c.onboarding_status === "DRAFT" ? "PENDING" : c.onboarding_status.replace(/_/g, " ")}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right">
+                        <td className="py-3 px-3 lg:px-4 text-right whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => {
@@ -615,7 +615,7 @@ function HrOnboardingContent() {
                               setRejectionReasons({});
                               setShowRejectInput({});
                             }}
-                            className="px-3.5 py-1.5 rounded-xl bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-bold transition-all shadow-sm cursor-pointer"
+                            className="px-3.5 py-1.5 rounded-xl bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-bold transition-all shadow-sm cursor-pointer whitespace-nowrap"
                           >
                             Review Onboarding
                           </button>
