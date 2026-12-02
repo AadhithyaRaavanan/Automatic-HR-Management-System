@@ -116,27 +116,27 @@ export function RequestModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in-0">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/40 backdrop-blur-sm animate-in fade-in-0">
       <div
-        className="w-full max-w-lg bg-card rounded-[32px] shadow-shell border border-border-light p-6 sm:p-8 relative overflow-hidden"
+        className="w-full max-w-lg max-h-[90vh] flex flex-col bg-card rounded-[28px] sm:rounded-[32px] shadow-shell border border-border-light relative overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="modal-title"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-border-light mb-5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-brand-purple flex items-center justify-center text-white shadow-float">
-              <FileText className="w-5 h-5" />
+        {/* Header (pinned) */}
+        <div className="shrink-0 flex items-center justify-between px-5 sm:px-7 pt-5 sm:pt-6 pb-3.5 border-b border-border-light">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-2xl bg-brand-purple flex items-center justify-center text-white shadow-float shrink-0">
+              <FileText className="w-4 h-4" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h3
                 id="modal-title"
-                className="text-base font-extrabold text-text-primary tracking-tight"
+                className="text-base font-extrabold text-text-primary tracking-tight truncate"
               >
                 Request Attendance Correction
               </h3>
-              <p className="text-xs text-text-secondary">
+              <p className="text-xs text-text-secondary truncate">
                 Submit missed punch or time regularization
               </p>
             </div>
@@ -145,168 +145,172 @@ export function RequestModal({
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="p-1.5 rounded-full text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
+            aria-label="Close modal"
+            className="p-1.5 rounded-full text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Form */}
-        <form onSubmit={handleSubmit(handleFormSubmit)} className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
-              Work Date
-            </label>
-            <div className="relative">
-              <Calendar className="w-4 h-4 text-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="date"
-                {...register("workDate")}
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
-              />
-            </div>
-            {errors.workDate && (
-              <p className="text-[11px] text-status-danger-text mt-1 font-semibold">
-                {errors.workDate.message}
-              </p>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
+        {/* Form with scrollable body and pinned footer */}
+        <form onSubmit={handleSubmit(handleFormSubmit)} className="flex flex-col flex-1 min-h-0">
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-7 py-4 space-y-3.5">
             <div>
-              <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
-                Requested In
+              <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1">
+                Work Date
               </label>
               <div className="relative">
-                <Clock className="w-4 h-4 text-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Calendar className="w-4 h-4 text-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
-                  type="time"
-                  {...register("requestedInTime")}
-                  className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
+                  type="date"
+                  {...register("workDate")}
+                  className="w-full pl-10 pr-4 py-2 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
                 />
               </div>
-              {errors.requestedInTime && (
+              {errors.workDate && (
                 <p className="text-[11px] text-status-danger-text mt-1 font-semibold">
-                  {errors.requestedInTime.message}
+                  {errors.workDate.message}
                 </p>
               )}
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
-                Requested Out
-              </label>
-              <div className="relative">
-                <Clock className="w-4 h-4 text-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="time"
-                  {...register("requestedOutTime")}
-                  className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
-                />
-              </div>
-              {errors.requestedOutTime && (
-                <p className="text-[11px] text-status-danger-text mt-1 font-semibold">
-                  {errors.requestedOutTime.message}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
-              Reason / Justification
-            </label>
-            <textarea
-              rows={3}
-              {...register("reason")}
-              placeholder="e.g. Wi-Fi disconnection during evening shift, doctor appointment in morning..."
-              className="w-full p-3.5 rounded-xl bg-card-subtle border border-border-light text-xs font-medium text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all resize-none"
-            />
-            {errors.reason && (
-              <p className="text-[11px] text-status-danger-text mt-1 font-semibold">
-                {errors.reason.message}
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            <label className="block text-xs font-bold text-text-primary uppercase tracking-wider">
-              Supporting Document (Optional)
-            </label>
-
-            <input
-              ref={fileInputRef}
-              id="regularization-file-input"
-              type="file"
-              accept=".png,.pdf,image/png,application/pdf"
-              onChange={handleFileChange}
-              className="hidden"
-              aria-label="Attach supporting .png or .pdf document"
-            />
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card-subtle border border-border-light hover:border-brand-purple/60 text-xs font-semibold text-text-primary transition-colors cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5 text-brand-purple" />
-                <span>{selectedFile ? "Replace file" : "Attach .PNG or .PDF"}</span>
-              </button>
-
-              <span className="text-[11px] text-text-tertiary">
-                PNG or PDF up to 5 MB
-              </span>
-            </div>
-
-            {selectedFile && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-card-subtle border border-border-light text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Paperclip className="w-3.5 h-3.5 text-brand-purple shrink-0" />
-                  <span className="font-semibold text-text-primary truncate">
-                    {selectedFile.name}
-                  </span>
-                  <span className="text-[11px] text-text-tertiary shrink-0">
-                    ({formatAttachmentBytes(selectedFile.size)})
-                  </span>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1">
+                  Requested In
+                </label>
+                <div className="relative">
+                  <Clock className="w-4 h-4 text-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="time"
+                    {...register("requestedInTime")}
+                    className="w-full pl-10 pr-3 py-2 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
+                  />
                 </div>
+                {errors.requestedInTime && (
+                  <p className="text-[11px] text-status-danger-text mt-1 font-semibold">
+                    {errors.requestedInTime.message}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1">
+                  Requested Out
+                </label>
+                <div className="relative">
+                  <Clock className="w-4 h-4 text-text-tertiary absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="time"
+                    {...register("requestedOutTime")}
+                    className="w-full pl-10 pr-3 py-2 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
+                  />
+                </div>
+                {errors.requestedOutTime && (
+                  <p className="text-[11px] text-status-danger-text mt-1 font-semibold">
+                    {errors.requestedOutTime.message}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1">
+                Reason / Justification
+              </label>
+              <textarea
+                rows={2}
+                {...register("reason")}
+                placeholder="e.g. Wi-Fi disconnection during evening shift, doctor appointment in morning..."
+                className="w-full p-3 rounded-xl bg-card-subtle border border-border-light text-xs font-medium text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all resize-none"
+              />
+              {errors.reason && (
+                <p className="text-[11px] text-status-danger-text mt-1 font-semibold">
+                  {errors.reason.message}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-text-primary uppercase tracking-wider">
+                Supporting Document (Optional)
+              </label>
+
+              <input
+                ref={fileInputRef}
+                id="regularization-file-input"
+                type="file"
+                accept=".png,.pdf,image/png,application/pdf"
+                onChange={handleFileChange}
+                className="hidden"
+                aria-label="Attach supporting .png or .pdf document"
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleClearFile}
-                  aria-label="Remove attached file"
-                  className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-card transition-colors cursor-pointer shrink-0"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card-subtle border border-border-light hover:border-brand-purple/60 text-xs font-semibold text-text-primary transition-colors cursor-pointer"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <Upload className="w-3.5 h-3.5 text-brand-purple" />
+                  <span>{selectedFile ? "Replace file" : "Attach .PNG or .PDF"}</span>
                 </button>
+
+                <span className="text-[11px] text-text-tertiary">
+                  PNG or PDF up to 5 MB
+                </span>
               </div>
-            )}
 
-            {fileError && (
-              <p className="text-[11px] text-status-danger-text font-semibold">
-                {fileError}
-              </p>
-            )}
+              {selectedFile && (
+                <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-card-subtle border border-border-light text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Paperclip className="w-3.5 h-3.5 text-brand-purple shrink-0" />
+                    <span className="font-semibold text-text-primary truncate">
+                      {selectedFile.name}
+                    </span>
+                    <span className="text-[11px] text-text-tertiary shrink-0">
+                      ({formatAttachmentBytes(selectedFile.size)})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearFile}
+                    aria-label="Remove attached file"
+                    className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-card transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
-            <input
-              type="text"
-              {...register("documentName")}
-              placeholder="Document Reference / File Name (e.g. medical_slip.pdf, client_email.png)"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-medium text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
-            />
+              {fileError && (
+                <p className="text-[11px] text-status-danger-text font-semibold">
+                  {fileError}
+                </p>
+              )}
+
+              <input
+                type="text"
+                {...register("documentName")}
+                placeholder="Document Reference / File Name (e.g. medical_slip.pdf, client_email.png)"
+                className="w-full px-3 py-2 rounded-xl bg-card-subtle border border-border-light text-xs font-medium text-text-primary placeholder:text-text-tertiary focus:outline-none focus:border-brand-purple focus:ring-2 focus:ring-brand-purple/20 transition-all"
+              />
+            </div>
           </div>
 
-          <div className="pt-2 flex items-center justify-end gap-2.5">
+          {/* Footer (pinned) */}
+          <div className="shrink-0 px-5 sm:px-7 py-3.5 border-t border-border-light bg-card flex items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={() => onOpenChange(false)}
-              className="px-4 py-2.5 rounded-xl text-xs font-bold text-text-secondary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
+              className="px-4 py-2 rounded-xl text-xs font-bold text-text-secondary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-5 py-2.5 rounded-xl bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-bold transition-all shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-5 py-2 rounded-xl bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-bold transition-all shadow-md flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Send className="w-3.5 h-3.5" />
               <span>{isSubmitting ? "Submitting..." : "Submit for Approval"}</span>
