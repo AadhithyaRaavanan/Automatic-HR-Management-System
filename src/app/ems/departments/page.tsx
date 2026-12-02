@@ -1254,7 +1254,7 @@ function EmsDepartmentsContent() {
               }`
               : null
           }
-          description="Deleting this department is permanent. Any assigned members, child subdepartments, or linked roles must be reassigned or removed before deletion."
+          description="Deleting this department unassigns its members and roles. Members keep their accounts and roles. Its child departments become top-level departments."
           confirmLabel="Delete Department"
           deleting={deletingDept}
           onClose={() => {

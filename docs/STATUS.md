@@ -1,5 +1,10 @@
 # Pulse Release Handoff Status
 
+## Department deletion · 2 December 2026
+
+The department delete route now uses the authenticated database function to unassign members and job titles, detach child departments, delete the selected department, and record the audit event atomically. A rollback-only hosted fixture verified the assigned employee kept their job title, the membership and title lost only their department links, the child survived as a top-level department, and an unrelated caller was denied. Nine focused route and UI tests passed.
+
+
 ## Hosted deletion functions restored · 2 December 2026
 
 Deployed the repository definitions of delete_task(uuid) and the latest delete_project(uuid) to the live database and confirmed both POST operations appear in the Data API. A rollback-only fixture verified that an active administrator could delete an individual task and a project with its remaining linked task, both audit events were recorded, and a non-admin was denied both operations. Anonymous callers lack EXECUTE on both. The two focused route suites passed all six tests. No existing project or task was deleted.

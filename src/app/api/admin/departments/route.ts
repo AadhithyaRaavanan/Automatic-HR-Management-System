@@ -6,14 +6,6 @@ import { getSupabaseAdminConfigError } from "@/lib/supabase/admin-config";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { isMissingColumnError } from "@/features/admin/department-members";
 
-async function safeDbOp(op: PromiseLike<{ error?: any }>): Promise<{ error?: any }> {
-  try {
-    return (await op) || {};
-  } catch (err: any) {
-    return { error: err };
-  }
-}
-
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
@@ -312,135 +304,13 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Check for active dependencies before deleting so admins get a clear actionable 400 error
-    const [empBlockersRes, subDeptBlockersRes, roleBlockersRes] = await Promise.all([
-      adminClient
-        .from("employees")
-        .select("id", { count: "exact", head: true })
-        .eq("department_id", id)
-        .eq("organization_id", context.organizationId)
-        .eq("status", "active"),
-      adminClient
-        .from("departments")
-        .select("id", { count: "exact", head: true })
-        .eq("parent_department_id", id)
-        .eq("organization_id", context.organizationId),
-      adminClient
-        .from("job_titles")
-        .select("id", { count: "exact", head: true })
-        .eq("department_id", id)
-        .eq("organization_id", context.organizationId),
-    ]);
-
-    const blockerQueryError =
-      empBlockersRes?.error || subDeptBlockersRes?.error || roleBlockersRes?.error;
-    if (blockerQueryError) {
-      return NextResponse.json(
-        { error: `Failed to verify department dependencies: ${blockerQueryError.message}` },
-        { status: 500 }
-      );
+    const { error } = await (authResult.supabase as any).rpc("admin_delete_department", {
+      p_department_id: id,
+    });
+    if (error) {
+      const status = error.code === "42501" ? 403 : error.code === "02000" ? 404 : error.code === "22023" ? 400 : 500;
+      return NextResponse.json({ error: error.message }, { status });
     }
-
-    const assignedMembersCount =
-      empBlockersRes?.count ??
-      (Array.isArray(empBlockersRes?.data) ? empBlockersRes.data.length : 0);
-    const childSubdeptsCount =
-      subDeptBlockersRes?.count ??
-      (Array.isArray(subDeptBlockersRes?.data) ? subDeptBlockersRes.data.length : 0);
-    const linkedRolesCount =
-      roleBlockersRes?.count ??
-      (Array.isArray(roleBlockersRes?.data) ? roleBlockersRes.data.length : 0);
-
-    const blockers: string[] = [];
-    if (assignedMembersCount > 0) {
-      blockers.push(
-        `${assignedMembersCount} assigned ${assignedMembersCount === 1 ? "member" : "members"}`
-      );
-    }
-    if (childSubdeptsCount > 0) {
-      blockers.push(
-        `${childSubdeptsCount} child ${childSubdeptsCount === 1 ? "subdepartment" : "subdepartments"}`
-      );
-    }
-    if (linkedRolesCount > 0) {
-      blockers.push(
-        `${linkedRolesCount} linked ${linkedRolesCount === 1 ? "role" : "roles"}`
-      );
-    }
-
-    if (blockers.length > 0) {
-      return NextResponse.json(
-        {
-          error: `Cannot delete department '${existing.name}': it still has ${blockers.join(", ")}. Please reassign or remove them first.`,
-          blockers: {
-            members: assignedMembersCount,
-            subdepartments: childSubdeptsCount,
-            roles: linkedRolesCount,
-          },
-        },
-        { status: 400 }
-      );
-    }
-
-    // Safely clean up non-blocking references before deleting the department
-    await Promise.all([
-      safeDbOp(
-        adminClient
-          .from("employees")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("organization_members")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("teams")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("projects")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("department_head_assignments")
-          .delete()
-          .eq("department_id", id)
-      ),
-    ]);
-
-    const { error: delErr } = await adminClient
-      .from("departments")
-      .delete()
-      .eq("id", id)
-      .eq("organization_id", context.organizationId);
-
-    if (delErr) {
-      return NextResponse.json({ error: delErr.message }, { status: 400 });
-    }
-
-    await safeDbOp(
-      adminClient.from("audit_logs").insert({
-        organization_id: context.organizationId,
-        actor_id: context.userId,
-        action: "DEPARTMENT_DELETED",
-        table_name: "departments",
-        record_id: id,
-        old_data: existing,
-        new_data: null,
-      })
-    );
 
     revalidatePath("/ems");
     revalidatePath("/ems/departments");
