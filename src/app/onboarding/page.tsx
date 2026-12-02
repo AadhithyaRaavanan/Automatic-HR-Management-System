@@ -2131,7 +2131,8 @@ export default function OnboardingPage() {
                   Bank Account Number <span className="text-status-danger">*</span>
                 </label>
                 <input
-                  type="password"
+                  type="text"
+                  inputMode="numeric"
                   required
                   value={bankAccountNumber}
                   onChange={(e) => setBankAccountNumber(e.target.value.replace(/\D/g, ""))}
