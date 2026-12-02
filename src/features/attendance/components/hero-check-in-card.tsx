@@ -148,7 +148,7 @@ export function HeroCheckInCard({
                     : "bg-text-tertiary"
                 )}
               />
-              {isCheckedIn ? "Active session" : "Checked out"}
+              {isCheckedIn ? "Active session" : isPostCheckoutLocked ? "Checked out" : "Not checked in"}
             </span>
 
             {/* Shift Lock Status Badge */}
