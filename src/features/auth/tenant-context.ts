@@ -5,6 +5,7 @@ import { createServerClient } from "@supabase/ssr";
 import { Database, EmployeeRole } from "@/types/database.types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { isDemoModeEnabled } from "@/lib/config/demo";
+import { isMfaBypassedForTestUser } from "@/lib/features";
 
 export const ORG_SELECTION_COOKIE = "pulse_org_id";
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -509,6 +510,7 @@ export async function resolveTenantCaller(
   if (options.requireAal2ForPrivileged) {
     const mfaRequired =
       !isDemo &&
+      !isMfaBypassedForTestUser(user.email || empRow?.email) &&
       selected.requireMfa &&
       (hasEnrolledFactor || selected.role === "admin" || selected.role === "hr");
 
