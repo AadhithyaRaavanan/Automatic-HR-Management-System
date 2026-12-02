@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { PhoneCountryInput, validateCombinedPhone } from "@/components/shared/phone-country-input";
 import {
   CheckCircle2,
   Upload,
@@ -477,12 +478,9 @@ export default function OnboardingPage() {
         toast.error("Date of birth is required.");
         return false;
       }
-      if (!phone.trim()) {
-        toast.error("Personal mobile number is required.");
-        return false;
-      }
-      if (!/^\+?[0-9]{7,15}$/.test(phone.trim())) {
-        toast.error("Personal mobile number must contain only numbers, optionally starting with '+'.");
+      const mobileErr = validateCombinedPhone(phone, "Personal mobile number");
+      if (mobileErr) {
+        toast.error(mobileErr);
         return false;
       }
       if (!personalEmail.trim()) {
@@ -509,8 +507,9 @@ export default function OnboardingPage() {
         toast.error("Emergency contact name must only contain alphabet letters and spaces.");
         return false;
       }
-      if (!/^\+?[0-9]{7,15}$/.test(emergencyContactPhone.trim())) {
-        toast.error("Emergency contact phone must contain only numbers, optionally starting with '+'.");
+      const emergencyPhoneErr = validateCombinedPhone(emergencyContactPhone, "Emergency contact phone");
+      if (emergencyPhoneErr) {
+        toast.error(emergencyPhoneErr);
         return false;
       }
       const isUserAdmin = employeeMeta.role === "admin";
@@ -1078,13 +1077,11 @@ export default function OnboardingPage() {
                 <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
                   Personal Mobile Number <span className="text-status-danger">*</span>
                 </label>
-                <input
-                  type="tel"
-                  required
+                <PhoneCountryInput
                   value={phone}
-                  onChange={(e) => setPhone(sanitizePhone(e.target.value))}
-                  placeholder="+919876543210"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple"
+                  onChange={setPhone}
+                  required
+                  ariaLabel="Personal Mobile Number"
                 />
               </div>
 
@@ -1228,13 +1225,11 @@ export default function OnboardingPage() {
                   <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
                     Emergency Phone <span className="text-status-danger">*</span>
                   </label>
-                  <input
-                    type="tel"
-                    required
+                  <PhoneCountryInput
                     value={emergencyContactPhone}
-                    onChange={(e) => setEmergencyContactPhone(sanitizePhone(e.target.value))}
-                    placeholder="+919876500000"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple"
+                    onChange={setEmergencyContactPhone}
+                    required
+                    ariaLabel="Emergency Phone"
                   />
                 </div>
               </div>
