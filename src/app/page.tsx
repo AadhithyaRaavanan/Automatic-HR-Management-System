@@ -31,6 +31,7 @@ import {
   useSubmitRegularization,
 } from "@/features/requests/hooks/use-regularizations";
 import { createClient } from "@/lib/supabase/client";
+import { FEATURES } from "@/lib/features";
 import { formatDurationMinutes, formatTimeInTimezone, evaluatePreCheckInLock } from "@/lib/date/timezone";
 import { getTamilMonthInfo } from "@/lib/date/holidays-tn";
 import { EarlyCheckOutDialog } from "@/features/attendance/components/early-checkout-dialog";
@@ -628,9 +629,11 @@ function DashboardContent({
       </BentoGrid>
 
       {/* Row 4: My Tasks Widget */}
-      <BentoGrid>
-        <DashboardTasksCard userId={userId} userRole={userRole} />
-      </BentoGrid>
+      {FEATURES.TASKS && (
+        <BentoGrid>
+          <DashboardTasksCard userId={userId} userRole={userRole} />
+        </BentoGrid>
+      )}
 
       <RequestModal
         open={requestModalOpen}

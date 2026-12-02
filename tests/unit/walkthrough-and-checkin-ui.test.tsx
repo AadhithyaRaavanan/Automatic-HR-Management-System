@@ -45,6 +45,8 @@ describe("Onboarding +91 phone, role walkthroughs, and pre-checkin status", () =
       expect(r.startsWith("/admin")).toBe(false);
       expect(r.startsWith("/reports")).toBe(false);
       expect(r.startsWith("/team")).toBe(false);
+      expect(r.startsWith("/tasks")).toBe(false);
+      expect(r.startsWith("/kpi")).toBe(false);
     }
 
     expect(getTutorialStepsForUser("team_lead")).toEqual(ROLE_TUTORIAL_STEPS.employee);
@@ -54,6 +56,8 @@ describe("Onboarding +91 phone, role walkthroughs, and pre-checkin status", () =
       expect(r.startsWith("/hr")).toBe(false);
       expect(r.startsWith("/admin")).toBe(false);
       expect(r.startsWith("/reports")).toBe(false);
+      expect(r.startsWith("/tasks")).toBe(false);
+      expect(r.startsWith("/kpi")).toBe(false);
     }
 
     const hrRoutes = ROLE_TUTORIAL_STEPS.hr.map((s) => s.route);
@@ -61,6 +65,8 @@ describe("Onboarding +91 phone, role walkthroughs, and pre-checkin status", () =
       if (r.startsWith("/admin")) {
         expect(r.startsWith("/admin/users")).toBe(true);
       }
+      expect(r.startsWith("/tasks")).toBe(false);
+      expect(r.startsWith("/kpi")).toBe(false);
     }
 
     expect(ROLE_TUTORIAL_STEPS.admin).toEqual([]);

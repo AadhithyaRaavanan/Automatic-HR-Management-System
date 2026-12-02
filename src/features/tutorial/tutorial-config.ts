@@ -19,7 +19,9 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       title: "Welcome to Pulse",
       route: "/",
       selector: '[data-tour="dashboard-hero"]',
-      body: "Pulse helps you track shifts, log breaks, manage tasks, and submit leave requests. Here is a brief guide to the primary tools.",
+      body: FEATURES.TASKS
+        ? "Pulse helps you track shifts, log breaks, manage tasks, and submit leave requests. Here is a brief guide to the primary tools."
+        : "Pulse helps you track shifts, log breaks, and submit leave requests. Here is a brief guide to the primary tools.",
       tip: "Navigate with Next and Back or arrow keys. Press Esc to exit.",
     },
     {
@@ -35,7 +37,9 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       title: "Sidebar navigation",
       route: "/",
       selector: '[data-tour="nav-sidebar"]',
-      body: "Use the sidebar to open Attendance, Tasks, Leave, Requests, and Holidays. Press ⌘B or Ctrl+B to collapse it.",
+      body: FEATURES.TASKS
+        ? "Use the sidebar to open Attendance, Tasks, Leave, Requests, and Holidays. Press ⌘B or Ctrl+B to collapse it."
+        : "Use the sidebar to open Attendance, Leave, Requests, and Holidays. Press ⌘B or Ctrl+B to collapse it.",
       tip: "Use ⌘B on macOS or Ctrl+B on Windows to toggle the sidebar.",
     },
     {
@@ -219,7 +223,9 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       title: "Navigation",
       route: "/",
       selector: '[data-tour="nav-sidebar"]',
-      body: "Access Attendance, Tasks, Leave, Requests, Holidays, and Employees from the sidebar.",
+      body: FEATURES.TASKS
+        ? "Access Attendance, Tasks, Leave, Requests, Holidays, and Employees from the sidebar."
+        : "Access Attendance, Leave, Requests, Holidays, and Employees from the sidebar.",
       tip: "Press ⌘B or Ctrl+B to collapse or expand the sidebar.",
     },
     {
