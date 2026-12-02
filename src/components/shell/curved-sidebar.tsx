@@ -226,7 +226,7 @@ export function CurvedSidebar({
         }
         return item;
       });
-  }, [effectiveRole, teamMemberCount]);
+  }, [effectiveRole, teamMemberCount, session.userEmail]);
 
   return (
     <aside

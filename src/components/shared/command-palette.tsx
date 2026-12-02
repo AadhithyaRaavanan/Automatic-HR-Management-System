@@ -142,7 +142,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
       document.removeEventListener("keydown", handleKeyDown);
       if (gTimer) clearTimeout(gTimer);
     };
-  }, [open, onOpenChange, router]);
+  }, [open, onOpenChange, router, tasksEnabled]);
 
   const prevOpenRef = React.useRef(false);
   // Reset selection to the first visible item synchronously when opening
