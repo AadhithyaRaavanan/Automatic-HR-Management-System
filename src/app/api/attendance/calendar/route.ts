@@ -298,8 +298,8 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // 10. Fetch birthdays of verified employees for this month
-    const allBirthdays = await getVerifiedEmployeeBirthdays();
+    // 10. Fetch birthdays of verified employees for this month (scoped to org)
+    const allBirthdays = await getVerifiedEmployeeBirthdays(orgId);
     const birthdays = allBirthdays.filter((b) => b.birthMonth === month);
 
     return NextResponse.json({
