@@ -117,36 +117,47 @@ export async function POST(request: NextRequest) {
 
     const edu = (onbProfile.education_details as any) || {};
     const emergencyFromEmp = empRecord?.emergency_contact || "";
-    const emergencyName =
+    const emergencyName = (
       payload.emergency_contact_name ||
       onbProfile.emergency_contact_name ||
       edu.emergency_contact_name ||
       (emergencyFromEmp ? emergencyFromEmp.split("-")[0]?.trim() : "") ||
-      "Family Contact";
-    const emergencyRel =
+      ""
+    ).trim();
+    const emergencyRel = (
       payload.emergency_contact_relationship ||
       onbProfile.emergency_contact_relationship ||
       edu.emergency_contact_relationship ||
-      "Family";
-    const emergencyPhone =
+      ""
+    ).trim();
+    const emergencyPhone = (
       payload.emergency_contact_phone ||
       onbProfile.emergency_contact_phone ||
       edu.emergency_contact_phone ||
       (emergencyFromEmp ? emergencyFromEmp.split("-")[1]?.trim() : "") ||
-      payload.phone ||
-      onbProfile.phone ||
-      "+919876500000";
+      ""
+    ).trim();
 
-    const resolvedFullName = payload.full_name || onbProfile.full_name || empRecord?.full_name || "Employee";
-    const resolvedDob = payload.dob || onbProfile.dob || "2000-01-01";
-    const resolvedPhone = payload.phone || onbProfile.phone || empRecord?.phone || "+919876543210";
-    const resolvedPersonalEmail = payload.personal_email || onbProfile.personal_email || user.email;
-    const resolvedCurrentAddress = payload.current_address || onbProfile.current_address || "Provided";
-    const resolvedPermanentAddress = payload.permanent_address || onbProfile.permanent_address || resolvedCurrentAddress;
+    const resolvedFullName = (payload.full_name || onbProfile.full_name || empRecord?.full_name || "").trim();
+    const resolvedDob = (payload.dob || onbProfile.dob || "").trim();
+    const resolvedPhone = (payload.phone || onbProfile.phone || empRecord?.phone || "").trim();
+    const resolvedPersonalEmail = (payload.personal_email || onbProfile.personal_email || user.email || "").trim();
+    const resolvedCurrentAddress = (payload.current_address || onbProfile.current_address || "").trim();
+    const resolvedPermanentAddress = (payload.permanent_address || onbProfile.permanent_address || "").trim();
 
-    if (!resolvedFullName || !resolvedPhone || !resolvedPersonalEmail) {
+    if (
+      !resolvedFullName ||
+      !resolvedDob ||
+      !resolvedPhone ||
+      !resolvedPersonalEmail ||
+      !resolvedCurrentAddress ||
+      !resolvedPermanentAddress ||
+      !emergencyName ||
+      !emergencyRel ||
+      !emergencyPhone
+    ) {
       return NextResponse.json(
-        { error: "Mandatory personal information is incomplete. Please complete Step 1." },
+        { error: "Mandatory personal, address, and emergency contact information is incomplete. Please complete Step 1." },
         { status: 400 }
       );
     }
@@ -226,32 +237,32 @@ export async function POST(request: NextRequest) {
     }
 
     // Identity check (PAN is mandatory)
-    const resolvedPan = payload.pan_number || onbProfile.pan_number;
-    if (!resolvedPan || !docTypesUploaded.has("pan_card")) {
+    const resolvedPan = (payload.pan_number || onbProfile.pan_number || "").trim();
+    if (resolvedPan.length !== 10 || !docTypesUploaded.has("pan_card")) {
       return NextResponse.json(
-        { error: "PAN number and PAN Card document are mandatory. Please complete Step 4." },
+        { error: "Valid 10-character PAN number and PAN Card document are mandatory. Please complete Step 4." },
         { status: 400 }
       );
     }
 
     // Identity check (Aadhaar is mandatory)
-    const resolvedAadhaar = payload.aadhaar_number || onbProfile.aadhaar_number;
-    if (!resolvedAadhaar || resolvedAadhaar.trim().length !== 12 || !docTypesUploaded.has("aadhaar_card")) {
+    const resolvedAadhaar = (payload.aadhaar_number || onbProfile.aadhaar_number || "").trim();
+    if (!/^\d{12}$/.test(resolvedAadhaar) || !docTypesUploaded.has("aadhaar_card")) {
       return NextResponse.json(
-        { error: "Aadhaar number (12 digits) and Aadhaar Card document are mandatory. Please complete Step 4." },
+        { error: "Valid 12-digit Aadhaar number and Aadhaar Card document are mandatory. Please complete Step 4." },
         { status: 400 }
       );
     }
 
     // Bank Details check
-    const resolvedHolder = payload.bank_account_holder || onbProfile.bank_account_holder;
-    const resolvedAccount = payload.bank_account_number || onbProfile.bank_account_number;
-    const resolvedIfsc = payload.bank_ifsc || onbProfile.bank_ifsc;
-    const resolvedBank = payload.bank_name || onbProfile.bank_name;
+    const resolvedHolder = (payload.bank_account_holder || onbProfile.bank_account_holder || "").trim();
+    const resolvedAccount = (payload.bank_account_number || onbProfile.bank_account_number || "").trim();
+    const resolvedIfsc = (payload.bank_ifsc || onbProfile.bank_ifsc || "").trim();
+    const resolvedBank = (payload.bank_name || onbProfile.bank_name || "").trim();
 
-    if (!resolvedHolder || !resolvedAccount || !resolvedIfsc || !resolvedBank) {
+    if (!resolvedHolder || resolvedAccount.length < 8 || !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(resolvedIfsc) || !resolvedBank) {
       return NextResponse.json(
-        { error: "Bank account holder, account number, IFSC, and bank name are mandatory. Please complete Step 5." },
+        { error: "Bank account holder, valid account number, 11-character IFSC code, and bank name are mandatory. Please complete Step 5." },
         { status: 400 }
       );
     }

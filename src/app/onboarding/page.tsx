@@ -512,22 +512,26 @@ export default function OnboardingPage() {
         toast.error(emergencyPhoneErr);
         return false;
       }
-      const isUserAdmin = employeeMeta.role === "admin";
-      if (!isUserAdmin) {
-        if (!getDoc("photo")) {
-          toast.error("Passport-size photo (PDF, JPG, or PNG) is required in Step 1.");
-          return false;
-        }
-        if (!getDoc("resume")) {
-          toast.error("Candidate Resume / CV (PDF, JPG, or PNG) is required in Step 1.");
-          return false;
-        }
+      if (!gender.trim()) {
+        toast.error("Gender is required.");
+        return false;
+      }
+      if (!bloodGroup.trim()) {
+        toast.error("Blood group is required.");
+        return false;
+      }
+      if (!getDoc("photo")) {
+        toast.error("Passport-size photo (PDF, JPG, or PNG) is required in Step 1.");
+        return false;
+      }
+      if (!getDoc("resume")) {
+        toast.error("Candidate Resume / CV (PDF, JPG, or PNG) is required in Step 1.");
+        return false;
       }
       return true;
     }
 
     if (step === 2) {
-      if (employeeMeta.role === "admin") return true;
       const requiredQualDocType = QUALIFICATION_DOC_MAP[highestQualification]?.docType;
       if (!getDoc(requiredQualDocType)) {
         toast.error(`Please upload your ${QUALIFICATION_DOC_MAP[highestQualification]?.label || "qualification certificate"} (PDF, JPG, or PNG).`);
@@ -537,7 +541,6 @@ export default function OnboardingPage() {
     }
 
     if (step === 3) {
-      if (employeeMeta.role === "admin") return true;
       if (hasExperience) {
         if (!prevCompany.trim()) {
           toast.error("Previous company name is required.");
@@ -558,7 +561,6 @@ export default function OnboardingPage() {
     }
 
     if (step === 4) {
-      if (employeeMeta.role === "admin") return true;
       if (!panNumber.trim() || panNumber.trim().length !== 10) {
         toast.error("A valid 10-character PAN number is required.");
         return false;
@@ -579,7 +581,6 @@ export default function OnboardingPage() {
     }
 
     if (step === 5) {
-      if (employeeMeta.role === "admin") return true;
       if (!bankAccountHolder.trim()) {
         toast.error("Bank account holder name is required.");
         return false;
@@ -625,6 +626,12 @@ export default function OnboardingPage() {
 
   // Final Submit Handler
   const handleSubmitForVerification = async () => {
+    for (let s = 1; s <= 5; s++) {
+      if (!validateStep(s)) {
+        setCurrentStep(s);
+        return;
+      }
+    }
     if (!declarationAgreed) {
       toast.error("You must check the declaration box before submitting.");
       return;
@@ -1117,9 +1124,10 @@ export default function OnboardingPage() {
 
               <div>
                 <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
-                  Blood Group (Optional)
+                  Blood Group <span className="text-status-danger">*</span>
                 </label>
                 <select
+                  required
                   value={bloodGroup}
                   onChange={(e) => setBloodGroup(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple"
