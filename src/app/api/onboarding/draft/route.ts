@@ -16,7 +16,7 @@ export async function POST(request: NextRequest) {
     // Check existing onboarding profile (scoped to resolved organization)
     let existingProfQ = (supabaseAdmin as any)
       .from("onboarding_profiles")
-      .select("status, education_details, emergency_contact_name, emergency_contact_relationship, emergency_contact_phone")
+      .select("status, candidate_type, education_details, emergency_contact_name, emergency_contact_relationship, emergency_contact_phone")
       .eq("user_id", user.id);
     if (context.organizationId) {
       existingProfQ = existingProfQ.eq("organization_id", context.organizationId);
@@ -85,7 +85,9 @@ export async function POST(request: NextRequest) {
     const payloadToSave: Record<string, any> = {
       user_id: user.id,
       ...(context.organizationId ? { organization_id: context.organizationId } : {}),
-      candidate_type: has_experience ? "EXPERIENCED" : "GRADUATE_FRESHER",
+      candidate_type: existingProfile?.candidate_type === "STUDENT_INTERN" || existingEducation.employment_category === "intern"
+        ? "STUDENT_INTERN"
+        : has_experience ? "EXPERIENCED" : "GRADUATE_FRESHER",
       full_name: resolvedName,
       dob: dob || null,
       gender: gender || null,

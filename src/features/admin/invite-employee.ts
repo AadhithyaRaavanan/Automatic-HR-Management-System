@@ -847,7 +847,7 @@ export async function inviteSingleEmployee(
       personal_email: normalizedEmail,
       phone: normalizedPhone,
       status: existingOnb?.status && existingOnb.status !== "draft" ? existingOnb.status : "draft",
-      candidate_type: employmentCategory === "intern" ? "INTERN" : "GRADUATE_FRESHER",
+      candidate_type: employmentCategory === "intern" ? "STUDENT_INTERN" : "GRADUATE_FRESHER",
       education_details: mergedEduDetails,
       highest_qualification: "12th Standard",
       has_experience: false,
@@ -869,14 +869,6 @@ export async function inviteSingleEmployee(
       onbErr = writeRes?.error || null;
       if (!onbErr || isMissingRelationError(onbErr)) {
         break;
-      }
-
-      if (
-        (onbErr.code === "23514" || /check constraint/i.test(String(onbErr.message || ""))) &&
-        mutableOnbPayload.candidate_type === "INTERN"
-      ) {
-        mutableOnbPayload.candidate_type = "STUDENT_INTERN";
-        continue;
       }
 
       if (isMissingColumnOrRelError(onbErr)) {

@@ -326,7 +326,7 @@ export async function GET(request: NextRequest) {
         e.employment_category ||
         eduDetails?.employment_category ||
         authMeta?.employment_category ||
-        (onb?.candidate_type === "INTERN" ? "intern" : "full_time");
+        (["STUDENT_INTERN", "INTERN"].includes(onb?.candidate_type) ? "intern" : "full_time");
 
       return {
         ...e,
