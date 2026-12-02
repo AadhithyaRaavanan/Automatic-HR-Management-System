@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { FEATURES } from "@/lib/features";
+import { FEATURES, isTasksEnabledForUser } from "@/lib/features";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { StatusPill } from "@/components/shared/status-pill";
@@ -81,13 +81,22 @@ function formatDueDateDisplay(dateStr: string): string {
 }
 
 function TasksWorkspaceContent() {
+  const router = useRouter();
   const {
     userId,
     organizationId,
     userRole,
     fullName: currentUserName,
     userEmail: currentUserEmail,
+    isLoaded: sessionLoaded,
   } = useAppSession();
+  const tasksEnabled = isTasksEnabledForUser(currentUserEmail);
+
+  React.useEffect(() => {
+    if (sessionLoaded && !tasksEnabled) {
+      router.replace("/");
+    }
+  }, [router, sessionLoaded, tasksEnabled]);
   const canShowAdminToggle =
     process.env.NODE_ENV === "development" || isDemoModeEnabled();
   const [adminModeEnabled, setAdminModeEnabled] = React.useState<boolean>(
@@ -4593,18 +4602,6 @@ function TasksWorkspaceContent() {
 }
 
 export default function TasksPage() {
-  const router = useRouter();
-
-  React.useEffect(() => {
-    if (!FEATURES.TASKS) {
-      router.replace("/");
-    }
-  }, [router]);
-
-  if (!FEATURES.TASKS) {
-    return null;
-  }
-
   return (
     <AppShell>
       <TasksWorkspaceContent />

@@ -14,7 +14,7 @@ import {
   CheckSquare,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { FEATURES } from "@/lib/features";
+import { FEATURES, isTasksEnabledForUser } from "@/lib/features";
 import { useAppSession } from "@/components/shell/app-shell";
 
 const baseMobileTabs = [
@@ -60,9 +60,10 @@ export function BottomTabBar({
     ? session.userRole
     : cachedRole || session.userRole || "employee";
 
+  const tasksEnabled = isTasksEnabledForUser(session.userEmail);
   const visibleTabs = baseMobileTabs
     .filter((tab) => {
-      if (tab.href === "/tasks" && !FEATURES.TASKS) return false;
+      if (tab.href === "/tasks" && !tasksEnabled) return false;
       if (!tab.roles) return true;
       return tab.roles.includes(userRole);
     })

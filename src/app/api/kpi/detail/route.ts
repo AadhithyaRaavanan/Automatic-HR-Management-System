@@ -4,7 +4,6 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { computeKpi } from "@/features/kpi/compute";
 import { supabaseAdmin } from "@/lib/supabase/admin";
@@ -12,10 +11,6 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

@@ -3,7 +3,6 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { computeKpi } from "@/features/kpi/compute";
 import { getKolkataPresetDates } from "@/features/kpi/date-helper";
@@ -13,10 +12,6 @@ export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
 export async function GET(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

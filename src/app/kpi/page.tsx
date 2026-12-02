@@ -6,7 +6,7 @@ import { useQuery, useMutation } from "@tanstack/react-query";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { Skeleton } from "@/components/shared/skeleton";
 import { EmptyState } from "@/components/shared/empty-state";
-import { FEATURES } from "@/lib/features";
+import { FEATURES, isKpiEnabledForUser } from "@/lib/features";
 import { KPI_CONFIG } from "@/features/kpi/config";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -48,14 +48,15 @@ import {
 function KpiContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { userId, userRole, isLoaded: sessionLoaded } = useAppSession();
+  const { userId, userRole, userEmail, isLoaded: sessionLoaded } = useAppSession();
+  const kpiEnabled = isKpiEnabledForUser(userEmail);
 
   // Redirect if feature flag is off
   React.useEffect(() => {
-    if (!FEATURES.KPI) {
+    if (sessionLoaded && !kpiEnabled) {
       router.replace("/dashboard");
     }
-  }, [router]);
+  }, [router, sessionLoaded, kpiEnabled]);
 
   const targetFromParam = searchParams.get("employee_id");
   const [activeTab, setActiveTab] = React.useState<KpiTab>("overview");
@@ -532,7 +533,7 @@ function KpiContent() {
     [currentMetrics]
   );
 
-  if (!FEATURES.KPI) {
+  if (!sessionLoaded || !kpiEnabled) {
     return null;
   }
 

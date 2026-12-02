@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { resolveTenantCaller } from "@/features/auth/tenant-context";
+import { isKpiEnabledForUser } from "@/lib/features";
 
 export interface CallerContext {
   userId: string;
@@ -26,6 +27,13 @@ export async function getKpiCallerContext(
 
     if ("response" in result) {
       return { caller: null, errorResponse: result.response };
+    }
+
+    if (!isKpiEnabledForUser(result.context.email)) {
+      return {
+        caller: null,
+        errorResponse: NextResponse.json({ error: "KPI feature disabled" }, { status: 404 }),
+      };
     }
 
     const mappedRole =

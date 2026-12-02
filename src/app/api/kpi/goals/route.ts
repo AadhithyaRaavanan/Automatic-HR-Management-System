@@ -3,7 +3,6 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
 import { notify } from "@/features/notifications/notify";
 import { getManagersOf } from "@/features/notifications/recipients";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
@@ -22,10 +21,6 @@ export const dynamic = "force-dynamic";
 const ALLOWED_GOAL_STATUSES = new Set(["not_started", "on_track", "at_risk", "done"]);
 
 export async function GET(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -113,10 +108,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -179,7 +170,7 @@ export async function POST(request: NextRequest) {
       newGoal = fallback.goal;
     }
 
-    if (FEATURES.KPI && employee_id) {
+    if (employee_id) {
       try {
         await notify({
           userIds: [employee_id],
@@ -202,10 +193,6 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -287,7 +274,7 @@ export async function PATCH(request: NextRequest) {
       updatedGoal = primaryUpdated;
     }
 
-    if (FEATURES.KPI && validStatus === "at_risk") {
+    if (validStatus === "at_risk") {
       try {
         const managers = await getManagersOf(existingGoal.employee_id);
         if (managers.length > 0) {

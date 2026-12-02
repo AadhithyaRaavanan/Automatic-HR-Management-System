@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { TrendingUp, Award, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { FEATURES } from "@/lib/features";
+import { isKpiEnabledForUser } from "@/lib/features";
+import { useAppSession } from "@/components/shell/app-shell";
 
 interface KpiBadgeProps {
   employeeId?: string;
@@ -20,6 +21,9 @@ export function KpiBadge({
   showIcon = true,
   linkable = true,
 }: KpiBadgeProps) {
+  const { userEmail } = useAppSession();
+  const kpiEnabled = isKpiEnabledForUser(userEmail);
+
   const { data, isLoading } = useQuery({
     queryKey: ["kpi-summary-badge", employeeId],
     queryFn: async () => {
@@ -28,11 +32,11 @@ export function KpiBadge({
       if (!res.ok) return null;
       return res.json();
     },
-    enabled: Boolean(employeeId && FEATURES.KPI),
+    enabled: Boolean(employeeId && kpiEnabled),
     staleTime: 60_000,
   });
 
-  if (!FEATURES.KPI) {
+  if (!kpiEnabled) {
     return null;
   }
 

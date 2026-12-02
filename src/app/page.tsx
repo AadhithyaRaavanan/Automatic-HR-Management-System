@@ -31,7 +31,7 @@ import {
   useSubmitRegularization,
 } from "@/features/requests/hooks/use-regularizations";
 import { createClient } from "@/lib/supabase/client";
-import { FEATURES } from "@/lib/features";
+import { FEATURES, isTasksEnabledForUser } from "@/lib/features";
 import { formatDurationMinutes, formatTimeInTimezone, evaluatePreCheckInLock } from "@/lib/date/timezone";
 import { getTamilMonthInfo } from "@/lib/date/holidays-tn";
 import { EarlyCheckOutDialog } from "@/features/attendance/components/early-checkout-dialog";
@@ -72,7 +72,7 @@ function DashboardContent({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { userId, fullName, timezone, userRole } = useAppSession();
+  const { userId, fullName, timezone, userRole, userEmail } = useAppSession();
   const isPrivileged = userRole === "admin" || userRole === "hr" || userRole === "manager";
   const { data, isLoading, refetch: refetchAttendance } = useAttendanceToday();
   const checkInMutation = useCheckIn();
@@ -629,7 +629,7 @@ function DashboardContent({
       </BentoGrid>
 
       {/* Row 4: My Tasks Widget */}
-      {FEATURES.TASKS && (
+      {isTasksEnabledForUser(userEmail) && (
         <BentoGrid>
           <DashboardTasksCard userId={userId} userRole={userRole} />
         </BentoGrid>

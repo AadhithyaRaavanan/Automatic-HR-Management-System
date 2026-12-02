@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { Database, EmployeeRole } from "@/types/database.types";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { applySecurityHeaders } from "@/lib/security/headers";
-import { FEATURES } from "@/lib/features";
+import { FEATURES, isKpiEnabledForUser, isTasksEnabledForUser } from "@/lib/features";
 
 export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
@@ -34,10 +34,8 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Feature flag guards: if feature is disabled, redirect server-side to /dashboard
+  // Feature flag guards (non-user-scoped flags): redirect server-side to /dashboard
   if (
-    (!FEATURES.KPI && (pathname === "/kpi" || pathname.startsWith("/kpi/"))) ||
-    (!FEATURES.TASKS && (pathname === "/tasks" || pathname.startsWith("/tasks/"))) ||
     (!FEATURES.LOCATIONS && (pathname === "/admin/locations" || pathname.startsWith("/admin/locations/"))) ||
     (!FEATURES.SHIFTS && (pathname === "/admin/shifts" || pathname.startsWith("/admin/shifts/"))) ||
     (!FEATURES.AUDITS && (pathname === "/admin/audits" || pathname.startsWith("/admin/audits/")))
@@ -102,6 +100,15 @@ export async function updateSession(request: NextRequest) {
   const isTokenValid = !!claims && (!claims.exp || claims.exp * 1000 > Date.now());
   const aal = claims?.aal || "aal1";
   const userEmail = (claims?.email || "") as string;
+
+  if (
+    (!isKpiEnabledForUser(userEmail) && (pathname === "/kpi" || pathname.startsWith("/kpi/"))) ||
+    (!isTasksEnabledForUser(userEmail) && (pathname === "/tasks" || pathname.startsWith("/tasks/")))
+  ) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/dashboard";
+    return NextResponse.redirect(url);
+  }
   // Never trust mutable user_metadata for roles; use verified JWT/app_metadata or authoritative DB lookup below
   let userRole = (claims?.user_role ||
     claims?.app_metadata?.user_role) as EmployeeRole | undefined;

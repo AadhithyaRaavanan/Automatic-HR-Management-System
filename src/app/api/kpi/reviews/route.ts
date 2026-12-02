@@ -3,7 +3,6 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
 import { notify } from "@/features/notifications/notify";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { getKolkataToday } from "@/features/kpi/date-helper";
@@ -12,10 +11,6 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -78,10 +73,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -151,21 +142,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: insertErr.message }, { status: 500 });
     }
 
-    if (FEATURES.KPI) {
-      try {
-        await notify({
-          userIds: [employee_id],
-          type: "kpi_review_submitted",
-          typeGroup: "kpi",
-          title: "New Performance Review Published",
-          body: `A new ${validPeriodType} performance review has been recorded for your profile.`,
-          link: "/kpi",
-          entityType: "kpi_reviews",
-          entityId: newReview?.id,
-          actorId: caller.userId,
-        });
-      } catch {}
-    }
+    try {
+      await notify({
+        userIds: [employee_id],
+        type: "kpi_review_submitted",
+        typeGroup: "kpi",
+        title: "New Performance Review Published",
+        body: `A new ${validPeriodType} performance review has been recorded for your profile.`,
+        link: "/kpi",
+        entityType: "kpi_reviews",
+        entityId: newReview?.id,
+        actorId: caller.userId,
+      });
+    } catch {}
 
     return NextResponse.json({ success: true, review: newReview }, { status: 201 });
   } catch (err: any) {
