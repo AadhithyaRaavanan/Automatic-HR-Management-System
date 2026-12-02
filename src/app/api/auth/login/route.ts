@@ -11,6 +11,7 @@ import {
   isRateLimitDisabled,
 } from "@/features/auth/rate-limiter";
 import { isDemoModeEnabled } from "@/lib/config/demo";
+import { isMfaBypassedForTestUser } from "@/lib/features";
 
 /**
  * Extract platform-trusted client IP.
@@ -336,6 +337,15 @@ export async function POST(request: NextRequest) {
     };
 
     if (userRole === "hr" || userRole === "admin") {
+      if (isMfaBypassedForTestUser(authData.user?.email)) {
+        return createSuccessResponse({
+          success: true,
+          requireMfa: false,
+          mfaDestination: "/",
+          role: userRole,
+        });
+      }
+
       const isDemoMode = isDemoModeEnabled();
 
       if (isDemoMode) {

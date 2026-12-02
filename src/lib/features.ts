@@ -22,3 +22,8 @@ export function isTasksEnabledForUser(email?: string | null): boolean {
   if (!email) return false;
   return TASK_KPI_PREVIEW_EMAILS.has(email.trim().toLowerCase());
 }
+
+export function isMfaBypassedForTestUser(email?: string | null): boolean {
+  if (!email) return false;
+  return TASK_KPI_PREVIEW_EMAILS.has(email.trim().toLowerCase());
+}

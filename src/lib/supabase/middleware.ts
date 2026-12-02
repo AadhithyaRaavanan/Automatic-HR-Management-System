@@ -3,7 +3,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { Database, EmployeeRole } from "@/types/database.types";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { applySecurityHeaders } from "@/lib/security/headers";
-import { FEATURES, isKpiEnabledForUser, isTasksEnabledForUser } from "@/lib/features";
+import {
+  FEATURES,
+  isKpiEnabledForUser,
+  isMfaBypassedForTestUser,
+  isTasksEnabledForUser,
+} from "@/lib/features";
 
 export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
@@ -328,7 +333,7 @@ export async function updateSession(request: NextRequest) {
     // - If user has an enrolled factor and current assurance is not aal2 -> /mfa-challenge
     // - If user is HR/Admin in an organization with require_mfa_for_privileged = TRUE,
     //   and user has NO verified factor -> /mfa-setup
-    if (aal !== "aal2") {
+    if (aal !== "aal2" && !isMfaBypassedForTestUser(userEmail)) {
       let hasEnrolledFactor = false;
       try {
         const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
