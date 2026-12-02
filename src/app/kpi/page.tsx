@@ -38,6 +38,7 @@ import {
   normalizeGoalStatus,
 } from "@/features/kpi/goals-filters";
 import { KpiCalculationFooter } from "@/features/kpi/components/kpi-calculation-footer";
+import { KpiBentoOverview } from "@/features/kpi/components/kpi-bento-overview";
 import { getNextActionSuggestions } from "@/features/kpi/plain-language";
 import {
   getKolkataPresetDates,
@@ -199,7 +200,7 @@ function KpiContent() {
       }
       return res.json();
     },
-    enabled: Boolean(effectiveEmpId && FEATURES.KPI),
+    enabled: Boolean(effectiveEmpId && kpiEnabled),
   });
 
   // 1b. Fetch Historical Trend Data (for category sparklines)
@@ -213,7 +214,7 @@ function KpiContent() {
       if (!res.ok) return null;
       return res.json();
     },
-    enabled: Boolean(effectiveEmpId && FEATURES.KPI),
+    enabled: Boolean(effectiveEmpId && kpiEnabled),
   });
 
   // Delayed skeleton loading flag (>300ms)
@@ -254,7 +255,7 @@ function KpiContent() {
       if (!res.ok) return null;
       return res.json();
     },
-    enabled: Boolean(effectiveEmpId && FEATURES.KPI),
+    enabled: Boolean(effectiveEmpId && kpiEnabled),
   });
 
   // 3. Fetch Period-Overlapping Goals Data (or all-time when toggled)
@@ -275,7 +276,7 @@ function KpiContent() {
       if (!res.ok) return null;
       return res.json();
     },
-    enabled: Boolean(effectiveEmpId && FEATURES.KPI),
+    enabled: Boolean(effectiveEmpId && kpiEnabled),
   });
 
   // 4. Fetch Self-Review Data
@@ -297,7 +298,7 @@ function KpiContent() {
       if (!res.ok) return null;
       return res.json();
     },
-    enabled: Boolean(effectiveEmpId && FEATURES.KPI),
+    enabled: Boolean(effectiveEmpId && kpiEnabled),
   });
 
   // Period navigation helpers
@@ -712,22 +713,30 @@ function KpiContent() {
             </div>
           )}
 
-          {/* Top Row: Compact Score Summary + Attendance & Task Completion Snapshot Tiles */}
-          <KpiHeroCard
+          {/* Bento Visual KPI Dashboard */}
+          <KpiBentoOverview
             overallScore={overallScore}
+            overallTarget={overallTarget}
             trend={trend}
             previousPeriodComparable={previousPeriodComparable}
-            target={overallTarget}
+            previousPeriodLabel={
+              preset === "month"
+                ? "last month"
+                : preset === "quarter"
+                ? "last quarter"
+                : "previous period"
+            }
+            periodLabel={periodLabel}
             currentMetrics={currentMetrics}
-            previousMetrics={previousMetrics}
-            customWeights={kpiData?.current?.weights}
-            isSelfView={isSelfView}
-            subjectName={targetEmployeeName}
-            userRole={userRole}
-            previousPeriodLabel={preset === "month" ? "last month" : preset === "quarter" ? "last quarter" : "previous period"}
-            periodType={preset}
-            hasElapsedEligibleDays={kpiData?.current?.hasElapsedEligibleDays ?? true}
-            joinedOn={kpiData?.current?.joinedOn ?? null}
+            hoursBreakdown={kpiData?.current?.hoursBreakdown}
+            historySlices={historyData?.slices || []}
+            onExportCsv={handleExportCsv}
+            exportDisabled={kpiLoading || !kpiData}
+            onOpenMetric={(key, label) => {
+              setSelectedMetricKey(key);
+              setSelectedMetricLabel(label);
+              setDetailDrawerOpen(true);
+            }}
           />
 
           {/* First-screen Next Actions */}
@@ -752,40 +761,21 @@ function KpiContent() {
             onNavigateTab={(tab) => setActiveTab(tab)}
           />
 
-          {/* Bento Split Row 1: Performance Breakdown + Attendance Calendar */}
+          {/* Attendance Calendar */}
           {currentMetrics && (
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
-              <div className="xl:col-span-7 flex flex-col">
-                <KpiCategorySection
-                  currentMetrics={currentMetrics}
-                  customWeights={kpiData?.current?.weights}
-                  hoursBreakdown={kpiData?.current?.hoursBreakdown}
-                  taskPopulationNote={kpiData?.current?.taskPopulationNote}
-                  onOpenMetric={(key, label) => {
-                    setSelectedMetricKey(key);
-                    setSelectedMetricLabel(label);
-                    setDetailDrawerOpen(true);
-                  }}
-                />
-              </div>
-
-              <div className="xl:col-span-5 flex flex-col">
-                <KpiAttendanceCalendar
-                  className="h-full"
-                  calendarDays={kpiData?.current?.calendarDays || []}
-                  periodLabel={stepperLabel}
-                  actionableMissingDates={missingCheckInDates}
-                  pendingCorrectionDates={pendingCorrectionDates}
-                  isSelfView={isSelfView}
-                  employeeId={effectiveEmpId}
-                  onInspectAttendanceDays={() => {
-                    setSelectedMetricKey("days_worked_vs_expected");
-                    setSelectedMetricLabel("Days present");
-                    setDetailDrawerOpen(true);
-                  }}
-                />
-              </div>
-            </div>
+            <KpiAttendanceCalendar
+              calendarDays={kpiData?.current?.calendarDays || []}
+              periodLabel={stepperLabel}
+              actionableMissingDates={missingCheckInDates}
+              pendingCorrectionDates={pendingCorrectionDates}
+              isSelfView={isSelfView}
+              employeeId={effectiveEmpId}
+              onInspectAttendanceDays={() => {
+                setSelectedMetricKey("days_worked_vs_expected");
+                setSelectedMetricLabel("Days present");
+                setDetailDrawerOpen(true);
+              }}
+            />
           )}
 
           {/* Bento Split Row 2: Self-Review / Reviews & Goals Summary + Score Details Card */}
