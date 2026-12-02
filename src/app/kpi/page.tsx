@@ -28,6 +28,12 @@ import { KpiNextActionsCard } from "@/features/kpi/components/kpi-next-actions-c
 import { KpiCompactSummaryLines } from "@/features/kpi/components/kpi-compact-summary-lines";
 import { KpiDetailDrawer } from "@/features/kpi/components/kpi-detail-drawer";
 import { KpiTeamOverview } from "@/features/kpi/components/kpi-team-overview";
+import {
+  GOAL_STATUS_FILTERS,
+  computeGoalStatusCounts,
+  filterGoalsByStatus,
+  normalizeGoalStatus,
+} from "@/features/kpi/goals-filters";
 import { KpiCalculationFooter } from "@/features/kpi/components/kpi-calculation-footer";
 import { getNextActionSuggestions } from "@/features/kpi/plain-language";
 import {
@@ -87,6 +93,9 @@ function KpiContent() {
   const [goalTitle, setGoalTitle] = React.useState("");
   const [goalNote, setGoalNote] = React.useState("");
   const [goalAssigneeId, setGoalAssigneeId] = React.useState<string>("");
+  const [goalStatusFilter, setGoalStatusFilter] = React.useState<
+    "all" | "not_started" | "on_track" | "at_risk" | "done"
+  >("all");
   const [missingCheckInDates, setMissingCheckInDates] = React.useState<string[]>([]);
 
   // Default target employee to param or current user
@@ -465,10 +474,12 @@ function KpiContent() {
 
   // Goals progress summary
   const goalsList = goalsData?.goals || [];
-  const notStartedGoals = goalsList.filter((g: any) => g.status === "not_started").length;
-  const onTrackGoals = goalsList.filter((g: any) => g.status === "on_track").length;
-  const atRiskGoals = goalsList.filter((g: any) => g.status === "at_risk").length;
-  const doneGoals = goalsList.filter((g: any) => g.status === "done").length;
+  const goalCounts = computeGoalStatusCounts(goalsList);
+  const notStartedGoals = goalCounts.not_started;
+  const onTrackGoals = goalCounts.on_track;
+  const atRiskGoals = goalCounts.at_risk;
+  const doneGoals = goalCounts.done;
+  const filteredGoalsList = filterGoalsByStatus(goalsList, goalStatusFilter);
 
   // Next actions suggestions builder
   const daysWorkedDisplay = currentMetrics?.days_worked_vs_expected?.displayValue || "";
@@ -830,28 +841,67 @@ function KpiContent() {
               )}
             </div>
 
-            {/* Goal status summary pills (hidden until at least one goal exists) */}
+            {/* Goal status filter buttons (interactive toggles, hidden until at least one goal exists) */}
             {goalsList.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium">
-                  Not started: <strong>{notStartedGoals}</strong>
-                </span>
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium">
-                  On track: <strong>{onTrackGoals}</strong>
-                </span>
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium">
-                  At risk: <strong>{atRiskGoals}</strong>
-                </span>
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium">
-                  Completed: <strong>{doneGoals}</strong>
-                </span>
+              <div
+                role="group"
+                aria-label="Filter goals by status"
+                className="flex flex-wrap items-center gap-2 text-xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={goalStatusFilter === "all"}
+                  onClick={() => setGoalStatusFilter("all")}
+                  className={cn(
+                    "px-3 py-1 rounded-full border font-medium transition-colors cursor-pointer",
+                    goalStatusFilter === "all"
+                      ? "bg-black text-white border-black"
+                      : "bg-card-subtle text-text-primary border-border-light hover:bg-card"
+                  )}
+                >
+                  All: <strong>{goalsList.length}</strong>
+                </button>
+                {GOAL_STATUS_FILTERS.map((filter) => {
+                  const isActive = goalStatusFilter === filter.key;
+                  const count =
+                    filter.key === "not_started"
+                      ? notStartedGoals
+                      : filter.key === "on_track"
+                        ? onTrackGoals
+                        : filter.key === "at_risk"
+                          ? atRiskGoals
+                          : doneGoals;
+
+                  return (
+                    <button
+                      key={filter.key}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        setGoalStatusFilter((prev) => (prev === filter.key ? "all" : filter.key))
+                      }
+                      className={cn(
+                        "px-3 py-1 rounded-full border font-medium transition-colors cursor-pointer",
+                        isActive
+                          ? "bg-black text-white border-black"
+                          : "bg-card-subtle text-text-primary border-border-light hover:bg-card"
+                      )}
+                    >
+                      {filter.label}: <strong>{count}</strong>
+                    </button>
+                  );
+                })}
               </div>
             )}
 
             {/* List of Goals */}
             <div className="space-y-3 pt-1">
-              {goalsList.length > 0 ? (
-                goalsList.map((g: any) => (
+              {goalsList.length === 0 ? (
+                <p className="text-xs text-text-tertiary text-center py-4">
+                  No goals set for this period.
+                </p>
+              ) : filteredGoalsList.length > 0 ? (
+                filteredGoalsList.map((g: any) => (
                   <div
                     key={g.id}
                     className="p-4 rounded-xl bg-card-subtle/70 border border-border-light space-y-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -873,7 +923,7 @@ function KpiContent() {
                     <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
                       <select
                         aria-label="Update goal status"
-                        value={g.status}
+                        value={normalizeGoalStatus(g.status)}
                         onChange={(e) => updateGoalStatus.mutate({ id: g.id, status: e.target.value })}
                         className="px-2.5 py-1.5 rounded-lg bg-card border border-border-light text-xs font-bold text-text-primary cursor-pointer"
                       >
@@ -886,9 +936,18 @@ function KpiContent() {
                   </div>
                 ))
               ) : (
-                <p className="text-xs text-text-tertiary text-center py-4">
-                  No goals set for this period.
-                </p>
+                <div className="text-center py-6 space-y-2">
+                  <p className="text-xs text-text-tertiary">
+                    No goals match the selected status filter.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setGoalStatusFilter("all")}
+                    className="px-3 py-1 rounded-full bg-card-subtle hover:bg-card border border-border-light text-xs font-semibold text-text-primary cursor-pointer"
+                  >
+                    Show all goals
+                  </button>
+                </div>
               )}
             </div>
           </section>
