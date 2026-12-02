@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
+import { computeAutoEstimatedMinutesForWorkingDays } from "@/lib/date/working-days";
 import {
   Plus,
   Edit2,
@@ -162,7 +163,7 @@ function AdminTaskTypesContent() {
         name: formName.trim(),
         department_id: formDeptId || null,
         default_priority: formPriority,
-        default_estimate_minutes: null,
+        default_estimate_minutes: computeAutoEstimatedMinutesForWorkingDays(parsedDueRule),
         due_rule_working_days: parsedDueRule,
         description_template: formTemplate.trim() || null,
         checklist: formChecklist,

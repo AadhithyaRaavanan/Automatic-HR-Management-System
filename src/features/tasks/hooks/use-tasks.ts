@@ -7,6 +7,7 @@ import { TaskPriority, TaskStatus } from "@/types/database.types";
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { TaskType, TaskRecurrence } from "@/features/tasks/types";
+import { computeAutoEstimatedMinutes } from "@/lib/date/working-days";
 import { sanitizeAndDedupeAssignees } from "@/features/tasks/assignees";
 import {
   ProjectAssignmentType,
@@ -1446,29 +1447,34 @@ export function useTaskMutations(
     onMutate: async (vars: { taskId: string; dueDate: string | null; silent?: boolean }) => {
       await queryClient.cancelQueries({ queryKey: ["tasks-workspace"] });
       const previousData = queryClient.getQueryData(["tasks-workspace"]);
+      const autoEst = computeAutoEstimatedMinutes(vars.dueDate);
       queryClient.setQueryData(["tasks-workspace"], (old: any) => {
         if (!old) return old;
         return {
           ...old,
           tasks: (old.tasks || []).map((t: any) =>
-            t.id === vars.taskId ? { ...t, due_date: vars.dueDate } : t
+            t.id === vars.taskId
+              ? { ...t, due_date: vars.dueDate, estimated_minutes: autoEst }
+              : t
           ),
         };
       });
       return { previousData };
     },
     mutationFn: async (input: { taskId: string; dueDate: string | null; silent?: boolean }) => {
+      const autoEst = computeAutoEstimatedMinutes(input.dueDate);
       const current = isDemoModeEnabled() ? getStoredTasks() : [];
       const target = current.find((t) => t.id === input.taskId);
       if (target) {
         updateStoredTask({
           ...target,
           due_date: input.dueDate,
+          estimated_minutes: autoEst,
         });
       }
       const { error } = await (supabase as any)
         .from("tasks")
-        .update({ due_date: input.dueDate })
+        .update({ due_date: input.dueDate, estimated_minutes: autoEst })
         .eq("id", input.taskId);
       if (error && !isDemoModeEnabled()) {
         throw new Error(error.message || "Failed to update due date");

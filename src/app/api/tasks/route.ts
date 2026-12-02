@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { computeAutoEstimatedMinutes } from "@/lib/date/working-days";
 import {
   ProjectAssignmentType,
   isProjectAssignedToUser,
@@ -66,8 +67,9 @@ export async function POST(request: NextRequest) {
   const projectId: string | null = body?.projectId ? String(body.projectId).trim() || null : null;
   const parentTaskId: string | null = body?.parentTaskId ? String(body.parentTaskId).trim() || null : null;
   const dueDate: string | null = body?.dueDate ? String(body.dueDate).trim() || null : null;
-  const estimatedMinutes: number | null =
-    typeof body?.estimatedMinutes === "number" && Number.isFinite(body.estimatedMinutes)
+  const estimatedMinutes: number | null = dueDate
+    ? computeAutoEstimatedMinutes(dueDate)
+    : typeof body?.estimatedMinutes === "number" && Number.isFinite(body.estimatedMinutes)
       ? body.estimatedMinutes
       : null;
   const taskTypeId: string | null = body?.taskTypeId ? String(body.taskTypeId).trim() || null : null;

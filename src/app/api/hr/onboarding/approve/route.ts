@@ -7,7 +7,10 @@ import { QUALIFICATION_DOC_MAP, HighestQualification } from "@/features/onboardi
 import { sendOnboardingApprovalEmail, sendAdminOnboardingDossierEmail } from "@/lib/email/resend";
 import { getSignedUrl } from "@/features/onboarding/storage";
 import { dispatchBirthdayNotifications, getKolkataDateString } from "@/features/notifications/birthdays";
-import { calculateWorkingDaysAhead } from "@/lib/date/working-days";
+import {
+  calculateWorkingDaysAhead,
+  computeAutoEstimatedMinutes,
+} from "@/lib/date/working-days";
 
 export const dynamic = "force-dynamic";
 
@@ -533,7 +536,7 @@ export async function POST(request: NextRequest) {
             status: "todo",
             priority: "high",
             due_date: dueInfo.dateStr,
-            estimated_minutes: 60,
+            estimated_minutes: computeAutoEstimatedMinutes(dueInfo.dateStr) ?? 480,
             task_type_id: taskTypeId,
             auto_due_suggested: true,
           });

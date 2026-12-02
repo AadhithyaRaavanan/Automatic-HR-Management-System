@@ -10,7 +10,7 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { useTasksData, useTaskDetails, useTaskMutations, getTaskDueState, formatEstimatedDuration, TaskRecord } from "@/features/tasks/hooks/use-tasks";
 import { TaskPriority, TaskStatus } from "@/types/database.types";
 import { TaskType } from "@/features/tasks/types";
-import { calculateWorkingDaysAhead } from "@/lib/date/working-days";
+import { calculateWorkingDaysAhead, computeAutoEstimatedMinutes } from "@/lib/date/working-days";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -158,6 +158,7 @@ function TasksWorkspaceContent() {
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = React.useState<boolean>(false);
   const [bulkDueDateOpen, setBulkDueDateOpen] = React.useState<boolean>(false);
   const [bulkCustomDueDate, setBulkCustomDueDate] = React.useState<string>("");
+  const [activeStatusPage, setActiveStatusPage] = React.useState<TaskStatus | null>(null);
   const [expandedColumns, setExpandedColumns] = React.useState<Record<string, boolean>>({});
   const hasSavedBoardPrefRef = React.useRef<boolean>(false);
   const boardInitializedKeyRef = React.useRef<string>("");
@@ -226,8 +227,6 @@ function TasksWorkspaceContent() {
   const [showCustomDatePicker, setShowCustomDatePicker] = React.useState<boolean>(false);
   const [suggestedDueText, setSuggestedDueText] = React.useState<string>("");
   const [autoDueSuggested, setAutoDueSuggested] = React.useState<boolean>(false);
-  const [estHours, setEstHours] = React.useState<string>("");
-  const [estMinutes, setEstMinutes] = React.useState<string>("");
   const [newProjectId, setNewProjectId] = React.useState<string>("");
   const [taskAssignmentType, setTaskAssignmentType] =
     React.useState<ProjectAssignmentType>("company");
@@ -709,28 +708,10 @@ function TasksWorkspaceContent() {
     return tasks.filter((t) => t.task_type_id === selectedTypeId && t.status === "done");
   }, [tasks, selectedTypeId]);
 
-  const historicalMedianEstimate = React.useMemo(() => {
-    if (completedTasksOfType.length < 5) return null;
-    const minutesList: number[] = [];
-    for (const t of completedTasksOfType) {
-      if (t.estimated_minutes && t.estimated_minutes > 0) {
-        minutesList.push(t.estimated_minutes);
-      }
-    }
-    if (minutesList.length < 5) return null;
-    minutesList.sort((a, b) => a - b);
-    const mid = Math.floor(minutesList.length / 2);
-    const median = minutesList.length % 2 !== 0 ? minutesList[mid] : Math.round((minutesList[mid - 1] + minutesList[mid]) / 2);
-    const h = Math.floor(median / 60);
-    const m = median % 60;
-    const label = h > 0 ? `${h}h${m > 0 ? ` ${m}m` : ""}` : `${m}m`;
-    return {
-      minutes: median,
-      h: h > 0 ? String(h) : "",
-      m: m > 0 ? String(m) : "",
-      label,
-    };
-  }, [completedTasksOfType]);
+  const autoEstimatedMinutes = React.useMemo(
+    () => computeAutoEstimatedMinutes(newDueDate, holidays),
+    [newDueDate, holidays]
+  );
 
   // Suggested assignees for department-tied type: sorted by fewest open tasks
   const suggestedAssignees = React.useMemo(() => {
@@ -753,10 +734,6 @@ function TasksWorkspaceContent() {
     setSelectedTypeId(typeId);
     if (!typeId || typeId === "other") {
       if (!editedFields.current.has("priority")) setNewPriority("medium");
-      if (!editedFields.current.has("estimate")) {
-        setEstHours("");
-        setEstMinutes("");
-      }
       if (!editedFields.current.has("dueDate")) {
         setNewDueDate("");
         setSuggestedDueText("");
@@ -772,13 +749,6 @@ function TasksWorkspaceContent() {
 
     if (!editedFields.current.has("priority") && t.default_priority) {
       setNewPriority(t.default_priority);
-    }
-
-    if (!editedFields.current.has("estimate") && t.default_estimate_minutes) {
-      const h = Math.floor(t.default_estimate_minutes / 60);
-      const m = t.default_estimate_minutes % 60;
-      setEstHours(h > 0 ? String(h) : "");
-      setEstMinutes(m > 0 ? String(m) : "");
     }
 
     if (!editedFields.current.has("dueDate") && t.due_rule_working_days != null) {
@@ -1417,8 +1387,6 @@ function TasksWorkspaceContent() {
     setDueDateError("");
     setSuggestedDueText("");
     setAutoDueSuggested(false);
-    setEstHours("");
-    setEstMinutes("");
     setNewProjectId(resolvedProjectId);
     setTaskAssignmentType("company");
     setTaskDepartmentIds([]);
@@ -1441,8 +1409,6 @@ function TasksWorkspaceContent() {
       return;
     }
     setDueDateError("");
-    const totalMinutes =
-      (parseInt(estHours || "0", 10) * 60) + parseInt(estMinutes || "0", 10);
     const effectiveAssigneeId = effectiveTaskAssigneeId || null;
 
     if (
@@ -1491,7 +1457,7 @@ function TasksWorkspaceContent() {
         assigneeId: effectiveAssigneeId,
         priority: newPriority,
         dueDate: newDueDate,
-        estimatedMinutes: totalMinutes > 0 ? totalMinutes : null,
+        estimatedMinutes: autoEstimatedMinutes,
         projectId: newProjectId || null,
         assignmentType: effectiveTaskAssignmentType,
         departmentIds:
@@ -2279,103 +2245,262 @@ function TasksWorkspaceContent() {
           )}
         </div>
       ) : viewMode === "board" ? (
-        <div
-          ref={boardContainerRef}
-          className="w-full min-w-0 h-full overflow-hidden"
-        >
-          <div
-            data-tour="tasks-board"
-            className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5 w-full min-w-0 h-full items-start overflow-y-auto lg:overflow-hidden pb-1"
-          >
-            {STATUS_COLUMNS.map((col) => {
-              const colTasks = filteredTasks.filter((t) => t.status === col.key);
-              const isCancelledCol = col.key === "cancelled";
-              const isExpanded = Boolean(expandedColumns[col.key]);
-              const isCollapsed = !isExpanded;
+        activeStatusPage ? (
+          (() => {
+            const activeCol =
+              STATUS_COLUMNS.find((c) => c.key === activeStatusPage) || STATUS_COLUMNS[0];
+            const statusTasks = filteredTasks.filter((t) => t.status === activeCol.key);
 
-              return (
-                <div
-                  key={col.key}
-                  data-kanban-column="true"
-                  className={cn(
-                    "flex flex-col min-w-0 w-full max-h-full rounded-[14px] border overflow-x-hidden transition-colors duration-200 border-[#E6E6E6]",
-                    isExpanded && "min-h-[220px]",
-                    isCancelledCol ? "bg-[#EFEFEF]" : "bg-[#E6E6E6]"
-                  )}
-                >
-                  <div
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => toggleColumnAccordion(col.key)}
-                    className={cn(
-                      "flex items-center justify-between p-2.5 shrink-0 gap-1.5 cursor-pointer select-none transition-colors",
-                      isCollapsed
-                        ? "rounded-[14px] hover:bg-black/[0.04]"
-                        : "pb-1.5 rounded-t-[14px]"
-                    )}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <h2 className="text-sm font-semibold text-black truncate leading-tight" title={col.label}>
-                        {col.label}
-                      </h2>
-                      <p className="truncate text-xs text-gray-500 leading-tight" title={col.hint}>
-                        {col.hint}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-white border border-[#E6E6E6] text-black">
-                        {colTasks.length}
-                      </span>
-                      <button
-                        type="button"
-                        aria-expanded={isExpanded}
-                        aria-label={isExpanded ? `Collapse ${col.label} column` : `Expand ${col.label} column`}
-                        title={isExpanded ? `Collapse ${col.label}` : `Expand ${col.label}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleColumnAccordion(col.key);
-                        }}
-                        className="p-1 rounded-lg text-[#4D4D4D] hover:text-black hover:bg-white/80 transition-colors cursor-pointer"
-                      >
-                        {isExpanded ? (
-                          <ChevronUp className="w-4 h-4" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4" />
-                        )}
-                      </button>
+            const projectGroupsMap = new Map<string, TaskRecord[]>();
+            const separateTasks: TaskRecord[] = [];
+
+            for (const t of statusTasks) {
+              if (t.project_id) {
+                const list = projectGroupsMap.get(t.project_id) || [];
+                list.push(t);
+                projectGroupsMap.set(t.project_id, list);
+              } else {
+                separateTasks.push(t);
+              }
+            }
+
+            const projectGroups = Array.from(projectGroupsMap.entries())
+              .map(([projectId, groupTasks]) => {
+                const proj = projectLookup.get(projectId);
+                return {
+                  projectId,
+                  name: proj?.name || projectNameMap.get(projectId) || "Project",
+                  code: proj?.code || null,
+                  tasks: groupTasks,
+                };
+              })
+              .sort((a, b) => a.name.localeCompare(b.name));
+
+            return (
+              <div
+                ref={boardContainerRef}
+                data-tour="tasks-board"
+                className="w-full min-w-0 h-full flex flex-col gap-3 overflow-y-auto pb-2"
+              >
+                {/* Status Page Header */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-[#E6E6E6] px-3.5 py-2.5 shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveStatusPage(null)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E6E6] bg-[#FAFAFA] hover:bg-[#F0F0F0] text-xs font-semibold text-black cursor-pointer transition-colors shrink-0"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>All Statuses</span>
+                    </button>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm font-bold text-black truncate">
+                          {activeCol.label}
+                        </h2>
+                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[#F5F5F5] border border-[#E6E6E6] text-black">
+                          {statusTasks.length}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#666] truncate">{activeCol.hint}</p>
                     </div>
                   </div>
 
-                  {!isCollapsed && (
-                    <div className="flex flex-col gap-2.5 p-2 pb-3 max-h-full overflow-y-auto overflow-x-hidden min-h-0 min-w-0 flex-1">
-                      {colTasks.length > 0 ? (
-                        colTasks.map((task) => {
-                          const assigneeName = formatPerson(task.assignee_id);
-                          return (
-                            <KanbanTaskCard
-                              key={task.id}
-                              task={task}
-                              assigneeName={assigneeName}
-                              creatorName={formatPerson(task.creator_id)}
-                              initials={getInitials(assigneeName)}
-                              typeName={task.task_type_id ? typeNameMap.get(task.task_type_id) : null}
-                              projectName={task.project_id ? projectNameMap.get(task.project_id) : null}
-                              onSelect={openTask}
-                            />
-                          );
-                        })
-                      ) : (
-                        <div className="py-6 px-2.5 text-center rounded-xl border border-dashed border-[#E6E6E6] text-[11px] text-[#808080]">
-                          No tasks in {col.label}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  {/* Quick Status Switcher */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {STATUS_COLUMNS.map((col) => {
+                      const count = filteredTasks.filter((t) => t.status === col.key).length;
+                      const isActive = col.key === activeCol.key;
+                      return (
+                        <button
+                          key={col.key}
+                          type="button"
+                          onClick={() => setActiveStatusPage(col.key)}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer",
+                            isActive
+                              ? "bg-black text-white border-black"
+                              : "bg-white text-black border-[#E6E6E6] hover:bg-[#F5F5F5]"
+                          )}
+                        >
+                          <span>{col.label}</span>
+                          <span
+                            className={cn(
+                              "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
+                              isActive
+                                ? "bg-white/20 text-white"
+                                : "bg-[#F5F5F5] text-[#4D4D4D]"
+                            )}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              );
-            })}
+
+                {/* Status Page Content: Projects + Separate Tasks */}
+                {statusTasks.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-dashed border-[#E6E6E6] py-12 px-4 text-center">
+                    <p className="text-sm font-semibold text-black">
+                      No tasks in {activeCol.label}
+                    </p>
+                    <p className="text-xs text-[#808080] mt-1">
+                      Tasks marked as {activeCol.label.toLowerCase()} will appear here grouped by project and separate tasks.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {/* Projects Section */}
+                    {projectGroups.length > 0 && (
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between px-1">
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-[#4D4D4D] flex items-center gap-1.5">
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>Projects ({projectGroups.length})</span>
+                          </h3>
+                        </div>
+                        <div className="space-y-3">
+                          {projectGroups.map((group) => (
+                            <div
+                              key={group.projectId}
+                              className="bg-white rounded-2xl border border-[#E6E6E6] p-3.5 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F0F0F0]">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <Layers className="w-4 h-4 text-black shrink-0" />
+                                  <span className="text-sm font-bold text-black truncate">
+                                    {group.name}
+                                  </span>
+                                  {group.code && (
+                                    <span className="px-2 py-0.5 rounded-md bg-[#F5F5F5] border border-[#E6E6E6] text-[10px] font-bold text-[#4D4D4D] shrink-0">
+                                      {group.code}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[#F5F5F5] border border-[#E6E6E6] text-black shrink-0">
+                                  {group.tasks.length} {group.tasks.length === 1 ? "task" : "tasks"}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                {group.tasks.map((task) => {
+                                  const assigneeName = formatPerson(task.assignee_id);
+                                  return (
+                                    <KanbanTaskCard
+                                      key={task.id}
+                                      task={task}
+                                      assigneeName={assigneeName}
+                                      creatorName={formatPerson(task.creator_id)}
+                                      initials={getInitials(assigneeName)}
+                                      typeName={task.task_type_id ? typeNameMap.get(task.task_type_id) : null}
+                                      projectName={group.name}
+                                      onSelect={openTask}
+                                    />
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Separate Tasks Section */}
+                    {separateTasks.length > 0 && (
+                      <div className="bg-white rounded-2xl border border-[#E6E6E6] p-3.5 space-y-3">
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F0F0F0]">
+                          <div className="flex items-center gap-2">
+                            <CheckSquare className="w-4 h-4 text-black shrink-0" />
+                            <h3 className="text-sm font-bold text-black">
+                              Separate Tasks
+                            </h3>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[#F5F5F5] border border-[#E6E6E6] text-black">
+                            {separateTasks.length} {separateTasks.length === 1 ? "task" : "tasks"}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {separateTasks.map((task) => {
+                            const assigneeName = formatPerson(task.assignee_id);
+                            return (
+                              <KanbanTaskCard
+                                key={task.id}
+                                task={task}
+                                assigneeName={assigneeName}
+                                creatorName={formatPerson(task.creator_id)}
+                                initials={getInitials(assigneeName)}
+                                typeName={task.task_type_id ? typeNameMap.get(task.task_type_id) : null}
+                                projectName={null}
+                                onSelect={openTask}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()
+        ) : (
+          <div
+            ref={boardContainerRef}
+            className="w-full min-w-0 h-full overflow-hidden"
+          >
+            <div
+              data-tour="tasks-board"
+              className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3 w-full min-w-0 items-start overflow-y-auto pb-1"
+            >
+              {STATUS_COLUMNS.map((col) => {
+                const colTasks = filteredTasks.filter((t) => t.status === col.key);
+                const isCancelledCol = col.key === "cancelled";
+                const projectCount = new Set(
+                  colTasks.map((t) => t.project_id).filter(Boolean)
+                ).size;
+
+                return (
+                  <button
+                    key={col.key}
+                    type="button"
+                    data-kanban-column="true"
+                    onClick={() => setActiveStatusPage(col.key)}
+                    className={cn(
+                      "w-full text-left flex flex-col justify-between gap-3 p-3.5 rounded-[14px] border border-[#E6E6E6] transition-all cursor-pointer hover:border-black hover:shadow-xs",
+                      isCancelledCol ? "bg-[#EFEFEF]" : "bg-[#E6E6E6]"
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2 w-full">
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-sm font-semibold text-black truncate leading-tight" title={col.label}>
+                          {col.label}
+                        </h2>
+                        <p className="truncate text-xs text-gray-500 leading-tight mt-0.5" title={col.hint}>
+                          {col.hint}
+                        </p>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-white border border-[#E6E6E6] text-black shrink-0">
+                        {colTasks.length}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] font-medium text-[#4D4D4D] w-full pt-1 border-t border-black/[0.06]">
+                      <span className="truncate">
+                        {colTasks.length === 0
+                          ? "Empty"
+                          : projectCount > 0
+                          ? `${projectCount} ${projectCount === 1 ? "project" : "projects"} · ${colTasks.length} ${colTasks.length === 1 ? "task" : "tasks"}`
+                          : `${colTasks.length} separate ${colTasks.length === 1 ? "task" : "tasks"}`}
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-black shrink-0" />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )
       ) : (
         /* Enterprise List / Table View */
         <div className="w-full min-w-0 h-full bg-white rounded-xl border border-[#E6E6E6] shadow-xs flex flex-col overflow-hidden">
@@ -3148,51 +3273,19 @@ function TasksWorkspaceContent() {
                   <label className="block text-xs font-bold text-black mb-1">
                     Estimated Duration
                   </label>
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        placeholder="Hours"
-                        value={estHours}
-                        onChange={(e) => {
-                          setEstHours(e.target.value);
-                          editedFields.current.add("estimate");
-                        }}
-                        className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black"
-                      />
-                      <span className="text-xs text-[#808080]">h</span>
+                  <div className="w-full px-3 py-2 rounded-lg bg-[#F9F9F9] border border-[#E6E6E6] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-black">
+                      <Timer className="w-3.5 h-3.5 text-[#4D4D4D]" />
+                      <span>
+                        {autoEstimatedMinutes
+                          ? formatEstimatedDuration(autoEstimatedMinutes)
+                          : "Select a due date"}
+                      </span>
                     </div>
-                    <div className="flex-1 flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={59}
-                        placeholder="Mins"
-                        value={estMinutes}
-                        onChange={(e) => {
-                          setEstMinutes(e.target.value);
-                          editedFields.current.add("estimate");
-                        }}
-                        className="w-full px-2.5 py-2 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black"
-                      />
-                      <span className="text-xs text-[#808080]">m</span>
-                    </div>
+                    <span className="text-[10px] font-medium text-[#666]">
+                      Auto-calculated
+                    </span>
                   </div>
-                  {historicalMedianEstimate && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEstHours(historicalMedianEstimate.h);
-                        setEstMinutes(historicalMedianEstimate.m);
-                        editedFields.current.add("estimate");
-                      }}
-                      className="mt-1 text-[10px] text-[#4D4D4D] hover:text-black underline cursor-pointer"
-                    >
-                      History suggests ~{historicalMedianEstimate.label}
-                    </button>
-                  )}
                 </div>
               </div>
 
