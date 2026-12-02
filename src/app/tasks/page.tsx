@@ -1457,7 +1457,8 @@ function TasksWorkspaceContent() {
       { key: string; code: string | null; label: string; isUnassignedProject: boolean; tasks: TaskRecord[] }
     >();
 
-    for (const task of paginatedListTasks) {
+    // Group ALL sorted tasks so multi-page task lists never drop projects or truncate per-project counts
+    for (const task of sortedListTasks) {
       const key = task.project_id || "__no_project__";
       const existing = groups.get(key);
       if (existing) {
@@ -1482,29 +1483,15 @@ function TasksWorkspaceContent() {
       }
     }
 
-    const allSortedProjectIds = new Set(
-      sortedListTasks.map((t) => t.project_id).filter(Boolean) as string[]
-    );
-
-    if (safeTablePage === 1) {
-      for (const proj of projects) {
-        if (
-          (projectFilter === "all" || projectFilter === proj.id) &&
-          !groups.has(proj.id) &&
-          (!allSortedProjectIds.has(proj.id) || proj.id === pinnedProjectId)
-        ) {
-          const projTasks =
-            proj.id === pinnedProjectId
-              ? sortedListTasks.filter((t) => t.project_id === proj.id)
-              : [];
-          groups.set(proj.id, {
-            key: proj.id,
-            code: proj.code || null,
-            label: proj.code ? `${proj.code} · ${proj.name}` : proj.name,
-            isUnassignedProject: false,
-            tasks: projTasks,
-          });
-        }
+    for (const proj of projects) {
+      if ((projectFilter === "all" || projectFilter === proj.id) && !groups.has(proj.id)) {
+        groups.set(proj.id, {
+          key: proj.id,
+          code: proj.code || null,
+          label: proj.code ? `${proj.code} · ${proj.name}` : proj.name,
+          isUnassignedProject: false,
+          tasks: [],
+        });
       }
     }
 
@@ -1518,7 +1505,7 @@ function TasksWorkspaceContent() {
       if (a.isUnassignedProject === b.isUnassignedProject) return 0;
       return a.isUnassignedProject ? 1 : -1;
     });
-  }, [paginatedListTasks, sortedListTasks, projects, projectFilter, safeTablePage, pinnedProjectId]);
+  }, [sortedListTasks, projects, projectFilter, pinnedProjectId]);
 
   React.useEffect(() => {
     if (!highlightedProjectId || viewMode !== "list" || !groupByProject) return;
@@ -2445,15 +2432,40 @@ function TasksWorkspaceContent() {
             ) : tasks.length === 0 ? (
               <EmptyState
                 title="No tasks yet"
-                description="Create your first task to track work and deliverables."
+                description={
+                  projects.length > 0
+                    ? `You have ${projects.length} ${
+                        projects.length === 1 ? "project" : "projects"
+                      } ready. Create your first task or view projects in List view.`
+                    : "Create your first task to track work and deliverables."
+                }
                 action={
-                  <button
-                    type="button"
-                    onClick={() => handleOpenCreateModal()}
-                    className="px-4 py-2 text-xs font-semibold bg-black hover:bg-[#1A1A1A] text-white rounded-lg cursor-pointer"
-                  >
-                    New task
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCreateModal()}
+                      className="px-4 py-2 text-xs font-semibold bg-black hover:bg-[#1A1A1A] text-white rounded-lg cursor-pointer"
+                    >
+                      New task
+                    </button>
+                    {projects.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewMode("list");
+                          setGroupByAssignee(false);
+                          setGroupByProject(true);
+                          setOpenProjectGroupId(
+                            pinnedProjectId || projects[0]?.id || "__no_project__"
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-white border border-[#E6E6E6] hover:bg-[#F5F5F5] text-black rounded-lg cursor-pointer"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>View Projects ({projects.length})</span>
+                      </button>
+                    )}
+                  </div>
                 }
               />
             ) : (
@@ -2627,13 +2639,17 @@ function TasksWorkspaceContent() {
                     const next = !prev;
                     if (next) {
                       setGroupByAssignee(false);
+                      const firstWithTasks = groupedByProjectTasks.find((g) => g.tasks.length > 0)?.key;
                       const fallbackKey =
                         pinnedProjectId ||
                         (projectFilter !== "all"
                           ? projectFilter === "none"
                             ? "__no_project__"
                             : projectFilter
-                          : projects[0]?.id || "__no_project__");
+                          : firstWithTasks ||
+                            groupedByProjectTasks[0]?.key ||
+                            projects[0]?.id ||
+                            "__no_project__");
                       setOpenProjectGroupId(fallbackKey);
                     } else {
                       setOpenProjectGroupId(null);

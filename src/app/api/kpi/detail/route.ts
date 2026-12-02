@@ -7,6 +7,8 @@ import { FEATURES } from "@/lib/features";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getKolkataToday } from "@/features/kpi/date-helper";
+import { isKpiMissingTableError, resolveKpiAdminClient } from "@/features/kpi/goals-store";
+import { listFallbackAdjustmentsFromAuditLogs } from "@/features/kpi/adjustments-store";
 
 export const dynamic = "force-dynamic";
 
@@ -56,7 +58,8 @@ export async function GET(request: NextRequest) {
 
   try {
     // 1. Fetch any adjustment on this metric
-    const { data: adj } = await (supabaseAdmin as any)
+    const admin = resolveKpiAdminClient();
+    const { data: primaryAdj, error: adjError } = await admin
       .from("kpi_adjustments")
       .select("override_value, reason, created_at, created_by")
       .eq("employee_id", employeeId)
@@ -66,6 +69,17 @@ export async function GET(request: NextRequest) {
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    let adj = primaryAdj;
+    if (adjError && isKpiMissingTableError(adjError)) {
+      const fallbackAdj = await listFallbackAdjustmentsFromAuditLogs(admin, {
+        employeeId,
+        from,
+        to,
+        metric,
+      });
+      adj = fallbackAdj.adjustments.at(-1) ?? null;
+    }
 
     const adjustmentInfo = adj
       ? {

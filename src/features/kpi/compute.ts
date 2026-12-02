@@ -5,6 +5,8 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { KPI_CONFIG, EmployeeTypeKpiTargets } from "@/features/kpi/config";
 import { getKolkataToday } from "@/features/kpi/date-helper";
+import { isKpiMissingTableError, resolveKpiAdminClient } from "@/features/kpi/goals-store";
+import { listFallbackAdjustmentsFromAuditLogs } from "@/features/kpi/adjustments-store";
 
 export interface KpiMetricItem {
   key: string;
@@ -138,7 +140,15 @@ export async function computeKpi(
   const approvedLeaves = leavesRes?.data || [];
   const holidays = holidaysRes?.data || [];
   const tasks = tasksRes?.data || [];
-  const adjustments = adjustmentsRes?.data || [];
+  let adjustments = adjustmentsRes?.data || [];
+  if (adjustmentsRes?.error && isKpiMissingTableError(adjustmentsRes.error)) {
+    const fallbackAdj = await listFallbackAdjustmentsFromAuditLogs(resolveKpiAdminClient(), {
+      employeeId,
+      from,
+      to,
+    });
+    adjustments = fallbackAdj.adjustments;
+  }
 
   // Adjustment map for quick lookup
   const adjustmentMap = new Map<string, { value: number; reason: string }>();

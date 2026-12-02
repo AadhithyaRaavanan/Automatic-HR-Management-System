@@ -8,6 +8,11 @@ import { getKpiCallerContext } from "@/features/kpi/auth-helper";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { computeKpi } from "@/features/kpi/compute";
 import { getKolkataPresetDates } from "@/features/kpi/date-helper";
+import {
+  isKpiMissingTableError,
+  listFallbackGoalsFromAuditLogs,
+  resolveKpiAdminClient,
+} from "@/features/kpi/goals-store";
 
 export const dynamic = "force-dynamic";
 
@@ -85,13 +90,14 @@ export async function GET(request: NextRequest) {
 
     // 3. Fetch latest reviews & goals for all target employees in period
     const empIds = empList.map((e: any) => e.id);
+    const admin = resolveKpiAdminClient();
     const [reviewsRes, goalsRes] = await Promise.all([
-      (supabaseAdmin as any)
+      admin
         .from("kpi_reviews")
         .select("employee_id, created_at, ratings, note")
         .in("employee_id", empIds)
         .order("created_at", { ascending: false }),
-      (supabaseAdmin as any)
+      admin
         .from("kpi_goals")
         .select("employee_id, status")
         .in("employee_id", empIds)
@@ -106,8 +112,18 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    let goalsList = goalsRes?.data || [];
+    if (goalsRes?.error && isKpiMissingTableError(goalsRes.error)) {
+      const fallbackGoals = await listFallbackGoalsFromAuditLogs(admin, {
+        employeeIds: empIds,
+        periodStart: from,
+        periodEnd: to,
+      });
+      goalsList = fallbackGoals.goals;
+    }
+
     const goalsMap = new Map<string, { total: number; done: number; onTrack: number; atRisk: number; notStarted: number }>();
-    for (const g of goalsRes?.data || []) {
+    for (const g of goalsList) {
       const cur = goalsMap.get(g.employee_id) || { total: 0, done: 0, onTrack: 0, atRisk: 0, notStarted: 0 };
       cur.total++;
       if (g.status === "done") cur.done++;

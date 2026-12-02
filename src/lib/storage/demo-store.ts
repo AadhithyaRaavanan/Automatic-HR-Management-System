@@ -140,6 +140,8 @@ export interface DemoRegularization {
   reviewed_at?: string | null;
   review_note?: string | null;
   created_at: string;
+  document_name?: string | null;
+  document_url?: string | null;
 }
 
 export interface DemoAudit {

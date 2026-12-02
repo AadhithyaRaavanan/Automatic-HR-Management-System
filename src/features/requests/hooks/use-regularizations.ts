@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { createClient } from "@/lib/supabase/client";
 import {
   RegularizationRequestItem,
-  RegularizationFormData,
+  RegularizationSubmitPayload,
 } from "@/features/requests/types";
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
@@ -14,9 +14,21 @@ import {
   updateStoredRegularization,
 } from "@/lib/storage/demo-store";
 
+async function buildRegularizationAuthHeaders(supabase: ReturnType<typeof createClient>) {
+  const headers: Record<string, string> = {};
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.access_token) {
+      headers.Authorization = `Bearer ${session.access_token}`;
+    }
+  } catch {}
+  return headers;
+}
+
 export function useRegularizations() {
   const supabase = createClient();
-  const queryClient = useQueryClient();
 
   return useQuery<RegularizationRequestItem[]>({
     queryKey: ["regularizations"],
@@ -37,8 +49,24 @@ export function useRegularizations() {
           reviewed_at: row.reviewed_at || null,
           review_note: row.review_note || null,
           created_at: row.created_at,
+          document_name: row.document_name || null,
+          document_url: row.document_url || null,
         }));
       }
+
+      try {
+        const headers = await buildRegularizationAuthHeaders(supabase);
+        const res = await fetch("/api/requests/regularizations", {
+          cache: "no-store",
+          headers,
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (Array.isArray(json?.requests)) {
+            return json.requests;
+          }
+        }
+      } catch {}
 
       const { data, error } = await supabase
         .from("regularization_requests")
@@ -65,6 +93,8 @@ export function useRegularizations() {
         reviewed_at: row.reviewed_at,
         review_note: row.review_note,
         created_at: row.created_at,
+        document_name: row.document_name || null,
+        document_url: row.document_url || null,
       }));
     },
   });
@@ -75,34 +105,109 @@ export function useSubmitRegularization() {
   const supabase = createClient();
 
   return useMutation({
-    mutationFn: async (formData: RegularizationFormData) => {
-      const { data: { session } } = await supabase.auth.getSession();
+    mutationFn: async (formData: RegularizationSubmitPayload) => {
+      const authHeaders = await buildRegularizationAuthHeaders(supabase);
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
       const user = session?.user ?? (await supabase.auth.getUser()).data.user;
 
       const requestedInIso = `${formData.workDate}T${formData.requestedInTime}:00Z`;
       const requestedOutIso = `${formData.workDate}T${formData.requestedOutTime}:00Z`;
 
+      let resolvedDocName = formData.documentName?.trim() || null;
+      let resolvedDocUrl = formData.documentUrl?.trim() || null;
+      let storageBucket: string | null = formData.storageBucket || null;
+      let storagePath: string | null = formData.storagePath || null;
+      let fileMime: string | null = formData.fileMime || null;
+      let fileSize: number | null = typeof formData.fileSize === "number" ? formData.fileSize : null;
+      let dataUrlFallback: string | null = formData.dataUrlFallback || null;
+
+      if (formData.attachmentFile) {
+        if (!resolvedDocName) {
+          resolvedDocName = formData.attachmentFile.name;
+        }
+
+        if (!isDemoModeEnabled()) {
+          const uploadForm = new FormData();
+          uploadForm.append("file", formData.attachmentFile);
+
+          const uploadRes = await fetch("/api/requests/regularizations/upload", {
+            method: "POST",
+            headers: authHeaders,
+            body: uploadForm,
+          });
+          const uploadJson = await uploadRes.json().catch(() => ({}));
+          if (!uploadRes.ok) {
+            throw new Error(uploadJson?.error || "Failed to upload supporting document.");
+          }
+
+          resolvedDocName = formData.documentName?.trim() || uploadJson.documentName || resolvedDocName;
+          resolvedDocUrl = uploadJson.documentUrl || resolvedDocUrl;
+          storageBucket = uploadJson.storageBucket ?? null;
+          storagePath = uploadJson.storagePath ?? null;
+          fileMime = uploadJson.fileMime ?? formData.attachmentFile.type ?? null;
+          fileSize =
+            typeof uploadJson.fileSize === "number"
+              ? uploadJson.fileSize
+              : formData.attachmentFile.size;
+          dataUrlFallback = uploadJson.dataUrlFallback ?? null;
+        }
+      }
+
       let currentRole = "employee";
       let currentName = "Employee";
       if (typeof window !== "undefined") {
         currentRole = localStorage.getItem("remotehr_cached_role") || "employee";
-        currentName = localStorage.getItem("remotehr_cached_name") || (currentRole === "employee" ? "James Sullivan" : "Active User");
+        currentName =
+          localStorage.getItem("remotehr_cached_name") ||
+          (currentRole === "employee" ? "James Sullivan" : "Active User");
       }
 
-      if (user?.id) {
-        const { data: existing } = await (supabase.from("regularization_requests") as any)
-          .select("id")
-          .eq("employee_id", user.id)
-          .eq("work_date", formData.workDate)
-          .in("status", ["pending", "approved"])
-          .maybeSingle();
+      if (!user && isDemoModeEnabled()) {
+        return addStoredRegularization({
+          employee_id: `emp-${currentRole}`,
+          employee_name: currentName,
+          work_date: formData.workDate,
+          requested_in: requestedInIso,
+          requested_out: requestedOutIso,
+          reason: formData.reason,
+          status: "pending",
+          document_name: resolvedDocName,
+          document_url: resolvedDocUrl,
+        });
+      }
 
-        if (existing) {
-          throw new Error("A regularization request already exists for this date.");
+      if (!isDemoModeEnabled()) {
+        const res = await fetch("/api/requests/regularizations", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...authHeaders,
+          },
+          body: JSON.stringify({
+            workDate: formData.workDate,
+            requestedInTime: formData.requestedInTime,
+            requestedOutTime: formData.requestedOutTime,
+            reason: formData.reason,
+            documentName: resolvedDocName,
+            documentUrl: resolvedDocUrl,
+            storageBucket,
+            storagePath,
+            fileMime,
+            fileSize,
+            dataUrlFallback,
+          }),
+        });
+
+        const resJson = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(resJson?.error || "Failed to submit regularization request.");
         }
+        return resJson.request;
       }
 
-      const newStored = addStoredRegularization({
+      return addStoredRegularization({
         employee_id: user?.id || `emp-${currentRole}`,
         employee_name: currentName,
         work_date: formData.workDate,
@@ -110,28 +215,9 @@ export function useSubmitRegularization() {
         requested_out: requestedOutIso,
         reason: formData.reason,
         status: "pending",
+        document_name: resolvedDocName,
+        document_url: resolvedDocUrl,
       });
-
-      if (!user && isDemoModeEnabled()) {
-        return newStored;
-      }
-
-      try {
-        const { data } = await (supabase.from("regularization_requests") as any)
-          .insert({
-            employee_id: user?.id || newStored.employee_id,
-            work_date: formData.workDate,
-            requested_in: requestedInIso,
-            requested_out: requestedOutIso,
-            reason: formData.reason,
-            status: "pending",
-          })
-          .select()
-          .single();
-        return data || newStored;
-      } catch {
-        return newStored;
-      }
     },
     onSuccess: (data: any, vars: any) => {
       toast.success("Regularization request submitted!");

@@ -7,9 +7,18 @@ import { FEATURES } from "@/lib/features";
 import { notify } from "@/features/notifications/notify";
 import { getManagersOf } from "@/features/notifications/recipients";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import {
+  createFallbackGoalInAuditLogs,
+  getFallbackGoalById,
+  isKpiMissingTableError,
+  listFallbackGoalsFromAuditLogs,
+  resolveKpiAdminClient,
+  updateFallbackGoalInAuditLogs,
+} from "@/features/kpi/goals-store";
 
 export const dynamic = "force-dynamic";
+
+const ALLOWED_GOAL_STATUSES = new Set(["not_started", "on_track", "at_risk", "done"]);
 
 export async function GET(request: NextRequest) {
   if (!FEATURES.KPI) {
@@ -28,14 +37,23 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Forbidden: Access denied to target employee goals" }, { status: 403 });
   }
 
-  const { data: goals, error } = await (supabaseAdmin as any)
+  const admin = resolveKpiAdminClient();
+  const { data: primaryGoals, error } = await admin
     .from("kpi_goals")
     .select("id, employee_id, set_by, period_start, period_end, title, status, note, updated_at")
     .eq("employee_id", targetEmployeeId)
     .order("period_start", { ascending: false });
 
+  let goals = primaryGoals;
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    if (!isKpiMissingTableError(error)) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    const fallback = await listFallbackGoalsFromAuditLogs(admin, { employeeId: targetEmployeeId });
+    if (fallback.error) {
+      return NextResponse.json({ error: fallback.error }, { status: 500 });
+    }
+    goals = fallback.goals;
   }
 
   if (!goals || goals.length === 0) {
@@ -45,7 +63,7 @@ export async function GET(request: NextRequest) {
   // Count linked tasks from tasks table for each goal
   try {
     const goalIds = goals.map((g: any) => g.id);
-    const { data: linkedTasks } = await (supabaseAdmin as any)
+    const { data: linkedTasks } = await admin
       .from("tasks")
       .select("id, goal_id, status")
       .in("goal_id", goalIds);
@@ -98,22 +116,45 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden: Employee is outside your management scope" }, { status: 403 });
     }
 
-    const { data: newGoal, error } = await (supabaseAdmin as any)
+    const today = new Date().toISOString().slice(0, 10);
+    const trimmedTitle = title.trim();
+    const trimmedNote = note ? note.trim() : null;
+    const resolvedPeriodStart = period_start || today;
+    const resolvedPeriodEnd = period_end || today;
+
+    const admin = resolveKpiAdminClient();
+    const { data: primaryGoal, error } = await admin
       .from("kpi_goals")
       .insert({
         employee_id,
         set_by: caller.userId,
-        period_start: period_start || new Date().toISOString().slice(0, 10),
-        period_end: period_end || new Date().toISOString().slice(0, 10),
-        title: title.trim(),
+        period_start: resolvedPeriodStart,
+        period_end: resolvedPeriodEnd,
+        title: trimmedTitle,
         status: "not_started",
-        note: note ? note.trim() : null,
+        note: trimmedNote,
       })
       .select()
       .single();
 
+    let newGoal = primaryGoal;
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      if (!isKpiMissingTableError(error)) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      const fallback = await createFallbackGoalInAuditLogs(admin, {
+        organizationId: caller.organizationId,
+        employeeId: employee_id,
+        setBy: caller.userId,
+        periodStart: resolvedPeriodStart,
+        periodEnd: resolvedPeriodEnd,
+        title: trimmedTitle,
+        note: trimmedNote,
+      });
+      if (fallback.error || !fallback.goal) {
+        return NextResponse.json({ error: fallback.error || error.message }, { status: 500 });
+      }
+      newGoal = fallback.goal;
     }
 
     if (FEATURES.KPI && employee_id) {
@@ -123,7 +164,7 @@ export async function POST(request: NextRequest) {
           type: "kpi_goal_created",
           typeGroup: "kpi",
           title: "New Performance Goal Created",
-          body: `A new performance goal has been assigned to you: "${title.trim()}".`,
+          body: `A new performance goal has been assigned to you: "${trimmedTitle}".`,
           link: "/kpi",
           entityType: "kpi_goals",
           entityId: newGoal?.id,
@@ -155,12 +196,27 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Goal id is required" }, { status: 400 });
     }
 
-    // Verify existing goal
-    const { data: existingGoal } = await (supabaseAdmin as any)
+    const admin = resolveKpiAdminClient();
+    const { data: primaryExisting, error: lookupError } = await admin
       .from("kpi_goals")
-      .select("id, employee_id")
+      .select("id, employee_id, set_by, period_start, period_end, title, status, note, updated_at")
       .eq("id", id)
       .maybeSingle();
+
+    let existingGoal = primaryExisting;
+    let usingFallbackStore = false;
+
+    if (lookupError) {
+      if (!isKpiMissingTableError(lookupError)) {
+        return NextResponse.json({ error: lookupError.message }, { status: 500 });
+      }
+      const fallbackLookup = await getFallbackGoalById(admin, id);
+      if (fallbackLookup.error) {
+        return NextResponse.json({ error: fallbackLookup.error }, { status: 500 });
+      }
+      existingGoal = fallbackLookup.goal;
+      usingFallbackStore = true;
+    }
 
     if (!existingGoal) {
       return NextResponse.json({ error: "Goal not found" }, { status: 404 });
@@ -175,26 +231,41 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden: Cannot update this goal" }, { status: 403 });
     }
 
-    const updateData: Record<string, any> = { updated_at: new Date().toISOString() };
-    if (status && ["not_started", "on_track", "at_risk", "done"].includes(status)) {
-      updateData.status = status;
-    }
-    if (note !== undefined) {
-      updateData.note = note ? note.trim() : null;
+    const validStatus = status && ALLOWED_GOAL_STATUSES.has(status) ? status : undefined;
+    const normalizedNote = note !== undefined ? (note ? note.trim() : null) : undefined;
+
+    let updatedGoal: any = null;
+    if (usingFallbackStore) {
+      const fallbackUpdate = await updateFallbackGoalInAuditLogs(admin, {
+        existing: existingGoal,
+        actorId: caller.userId,
+        organizationId: caller.organizationId,
+        status: validStatus,
+        note: normalizedNote,
+      });
+      if (fallbackUpdate.error || !fallbackUpdate.goal) {
+        return NextResponse.json({ error: fallbackUpdate.error || "Failed to update goal" }, { status: 500 });
+      }
+      updatedGoal = fallbackUpdate.goal;
+    } else {
+      const updateData: Record<string, any> = { updated_at: new Date().toISOString() };
+      if (validStatus) updateData.status = validStatus;
+      if (normalizedNote !== undefined) updateData.note = normalizedNote;
+
+      const { data: primaryUpdated, error } = await admin
+        .from("kpi_goals")
+        .update(updateData)
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      updatedGoal = primaryUpdated;
     }
 
-    const { data: updatedGoal, error } = await (supabaseAdmin as any)
-      .from("kpi_goals")
-      .update(updateData)
-      .eq("id", id)
-      .select()
-      .single();
-
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    }
-
-    if (FEATURES.KPI && status === "at_risk") {
+    if (FEATURES.KPI && validStatus === "at_risk") {
       try {
         const managers = await getManagersOf(existingGoal.employee_id);
         if (managers.length > 0) {

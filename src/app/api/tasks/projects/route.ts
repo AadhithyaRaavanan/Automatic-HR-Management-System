@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
 import { getAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
 
@@ -40,6 +41,68 @@ function isMissingRelation(err: any): boolean {
   );
 }
 
+function extractMissingColumnName(err: any): string | null {
+  const msg = String(err?.message || "");
+  const pgrstMatch = msg.match(/Could not find the '([^']+)' column/i);
+  if (pgrstMatch?.[1]) return pgrstMatch[1];
+
+  const pgMatch = msg.match(
+    /column (?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"? (?:of relation "[^"]+" )?does not exist/i
+  );
+  if (pgMatch?.[1]) return pgMatch[1];
+
+  return null;
+}
+
+async function resolveCallerOrgAndRole(
+  dbClient: any,
+  user: any,
+  fallbackRole?: string
+): Promise<{ orgId: string | null; role: string }> {
+  let orgId: string | null =
+    (user?.app_metadata as any)?.organization_id ||
+    (user?.user_metadata as any)?.organization_id ||
+    null;
+  let role = fallbackRole || "employee";
+
+  if (user?.id) {
+    const [memberRes, empRes] = await Promise.all([
+      safeQuery(
+        dbClient
+          .from("organization_members")
+          .select("organization_id, role")
+          .eq("user_id", user.id)
+          .eq("status", "active")
+          .limit(1)
+      ),
+      safeQuery(
+        dbClient
+          .from("employees")
+          .select("organization_id")
+          .eq("id", user.id)
+          .limit(1)
+      ),
+    ]);
+
+    const memberRow = Array.isArray(memberRes?.data)
+      ? memberRes.data[0]
+      : memberRes?.data;
+    const empRow = Array.isArray(empRes?.data) ? empRes.data[0] : empRes?.data;
+
+    if (memberRow?.organization_id) {
+      orgId = memberRow.organization_id;
+    } else if (empRow?.organization_id) {
+      orgId = empRow.organization_id;
+    }
+
+    if (memberRow?.role) {
+      role = String(memberRow.role).trim().toLowerCase();
+    }
+  }
+
+  return { orgId, role };
+}
+
 /**
  * GET /api/tasks/projects
  * Returns organization-scoped projects for /tasks (with progressive column fallbacks
@@ -51,41 +114,12 @@ export async function GET(request: NextRequest) {
     return approvedCheck.response;
   }
 
-  const { user, supabase: callerSupabase } = approvedCheck;
+  const { user, supabase: callerSupabase, role: approvedRole } = approvedCheck;
   const dbClient: any = isSupabaseAdminConfigured()
     ? getAdminClient()
     : callerSupabase;
 
-  let orgId: string | null =
-    (user?.app_metadata as any)?.organization_id ||
-    (user?.user_metadata as any)?.organization_id ||
-    null;
-
-  if (user?.id) {
-    const [memberRes, empRes] = await Promise.all([
-      safeQuery(
-        dbClient
-          .from("organization_members")
-          .select("organization_id")
-          .eq("user_id", user.id)
-          .eq("status", "active")
-          .maybeSingle()
-      ),
-      safeQuery(
-        dbClient
-          .from("employees")
-          .select("organization_id")
-          .eq("id", user.id)
-          .maybeSingle()
-      ),
-    ]);
-
-    if (memberRes?.data?.organization_id) {
-      orgId = memberRes.data.organization_id;
-    } else if (empRes?.data?.organization_id) {
-      orgId = empRes.data.organization_id;
-    }
-  }
+  const { orgId } = await resolveCallerOrgAndRole(dbClient, user, approvedRole);
 
   const runProjectsQuery = async (columns: string, scopeByOrg: boolean) => {
     let q = dbClient.from("projects").select(columns).order("name", { ascending: true });
@@ -101,11 +135,15 @@ export async function GET(request: NextRequest) {
   );
 
   if (res?.error && isMissingColumnOrRel(res.error) && !isMissingRelation(res.error)) {
+    res = await runProjectsQuery("*", true);
+  }
+
+  if (res?.error && isMissingColumnOrRel(res.error) && !isMissingRelation(res.error)) {
     res = await runProjectsQuery("id, organization_id, name, code, status, created_at", true);
   }
 
   if (res?.error && isMissingColumnOrRel(res.error) && !isMissingRelation(res.error)) {
-    res = await runProjectsQuery("id, name, code, status, created_at", false);
+    res = await runProjectsQuery("*", false);
   }
 
   if (res?.error && isMissingRelation(res.error)) {
@@ -132,4 +170,98 @@ export async function GET(request: NextRequest) {
   }));
 
   return NextResponse.json({ projects: normalized });
+}
+
+/**
+ * POST /api/tasks/projects
+ * Server-side fallback for project creation when `public.create_project` is absent from schema cache.
+ */
+export async function POST(request: NextRequest) {
+  const approvedCheck = await requireApprovedUser(request);
+  if ("response" in approvedCheck) {
+    return approvedCheck.response;
+  }
+
+  const { user, supabase: callerSupabase, role: approvedRole } = approvedCheck;
+  const dbClient: any = isSupabaseAdminConfigured()
+    ? getAdminClient()
+    : callerSupabase;
+
+  const { orgId } = await resolveCallerOrgAndRole(dbClient, user, approvedRole);
+  const body = await request.json().catch(() => ({}));
+  const name = String(body?.name || "").trim();
+  const code = body?.code ? String(body.code).trim() || null : null;
+  const description = body?.description ? String(body.description).trim() || null : null;
+  const departmentId = body?.departmentId ? String(body.departmentId).trim() || null : null;
+
+  if (!name) {
+    return NextResponse.json({ error: "Project name is required." }, { status: 400 });
+  }
+
+  const effectiveOrgId = orgId || "00000000-0000-0000-0000-000000000001";
+  const payload: Record<string, any> = {
+    organization_id: effectiveOrgId,
+    department_id: departmentId,
+    name,
+    code,
+    description,
+    status: "active",
+    created_by: user.id,
+  };
+
+  let createdData: any = null;
+  let lastError: any = null;
+  const maxAttempts = Object.keys(payload).length + 1;
+  for (let i = 0; i < maxAttempts; i++) {
+    const insertRes = await dbClient
+      .from("projects")
+      .insert(payload)
+      .select()
+      .single();
+    if (!insertRes?.error) {
+      createdData = insertRes.data;
+      lastError = null;
+      break;
+    }
+    lastError = insertRes.error;
+    if (!isMissingColumnOrRel(insertRes.error) || isMissingRelation(insertRes.error)) {
+      break;
+    }
+    const missingCol = extractMissingColumnName(insertRes.error);
+    if (missingCol && missingCol in payload && missingCol !== "name") {
+      delete payload[missingCol];
+      continue;
+    }
+    break;
+  }
+
+  if (lastError) {
+    const status = /duplicate|unique/i.test(String(lastError.message || "")) ? 409 : 400;
+    return NextResponse.json(
+      { error: lastError.message || "Failed to create project." },
+      { status }
+    );
+  }
+
+  try {
+    revalidatePath("/tasks");
+  } catch {}
+
+  const project = {
+    id: createdData?.id,
+    organization_id: createdData?.organization_id || effectiveOrgId,
+    department_id: createdData?.department_id ?? departmentId,
+    name: createdData?.name || name,
+    code: createdData?.code ?? code,
+    description: createdData?.description ?? description,
+    status: createdData?.status || "active",
+    created_by: createdData?.created_by || user.id,
+    created_at: createdData?.created_at || new Date().toISOString(),
+  };
+
+  return NextResponse.json({
+    success: true,
+    project,
+    projectId: project.id,
+  });
 }
