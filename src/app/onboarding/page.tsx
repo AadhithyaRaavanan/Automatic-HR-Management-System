@@ -2332,6 +2332,7 @@ export default function OnboardingPage() {
                   </>
                 )}
                 <p><strong>PAN Number:</strong> {panNumber || "Not entered"}</p>
+                <p><strong>Aadhaar Number:</strong> {aadhaarNumber ? `•••• •••• ${aadhaarNumber.slice(-4)}` : "Not entered"}</p>
               </div>
 
               {/* Bank Summary */}
@@ -2392,6 +2393,20 @@ export default function OnboardingPage() {
                 <div className="p-3 rounded-xl bg-card border border-border-light flex items-center justify-between text-xs">
                   <span className="font-bold">PAN Card PDF</span>
                   {getDoc("pan_card") ? (
+                    <span className="text-status-success font-bold flex items-center gap-1">
+                      <Check className="w-3.5 h-3.5" /> Uploaded
+                    </span>
+                  ) : (
+                    <span className="text-status-danger font-bold flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5" /> Missing
+                    </span>
+                  )}
+                </div>
+
+                {/* 4. Aadhaar */}
+                <div className="p-3 rounded-xl bg-card border border-border-light flex items-center justify-between text-xs">
+                  <span className="font-bold">Aadhaar Card</span>
+                  {getDoc("aadhaar_card") ? (
                     <span className="text-status-success font-bold flex items-center gap-1">
                       <Check className="w-3.5 h-3.5" /> Uploaded
                     </span>
