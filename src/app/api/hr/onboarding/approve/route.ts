@@ -135,15 +135,36 @@ export async function POST(request: NextRequest) {
       },
     };
 
-    const { error: profUpdateErr } = await (supabaseAdmin as any)
+    let { error: profUpdateErr } = await (supabaseAdmin as any)
       .from("onboarding_profiles")
       .update({
         status: "approved",
+        onboarding_status: "COMPLETED",
+        approved_at: nowIso,
+        approved_by: reviewerId,
         education_details: updatedEducation,
         updated_at: nowIso,
       })
       .eq("user_id", userId)
       .eq("organization_id", orgId);
+
+    if (
+      profUpdateErr &&
+      (profUpdateErr.code === "PGRST204" ||
+        profUpdateErr.code === "42703" ||
+        /column .* does not exist|schema cache/i.test(String(profUpdateErr.message || "")))
+    ) {
+      const fallbackRes = await (supabaseAdmin as any)
+        .from("onboarding_profiles")
+        .update({
+          status: "approved",
+          education_details: updatedEducation,
+          updated_at: nowIso,
+        })
+        .eq("user_id", userId)
+        .eq("organization_id", orgId);
+      profUpdateErr = fallbackRes.error;
+    }
 
     if (profUpdateErr) {
       console.error("[approve] Failed to update onboarding_profile:", profUpdateErr);

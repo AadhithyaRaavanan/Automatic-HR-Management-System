@@ -219,8 +219,17 @@ export async function GET(request: NextRequest) {
         const uploadedCount = docsWithUrls.length;
         const completionPercentage = Math.min(100, Math.round((uploadedCount / totalRequired) * 100));
 
+        const normalizedStatus = (c.status || "").toLowerCase();
         let rawStatus = (c.onboarding_status || c.status || "NOT_STARTED").toUpperCase();
-        if (rawStatus === "DRAFT" || rawStatus === "NOT_STARTED") {
+        if (
+          normalizedStatus === "approved" ||
+          c.approved_at ||
+          c.education_details?.approval_meta?.approved_at
+        ) {
+          rawStatus = "COMPLETED";
+        } else if (normalizedStatus === "changes_requested" || normalizedStatus === "rejected") {
+          rawStatus = "CORRECTION_REQUIRED";
+        } else if (rawStatus === "DRAFT" || rawStatus === "NOT_STARTED") {
           rawStatus = "PENDING";
         }
 
@@ -347,10 +356,12 @@ export async function GET(request: NextRequest) {
       ).length,
       under_review: candidateList.filter(
         (c) =>
-          c.status === "submitted" ||
-          c.onboarding_status === "UNDER_REVIEW" ||
-          c.onboarding_status === "SUBMITTED" ||
-          (c.documents && c.documents.some((d: any) => d.document_status === "pending"))
+          c.status !== "approved" &&
+          !["VERIFIED", "COMPLETED"].includes(c.onboarding_status) &&
+          (c.status === "submitted" ||
+            c.onboarding_status === "UNDER_REVIEW" ||
+            c.onboarding_status === "SUBMITTED" ||
+            (c.documents && c.documents.some((d: any) => d.document_status === "pending")))
       ).length,
       correction_required: candidateList.filter(
         (c) =>
