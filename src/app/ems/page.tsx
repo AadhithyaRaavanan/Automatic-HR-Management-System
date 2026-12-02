@@ -48,11 +48,11 @@ export default function EmsOverviewPage() {
 
   return (
     <AppShell>
-      <div className="space-y-6 max-w-7xl mx-auto">
+      <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto">
         <EmsNavigationHeader />
 
         {/* Metric Cards Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3.5 w-full min-w-0">
           <Link
             href="/ems/employees/new"
             className="p-4 rounded-[14px] bg-black text-white hover:bg-[#1A1A1A] border border-black shadow-none transition-colors flex flex-col justify-between group cursor-pointer min-w-0"
@@ -141,7 +141,7 @@ export default function EmsOverviewPage() {
         </div>
 
         {/* 2-Column Analytics Bento */}
-        <BentoGrid className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <BentoGrid className="grid grid-cols-1 lg:grid-cols-3 gap-5 w-full min-w-0">
           {/* Department Distribution */}
           <BentoCard
             title={
@@ -152,12 +152,12 @@ export default function EmsOverviewPage() {
             }
             className="lg:col-span-2"
           >
-            <div className="space-y-3 pt-2">
+            <div className="space-y-3 pt-2 min-w-0">
               {depts.map((d: any) => (
-                <div key={d.id} className="space-y-1 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-black">{d.name}</span>
-                    <span className="font-mono text-[#808080]">{d.count} Employees</span>
+                <div key={d.id} className="space-y-1 text-xs min-w-0">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-semibold text-black truncate">{d.name}</span>
+                    <span className="font-mono text-[#808080] shrink-0">{d.count} Employees</span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-[#E6E6E6] overflow-hidden">
                     <div

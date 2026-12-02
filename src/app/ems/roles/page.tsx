@@ -83,7 +83,7 @@ const rolesList = [
 export default function EmsRolesPage() {
   return (
     <AppShell>
-      <div className="space-y-6 max-w-7xl mx-auto">
+      <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto">
         <EmsNavigationHeader />
 
         <div>
