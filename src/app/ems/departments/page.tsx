@@ -497,11 +497,11 @@ function EmsDepartmentsContent() {
   };
 
   return (
-    <div className="space-y-6 w-full max-w-full min-w-0 overflow-x-hidden pb-12">
+    <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto overflow-x-clip pb-12">
         <EmsNavigationHeader />
 
         {/* Toolbar */}
-        <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-4 min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-4 min-w-0">
           <div className="min-w-0 flex-1">
             <h2 className="text-xl font-bold text-text-primary tracking-tight truncate">
               Department Hierarchy Management

@@ -510,13 +510,13 @@ export function AppShell({
           </div>
 
           {/* Main Full-Width Application Area */}
-          <div className="flex-1 min-w-0 w-full max-w-full overflow-x-clip flex flex-col bg-[#F5F5F5] md:rounded-l-[28px] my-0 md:my-2 mr-0 md:mr-2 p-4 sm:p-6 md:p-8 min-h-[calc(100vh-16px)]">
+          <div className="flex-1 min-w-0 max-w-full overflow-x-clip flex flex-col bg-[#F5F5F5] md:rounded-l-[28px] my-0 md:my-2 mr-0 md:mr-2 p-4 sm:p-6 md:p-8 min-h-[calc(100vh-16px)]">
             <TopNavBar
               userRole={userRole}
               onPrimaryAction={onPrimaryAction}
               primaryActionLabel={primaryActionLabel}
             />
-            <main className={cn("flex-1 w-full min-w-0 overflow-x-hidden flex flex-col max-w-[1360px] mx-auto", className)}>
+            <main className={cn("flex-1 w-full min-w-0 max-w-[1360px] overflow-x-clip flex flex-col mx-auto", className)}>
               {/* Warning banner when organization has disabled mandatory MFA for privileged accounts */}
               {mounted &&
                 sessionState.isLoaded &&

@@ -65,8 +65,20 @@ describe("Attendance correction .png / .pdf UI & validation", () => {
       />
     );
 
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.className).toContain("max-h-[90vh]");
+    expect(dialog.className).toContain("flex-col");
+
+    const footer = screen.getByRole("button", { name: /Submit for Approval/i }).parentElement!;
+    expect(footer.className).toContain("shrink-0");
+
     const fileInput = screen.getByLabelText("Attach supporting .png or .pdf document") as HTMLInputElement;
     expect(fileInput.getAttribute("accept")).toBe(".png,.pdf,image/png,application/pdf");
+
+    const scrollBody = fileInput.closest("div.overflow-y-auto")!;
+    expect(scrollBody).toBeTruthy();
+    expect(scrollBody.className).toContain("flex-1");
+    expect(scrollBody.className).toContain("min-h-0");
 
     // Reject unsupported extension
     const badFile = new File(["hello"], "notes.txt", { type: "text/plain" });

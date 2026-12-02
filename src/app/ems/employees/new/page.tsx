@@ -275,14 +275,14 @@ export default function NewEmployeeWizardPage() {
 
   return (
     <AppShell>
-      <div className="space-y-6 max-w-7xl mx-auto">
+      <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto">
         <EmsNavigationHeader />
 
         {/* Wizard Card Container */}
-        <div className="max-w-4xl mx-auto">
-          <div className="p-8 rounded-3xl bg-card/60 backdrop-blur-md border border-border-light shadow-sm space-y-6">
+        <div className="w-full max-w-4xl min-w-0 mx-auto">
+          <div className="p-5 sm:p-8 rounded-3xl bg-card/60 backdrop-blur-md border border-border-light shadow-sm space-y-6 min-w-0">
             {/* Header */}
-          <div className="flex items-center justify-between border-b border-border-light/60 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-light/60 pb-4 min-w-0">
             <div>
               <span className="text-xs font-bold text-brand-purple uppercase tracking-wider">
                 Step {currentStep} of 5

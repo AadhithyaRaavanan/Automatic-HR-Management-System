@@ -54,7 +54,7 @@ export function EmsNavigationHeader({ currentTab }: EmsNavProps) {
       {/* Tabs / Sub-Navigation */}
       <nav
         aria-label="EMS sections"
-        className="flex items-center gap-1.5 pb-1 w-full max-w-full overflow-x-auto no-scrollbar"
+        className="flex flex-wrap items-center gap-1.5 pb-1 w-full max-w-full min-w-0"
       >
         {emsNavItems.map((item) => {
           const isActive = pathname === item.href || (item.href !== "/ems" && pathname?.startsWith(item.href));
@@ -64,7 +64,7 @@ export function EmsNavigationHeader({ currentTab }: EmsNavProps) {
               key={item.href}
               href={item.href}
               className={cn(
-                "px-2.5 2xl:px-3 py-1.5 rounded-lg text-[11px] 2xl:text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors",
+                "px-2.5 2xl:px-3 py-1.5 rounded-lg text-[11px] 2xl:text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 max-w-full transition-colors",
                 isActive
                   ? "bg-black text-white shadow-xs"
                   : "bg-white hover:bg-[#F5F5F5] text-[#808080] hover:text-black border border-[#E6E6E6]"
