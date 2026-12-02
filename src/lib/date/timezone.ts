@@ -2,6 +2,38 @@ import { format, differenceInMinutes, parseISO } from "date-fns";
 import { toZonedTime, fromZonedTime, format as formatZoned } from "date-fns-tz";
 
 /**
+ * Parses a timestamp string safely into epoch milliseconds, treating timezone-naive
+ * SQL/ISO strings (without `Z` or `±HH:MM`) as UTC instead of runtime-local time.
+ */
+export function parseUtcTimestampMs(value: unknown): number {
+  if (value instanceof Date) {
+    return value.getTime();
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : Number.NaN;
+  }
+  if (typeof value !== "string") {
+    return Number.NaN;
+  }
+
+  const trimmed = value.trim();
+  if (!trimmed) return Number.NaN;
+
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const normalized = trimmed.includes(" ") && !trimmed.includes("T")
+    ? trimmed.replace(" ", "T")
+    : trimmed;
+
+  const candidate =
+    !hasExplicitTz && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(normalized)
+      ? `${normalized}Z`
+      : normalized;
+
+  const parsed = new Date(candidate).getTime();
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
+}
+
+/**
  * Converts a local YYYY-MM-DD date and HH:mm time in an IANA timezone to a UTC ISO string.
  */
 export function localDateTimeToUtcIso(
@@ -80,9 +112,10 @@ export function formatTimeInTimezone(
  */
 export function calculateElapsedSeconds(checkInAtIso: string): number {
   try {
-    const checkInDate = parseISO(checkInAtIso);
-    const now = new Date();
-    const diffMs = now.getTime() - checkInDate.getTime();
+    const checkInMs = parseUtcTimestampMs(checkInAtIso);
+    const fallbackMs = Number.isFinite(checkInMs) ? checkInMs : parseISO(checkInAtIso).getTime();
+    if (!Number.isFinite(fallbackMs)) return 0;
+    const diffMs = Date.now() - fallbackMs;
     return Math.max(0, Math.floor(diffMs / 1000));
   } catch {
     return 0;

@@ -42,6 +42,7 @@ import { inviteSingleEmployee } from "@/features/admin/invite-employee";
 function buildDbMock({
   existingOrgMembers = [] as any[],
   existingOnboarding = null as any,
+  missingOnboardingColumns = [] as string[],
 } = {}) {
   const omInserts: any[] = [];
   const omUpdates: any[] = [];
@@ -74,7 +75,18 @@ function buildDbMock({
         if (table === "organization_members") {
           omInserts.push(payload);
         } else if (table === "onboarding_profiles") {
-          onbInserts.push(payload);
+          for (const missingCol of missingOnboardingColumns) {
+            if (missingCol in payload) {
+              return Promise.resolve({
+                data: null,
+                error: {
+                  code: "PGRST204",
+                  message: `Could not find the '${missingCol}' column of 'onboarding_profiles' in the schema cache`,
+                },
+              });
+            }
+          }
+          onbInserts.push({ ...payload });
         }
         return Promise.resolve({ data: payload, error: null });
       },
@@ -268,5 +280,27 @@ describe("inviteSingleEmployee organization_members check-then-insert/update", (
     if (!res.ok) {
       expect(res.status).toBe(409);
     }
+  });
+
+  it("strips missing 'has_experience' column from onboarding_profiles and retries cleanly without failing provisioning", async () => {
+    const tracker = buildDbMock({
+      missingOnboardingColumns: ["has_experience"],
+    });
+
+    const res = await inviteSingleEmployee(callerContext, {
+      email: "xyz@gmail.com",
+      fullName: "xyz",
+      role: "employee",
+      employmentCategory: "intern",
+    });
+
+    expect(res).toMatchObject({ ok: true });
+    expect(tracker.onbInserts).toHaveLength(1);
+    expect(tracker.onbInserts[0]).not.toHaveProperty("has_experience");
+    expect(tracker.onbInserts[0].education_details).toMatchObject({
+      employment_category: "intern",
+      has_experience: false,
+    });
+    expect(mockAdminClient.auth.admin.deleteUser).not.toHaveBeenCalled();
   });
 });

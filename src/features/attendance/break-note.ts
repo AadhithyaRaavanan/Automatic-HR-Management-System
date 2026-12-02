@@ -1,3 +1,5 @@
+import { parseUtcTimestampMs } from "@/lib/date/timezone";
+
 export const DEFAULT_MAX_BREAK_MINUTES = 60;
 
 export interface ParsedBreakItem {
@@ -136,7 +138,7 @@ export function computeBreakElapsedMs(
   breakStartIso: string,
   nowMs: number = Date.now()
 ): number {
-  const startedMs = new Date(breakStartIso).getTime();
+  const startedMs = parseUtcTimestampMs(breakStartIso);
   if (!Number.isFinite(startedMs)) return 0;
   return Math.max(0, nowMs - startedMs);
 }

@@ -90,6 +90,19 @@ function isMissingColumnOrRelError(err: any): boolean {
   );
 }
 
+function extractMissingColumnName(err: any): string | null {
+  const msg = String(err?.message || "");
+  const pgrstMatch = msg.match(/Could not find the '([^']+)' column/i);
+  if (pgrstMatch?.[1]) return pgrstMatch[1];
+
+  const pgMatch = msg.match(
+    /column (?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"? (?:of relation "[^"]+" )?does not exist/i
+  );
+  if (pgMatch?.[1]) return pgMatch[1];
+
+  return null;
+}
+
 export async function inviteSingleEmployee(
   context: AuthenticatedCallerContext,
   input: InviteEmployeeInput,
@@ -799,11 +812,21 @@ export async function inviteSingleEmployee(
   }
 
   // 3. Ensure draft onboarding profile exists when onboarding_profiles table is present
-  const { data: existingOnb, error: onbSelectErr } = await (supabaseAdmin as any)
+  let { data: existingOnb, error: onbSelectErr } = await (supabaseAdmin as any)
     .from("onboarding_profiles")
     .select("id, status, education_details")
     .eq("user_id", invitedUserId)
     .maybeSingle();
+
+  if (onbSelectErr && isMissingColumnOrRelError(onbSelectErr) && !isMissingRelationError(onbSelectErr)) {
+    const fallbackSel = await (supabaseAdmin as any)
+      .from("onboarding_profiles")
+      .select("id")
+      .eq("user_id", invitedUserId)
+      .maybeSingle();
+    existingOnb = fallbackSel.data;
+    onbSelectErr = fallbackSel.error;
+  }
 
   if (!onbSelectErr || !isMissingRelationError(onbSelectErr)) {
     const mergedEduDetails = {
@@ -811,9 +834,10 @@ export async function inviteSingleEmployee(
         ? existingOnb.education_details
         : {}),
       employment_category: employmentCategory,
+      has_experience: false,
     };
 
-    const onbPayload = {
+    const mutableOnbPayload: Record<string, any> = {
       user_id: invitedUserId,
       full_name: normalizedName,
       personal_email: normalizedEmail,
@@ -827,14 +851,48 @@ export async function inviteSingleEmployee(
       updated_at: nowIso,
     };
 
-    const { error: onbErr } = existingOnb?.id
-      ? await (supabaseAdmin as any)
-          .from("onboarding_profiles")
-          .update(onbPayload)
-          .eq("id", existingOnb.id)
-      : await (supabaseAdmin as any)
-          .from("onboarding_profiles")
-          .insert(onbPayload);
+    let onbErr: any = null;
+    const maxAttempts = Object.keys(mutableOnbPayload).length + 2;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const writeRes = existingOnb?.id
+        ? await (supabaseAdmin as any)
+            .from("onboarding_profiles")
+            .update(mutableOnbPayload)
+            .eq("id", existingOnb.id)
+        : await (supabaseAdmin as any)
+            .from("onboarding_profiles")
+            .insert(mutableOnbPayload);
+      onbErr = writeRes?.error || null;
+      if (!onbErr || isMissingRelationError(onbErr)) {
+        break;
+      }
+
+      if (
+        (onbErr.code === "23514" || /check constraint/i.test(String(onbErr.message || ""))) &&
+        mutableOnbPayload.candidate_type === "INTERN"
+      ) {
+        mutableOnbPayload.candidate_type = "STUDENT_INTERN";
+        continue;
+      }
+
+      if (isMissingColumnOrRelError(onbErr)) {
+        const missingCol = extractMissingColumnName(onbErr);
+        if (missingCol && missingCol in mutableOnbPayload && missingCol !== "user_id") {
+          delete mutableOnbPayload[missingCol];
+          continue;
+        }
+        if ("has_experience" in mutableOnbPayload) {
+          delete mutableOnbPayload.has_experience;
+          continue;
+        }
+        if ("highest_qualification" in mutableOnbPayload) {
+          delete mutableOnbPayload.highest_qualification;
+          continue;
+        }
+      }
+
+      break;
+    }
 
     if (onbErr && !isMissingRelationError(onbErr)) {
       await rollbackNewlyCreatedAuthUser();
