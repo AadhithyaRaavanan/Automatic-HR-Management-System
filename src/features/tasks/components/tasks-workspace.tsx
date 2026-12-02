@@ -2245,16 +2245,29 @@ function TasksWorkspaceContent() {
           )}
         </div>
       ) : viewMode === "board" ? (
-        activeStatusPage ? (
-          (() => {
-            const activeCol =
-              STATUS_COLUMNS.find((c) => c.key === activeStatusPage) || STATUS_COLUMNS[0];
-            const statusTasks = filteredTasks.filter((t) => t.status === activeCol.key);
+        (() => {
+          const hasActiveBoardFilter =
+            searchQuery.trim().length > 0 ||
+            statusFilter !== "all" ||
+            priorityFilter !== "all" ||
+            dueFilter !== "all" ||
+            assigneeFilter !== "all" ||
+            projectFilter !== "all" ||
+            typeFilter !== "all" ||
+            recurringFilter !== "all";
+
+          if (hasActiveBoardFilter || activeStatusPage) {
+            const activeCol = activeStatusPage
+              ? STATUS_COLUMNS.find((c) => c.key === activeStatusPage) || STATUS_COLUMNS[0]
+              : null;
+            const visibleTasks = activeCol
+              ? filteredTasks.filter((t) => t.status === activeCol.key)
+              : filteredTasks;
 
             const projectGroupsMap = new Map<string, TaskRecord[]>();
             const separateTasks: TaskRecord[] = [];
 
-            for (const t of statusTasks) {
+            for (const t of visibleTasks) {
               if (t.project_id) {
                 const list = projectGroupsMap.get(t.project_id) || [];
                 list.push(t);
@@ -2282,77 +2295,105 @@ function TasksWorkspaceContent() {
                 data-tour="tasks-board"
                 className="w-full min-w-0 h-full flex flex-col gap-3 overflow-y-auto pb-2"
               >
-                {/* Status Page Header */}
+                {/* Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl border border-[#E6E6E6] px-3.5 py-2.5 shrink-0">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => setActiveStatusPage(null)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E6E6] bg-[#FAFAFA] hover:bg-[#F0F0F0] text-xs font-semibold text-black cursor-pointer transition-colors shrink-0"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                      <span>All Statuses</span>
-                    </button>
+                    {activeCol && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveStatusPage(null)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E6E6E6] bg-[#FAFAFA] hover:bg-[#F0F0F0] text-xs font-semibold text-black cursor-pointer transition-colors shrink-0"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>All Statuses</span>
+                      </button>
+                    )}
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <h2 className="text-sm font-bold text-black truncate">
-                          {activeCol.label}
+                          {activeCol ? activeCol.label : "Filtered Tasks"}
                         </h2>
                         <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-[#F5F5F5] border border-[#E6E6E6] text-black">
-                          {statusTasks.length}
+                          {visibleTasks.length}
                         </span>
                       </div>
-                      <p className="text-xs text-[#666] truncate">{activeCol.hint}</p>
+                      <p className="text-xs text-[#666] truncate">
+                        {activeCol
+                          ? activeCol.hint
+                          : "Showing tasks matching your active filters"}
+                      </p>
                     </div>
                   </div>
 
-                  {/* Quick Status Switcher */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {STATUS_COLUMNS.map((col) => {
-                      const count = filteredTasks.filter((t) => t.status === col.key).length;
-                      const isActive = col.key === activeCol.key;
-                      return (
-                        <button
-                          key={col.key}
-                          type="button"
-                          onClick={() => setActiveStatusPage(col.key)}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer",
-                            isActive
-                              ? "bg-black text-white border-black"
-                              : "bg-white text-black border-[#E6E6E6] hover:bg-[#F5F5F5]"
-                          )}
-                        >
-                          <span>{col.label}</span>
-                          <span
+                  {activeCol ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {STATUS_COLUMNS.map((col) => {
+                        const count = filteredTasks.filter((t) => t.status === col.key).length;
+                        const isActive = col.key === activeCol.key;
+                        return (
+                          <button
+                            key={col.key}
+                            type="button"
+                            onClick={() => setActiveStatusPage(col.key)}
                             className={cn(
-                              "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
+                              "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer",
                               isActive
-                                ? "bg-white/20 text-white"
-                                : "bg-[#F5F5F5] text-[#4D4D4D]"
+                                ? "bg-black text-white border-black"
+                                : "bg-white text-black border-[#E6E6E6] hover:bg-[#F5F5F5]"
                             )}
                           >
-                            {count}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                            <span>{col.label}</span>
+                            <span
+                              className={cn(
+                                "px-1.5 py-0.2 rounded-full text-[10px] font-bold",
+                                isActive
+                                  ? "bg-white/20 text-white"
+                                  : "bg-[#F5F5F5] text-[#4D4D4D]"
+                              )}
+                            >
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setStatusFilter("all");
+                        setPriorityFilter("all");
+                        setDueFilter("all");
+                        setAssigneeFilter("all");
+                        setProjectFilter("all");
+                        setTypeFilter("all");
+                        setRecurringFilter("all");
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E6E6E6] bg-[#FAFAFA] hover:bg-[#F0F0F0] text-xs font-semibold text-black cursor-pointer transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Clear filters</span>
+                    </button>
+                  )}
                 </div>
 
-                {/* Status Page Content: Projects + Separate Tasks */}
-                {statusTasks.length === 0 ? (
+                {/* Content: Projects + Separate Tasks */}
+                {visibleTasks.length === 0 ? (
                   <div className="bg-white rounded-2xl border border-dashed border-[#E6E6E6] py-12 px-4 text-center">
                     <p className="text-sm font-semibold text-black">
-                      No tasks in {activeCol.label}
+                      {activeCol
+                        ? `No tasks in ${activeCol.label}`
+                        : "No tasks match your active filters"}
                     </p>
                     <p className="text-xs text-[#808080] mt-1">
-                      Tasks marked as {activeCol.label.toLowerCase()} will appear here grouped by project and separate tasks.
+                      {activeCol
+                        ? `Tasks marked as ${activeCol.label.toLowerCase()} will appear here grouped by project and separate tasks.`
+                        : "Try adjusting or clearing your filters to see all status groups."}
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {/* Projects Section */}
                     {projectGroups.length > 0 && (
                       <div className="space-y-3">
                         <div className="flex items-center justify-between px-1">
@@ -2406,7 +2447,6 @@ function TasksWorkspaceContent() {
                       </div>
                     )}
 
-                    {/* Separate Tasks Section */}
                     {separateTasks.length > 0 && (
                       <div className="bg-white rounded-2xl border border-[#E6E6E6] p-3.5 space-y-3">
                         <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#F0F0F0]">
@@ -2443,64 +2483,66 @@ function TasksWorkspaceContent() {
                 )}
               </div>
             );
-          })()
-        ) : (
-          <div
-            ref={boardContainerRef}
-            className="w-full min-w-0 h-full overflow-hidden"
-          >
+          }
+
+          return (
             <div
-              data-tour="tasks-board"
-              className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3 w-full min-w-0 items-start overflow-y-auto pb-1"
+              ref={boardContainerRef}
+              className="w-full min-w-0 h-full overflow-hidden"
             >
-              {STATUS_COLUMNS.map((col) => {
-                const colTasks = filteredTasks.filter((t) => t.status === col.key);
-                const isCancelledCol = col.key === "cancelled";
-                const projectCount = new Set(
-                  colTasks.map((t) => t.project_id).filter(Boolean)
-                ).size;
+              <div
+                data-tour="tasks-board"
+                className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-3 w-full min-w-0 items-start overflow-y-auto pb-1"
+              >
+                {STATUS_COLUMNS.map((col) => {
+                  const colTasks = filteredTasks.filter((t) => t.status === col.key);
+                  const isCancelledCol = col.key === "cancelled";
+                  const projectCount = new Set(
+                    colTasks.map((t) => t.project_id).filter(Boolean)
+                  ).size;
 
-                return (
-                  <button
-                    key={col.key}
-                    type="button"
-                    data-kanban-column="true"
-                    onClick={() => setActiveStatusPage(col.key)}
-                    className={cn(
-                      "w-full text-left flex flex-col justify-between gap-3 p-3.5 rounded-[14px] border border-[#E6E6E6] transition-all cursor-pointer hover:border-black hover:shadow-xs",
-                      isCancelledCol ? "bg-[#EFEFEF]" : "bg-[#E6E6E6]"
-                    )}
-                  >
-                    <div className="flex items-start justify-between gap-2 w-full">
-                      <div className="min-w-0 flex-1">
-                        <h2 className="text-sm font-semibold text-black truncate leading-tight" title={col.label}>
-                          {col.label}
-                        </h2>
-                        <p className="truncate text-xs text-gray-500 leading-tight mt-0.5" title={col.hint}>
-                          {col.hint}
-                        </p>
+                  return (
+                    <button
+                      key={col.key}
+                      type="button"
+                      data-kanban-column="true"
+                      onClick={() => setActiveStatusPage(col.key)}
+                      className={cn(
+                        "w-full text-left flex flex-col justify-between gap-3 p-3.5 rounded-[14px] border border-[#E6E6E6] transition-all cursor-pointer hover:border-black hover:shadow-xs",
+                        isCancelledCol ? "bg-[#EFEFEF]" : "bg-[#E6E6E6]"
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div className="min-w-0 flex-1">
+                          <h2 className="text-sm font-semibold text-black truncate leading-tight" title={col.label}>
+                            {col.label}
+                          </h2>
+                          <p className="truncate text-xs text-gray-500 leading-tight mt-0.5" title={col.hint}>
+                            {col.hint}
+                          </p>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-white border border-[#E6E6E6] text-black shrink-0">
+                          {colTasks.length}
+                        </span>
                       </div>
-                      <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-white border border-[#E6E6E6] text-black shrink-0">
-                        {colTasks.length}
-                      </span>
-                    </div>
 
-                    <div className="flex items-center justify-between text-[11px] font-medium text-[#4D4D4D] w-full pt-1 border-t border-black/[0.06]">
-                      <span className="truncate">
-                        {colTasks.length === 0
-                          ? "Empty"
-                          : projectCount > 0
-                          ? `${projectCount} ${projectCount === 1 ? "project" : "projects"} · ${colTasks.length} ${colTasks.length === 1 ? "task" : "tasks"}`
-                          : `${colTasks.length} separate ${colTasks.length === 1 ? "task" : "tasks"}`}
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 text-black shrink-0" />
-                    </div>
-                  </button>
-                );
-              })}
+                      <div className="flex items-center justify-between text-[11px] font-medium text-[#4D4D4D] w-full pt-1 border-t border-black/[0.06]">
+                        <span className="truncate">
+                          {colTasks.length === 0
+                            ? "Empty"
+                            : projectCount > 0
+                            ? `${projectCount} ${projectCount === 1 ? "project" : "projects"} · ${colTasks.length} ${colTasks.length === 1 ? "task" : "tasks"}`
+                            : `${colTasks.length} separate ${colTasks.length === 1 ? "task" : "tasks"}`}
+                        </span>
+                        <ChevronRight className="w-3.5 h-3.5 text-black shrink-0" />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )
+          );
+        })()
       ) : (
         /* Enterprise List / Table View */
         <div className="w-full min-w-0 h-full bg-white rounded-xl border border-[#E6E6E6] shadow-xs flex flex-col overflow-hidden">
@@ -4291,36 +4333,55 @@ function TasksWorkspaceContent() {
               {selectedTask.status !== "cancelled" && (
                 <form
                   onSubmit={handleLogTime}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-2"
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end"
                 >
-                  <input
-                    type="date"
-                    aria-label="Time log work date"
-                    value={timeDate}
-                    onChange={(e) => setTimeDate(e.target.value)}
-                    className="sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    max={1440}
-                    aria-label="Time log minutes"
-                    value={timeMinutes}
-                    onChange={(e) => setTimeMinutes(e.target.value)}
-                    className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black"
-                  />
-                  <input
-                    type="text"
-                    aria-label="Time log note"
-                    value={timeNote}
-                    onChange={(e) => setTimeNote(e.target.value)}
-                    placeholder="Work note..."
-                    className="sm:col-span-4 px-2.5 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black"
-                  />
+                  <div className="sm:col-span-4">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#666] mb-1">
+                      Work Date
+                    </label>
+                    <input
+                      type="date"
+                      aria-label="Time log work date"
+                      value={timeDate}
+                      onChange={(e) => setTimeDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#666] mb-1">
+                      Duration (mins)
+                    </label>
+                    <div className="flex items-center gap-1 rounded-lg bg-white border border-[#E6E6E6] px-2.5 py-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        aria-label="Time log minutes"
+                        placeholder="30"
+                        value={timeMinutes}
+                        onChange={(e) => setTimeMinutes(e.target.value)}
+                        className="w-full bg-transparent text-xs text-black focus:outline-none"
+                      />
+                      <span className="text-[11px] text-[#808080] shrink-0">mins</span>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#666] mb-1">
+                      Work Note
+                    </label>
+                    <input
+                      type="text"
+                      aria-label="Time log note"
+                      value={timeNote}
+                      onChange={(e) => setTimeNote(e.target.value)}
+                      placeholder="What did you work on?"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white border border-[#E6E6E6] text-xs text-black"
+                    />
+                  </div>
                   <button
                     type="submit"
                     disabled={mutations.logTime.isPending}
-                    className="sm:col-span-2 px-3 py-1.5 rounded-lg bg-black hover:bg-[#1A1A1A] text-white text-xs font-semibold cursor-pointer shadow-xs"
+                    className="sm:col-span-2 px-3 py-1.5 rounded-lg bg-black hover:bg-[#1A1A1A] text-white text-xs font-semibold cursor-pointer shadow-xs h-[32px]"
                   >
                     Log
                   </button>

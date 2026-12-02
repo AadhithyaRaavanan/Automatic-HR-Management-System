@@ -1226,23 +1226,11 @@ export function useTaskMutations(
 
       return res;
     },
-    onSuccess: (res: any, vars: any) => {
+    onSuccess: (_res: any, vars: any) => {
       if (!vars.silent) {
         toast.success("Task created");
       }
       invalidateAll();
-      if (vars.assigneeId) {
-        fetch("/api/tasks/notify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            event: "assigned",
-            taskId: res?.task?.id || res?.id,
-            taskTitle: vars.title,
-            assigneeId: vars.assigneeId,
-          }),
-        }).catch(() => {});
-      }
     },
     onError: (err: Error, vars: any) => {
       if (!vars?.silent) {
