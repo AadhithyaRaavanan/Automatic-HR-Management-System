@@ -75,11 +75,10 @@ export function buildWelcomeEmailHtml(params: SendInviteEmailParams): string {
     temporaryPassword,
     shiftStartTime = "09:00 AM",
     shiftEndTime = "05:00 PM",
-    loginUrl = `${getSiteUrl()}/login`,
+    loginUrl = `${getSiteUrl()}/login?redirect=%2Fonboarding`,
   } = params;
 
-  const actionUrl = inviteLink || loginUrl;
-  const siteUrl = getSiteUrl();
+  const actionUrl = temporaryPassword ? loginUrl : inviteLink || loginUrl;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -293,11 +292,11 @@ export function buildWelcomeEmailHtml(params: SendInviteEmailParams): string {
 
           <div class="cta-container">
             <a href="${actionUrl}" class="cta-button" target="_blank" rel="noopener noreferrer">
-              Accept Invitation &amp; Complete Onboarding
+              Sign in to start onboarding
             </a>
           </div>
           <p style="font-size: 12px; color: #64748b; text-align: center; margin-top: -16px; margin-bottom: 24px;">
-            You can either click the button above to begin onboarding immediately, or sign in at <strong>${siteUrl}/login</strong> using your email and temporary password.
+            ${temporaryPassword ? "Use your work email and temporary password to sign in." : "Open your invitation to begin onboarding."}
           </p>
 
           <div class="security-box">

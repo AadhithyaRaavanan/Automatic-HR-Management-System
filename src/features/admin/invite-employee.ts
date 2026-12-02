@@ -366,22 +366,8 @@ export async function inviteSingleEmployee(
   const siteUrl = getSiteUrl();
   const inviteRedirectTo = `${siteUrl}/onboarding`;
   let invitedUserId: string;
-  let actionInviteLink = "";
+  const passwordLoginUrl = new URL("/login?redirect=%2Fonboarding", siteUrl).href;
   let createdNewAuthUser = false;
-
-  const buildConfirmInviteLink = (
-    tokenHash: string | undefined,
-    linkType: "invite" | "magiclink",
-    fallbackActionLink: string
-  ) => {
-    if (tokenHash) {
-      const confirmUrl = new URL(`${siteUrl}/auth/confirm`);
-      confirmUrl.searchParams.set("redirect", "/onboarding");
-      confirmUrl.hash = new URLSearchParams({ token_hash: tokenHash, type: linkType }).toString();
-      return confirmUrl.href;
-    }
-    return fallbackActionLink;
-  };
 
   // Check if user already exists by email in Auth or employees/organization_members BEFORE mutating Auth state
   const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
@@ -401,11 +387,6 @@ export async function inviteSingleEmployee(
 
   if (!linkError && linkData?.user?.id) {
     invitedUserId = linkData.user.id;
-    actionInviteLink = buildConfirmInviteLink(
-      linkData.properties?.hashed_token,
-      "invite",
-      linkData.properties?.action_link || ""
-    );
     createdNewAuthUser = true;
   } else {
     if (preExistingEmployee?.id) {
@@ -520,29 +501,6 @@ export async function inviteSingleEmployee(
     };
   }
 
-  if (!createdNewAuthUser) {
-    const { data: recoveryData } = await supabaseAdmin.auth.admin.generateLink({
-      type: "magiclink",
-      email: normalizedEmail,
-      options: { redirectTo: inviteRedirectTo },
-    });
-    actionInviteLink = buildConfirmInviteLink(
-      recoveryData?.properties?.hashed_token,
-      "magiclink",
-      recoveryData?.properties?.action_link || ""
-    );
-  }
-
-  if (actionInviteLink && !actionInviteLink.includes("/auth/confirm")) {
-    try {
-      const parsedUrl = new URL(actionInviteLink);
-      parsedUrl.searchParams.set("redirect_to", inviteRedirectTo);
-      actionInviteLink = parsedUrl.toString().replace(/https?:\/\/localhost(:\d+)?/gi, "https://pulse.zenxea.com");
-    } catch {
-      actionInviteLink = actionInviteLink.replace(/https?:\/\/localhost(:\d+)?/gi, "https://pulse.zenxea.com");
-    }
-  }
-
   // Generate and set temporary password + metadata (including app_metadata.user_role) on user account
   const tempPassword = generateSecureTempPassword();
   try {
@@ -551,7 +509,7 @@ export async function inviteSingleEmployee(
       email_confirm: true,
       app_metadata: {
         user_role: role,
-        onboarding_approved: true,
+        onboarding_approved: false,
       },
       user_metadata: {
         full_name: normalizedName,
@@ -942,11 +900,11 @@ export async function inviteSingleEmployee(
     role,
     jobTitle: resolvedJobTitleName,
     departmentName: resolvedDepartmentName,
-    inviteLink: actionInviteLink,
+    inviteLink: passwordLoginUrl,
     temporaryPassword: tempPassword,
     shiftStartTime: startVal.slice(0, 5),
     shiftEndTime: endVal.slice(0, 5),
-    loginUrl: `${siteUrl}/login`,
+    loginUrl: passwordLoginUrl,
   });
 
   // 5. Write audit row (best-effort; falls back cleanly if audit_logs lacks organization_id)
@@ -995,7 +953,7 @@ export async function inviteSingleEmployee(
       employment_category: employmentCategory,
       role,
     },
-    inviteLink: actionInviteLink,
+    inviteLink: passwordLoginUrl,
     temporaryPassword: tempPassword,
     emailSent: emailResult.success,
     message: emailResult.success

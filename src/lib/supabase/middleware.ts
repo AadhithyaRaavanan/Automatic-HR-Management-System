@@ -110,7 +110,8 @@ export async function updateSession(request: NextRequest) {
     claims?.organization_id ||
     claims?.app_metadata?.organization_id;
 
-  if (isTokenValid && (!userRole || request.cookies.get("pulse_org_id")?.value) && claims?.sub) {
+  if (isTokenValid && claims?.sub) {
+    userRole = undefined;
     try {
       const selectedCookieOrg = request.cookies.get("pulse_org_id")?.value;
       const memberQ = (supabase as any)
@@ -182,93 +183,6 @@ export async function updateSession(request: NextRequest) {
     const userMeta = (claims?.user_metadata || {}) as Record<string, any>;
     const userId = (claims?.sub || claims?.id) as string | undefined;
 
-    // 1. Onboarding Approval Gate (Enforced before General App Access)
-    // ONLY Super Admin is exempt (always ALLOWED). HR, Manager, and Employee must onboard and be approved.
-    const isSuperAdmin = userRole === "admin";
-    let isAllowed = isSuperAdmin;
-    let gateStatus: "ALLOWED" | "PENDING_APPROVAL" | "CHANGES_REQUESTED" | "ONBOARDING_REQUIRED" =
-      isSuperAdmin ? "ALLOWED" : "ONBOARDING_REQUIRED";
-
-    if (!isSuperAdmin && userId) {
-      // Fast-path: check trusted app_metadata claim
-      if (claims?.app_metadata?.onboarding_approved === true) {
-        isAllowed = true;
-        gateStatus = "ALLOWED";
-      } else {
-        // Fallback: ONE lightweight DB check so a newly approved user is let in without logging out
-        try {
-          const checkClient = process.env.SUPABASE_SERVICE_ROLE_KEY
-            ? createServerClient<Database>(
-                process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-                process.env.SUPABASE_SERVICE_ROLE_KEY,
-                { cookies: { getAll: () => [], setAll: () => {} } }
-              )
-            : supabase;
-
-          const [onbRes, empRes] = await Promise.all([
-            (checkClient as any)
-              .from("onboarding_profiles")
-              .select("status")
-              .eq("user_id", userId)
-              .maybeSingle(),
-            (checkClient as any)
-              .from("employees")
-              .select("status, onboarding_completed")
-              .eq("id", userId)
-              .maybeSingle(),
-          ]);
-
-          const profStatus = (onbRes.data?.status || "").toLowerCase();
-          const empStatus = (empRes.data?.status || "").toLowerCase();
-
-          if (profStatus === "approved" && empStatus === "active") {
-            isAllowed = true;
-            gateStatus = "ALLOWED";
-          } else if (profStatus === "changes_requested" || profStatus === "rejected") {
-            gateStatus = "CHANGES_REQUESTED";
-          } else if (profStatus === "submitted") {
-            gateStatus = "PENDING_APPROVAL";
-          } else {
-            gateStatus = "ONBOARDING_REQUIRED";
-          }
-        } catch {
-          gateStatus = "ONBOARDING_REQUIRED";
-        }
-      }
-    }
-
-    // Non-ALLOWED routing enforcement:
-    if (!isAllowed) {
-      const isWhitelisted =
-        pathname === "/login" ||
-        pathname.startsWith("/login") ||
-        pathname.startsWith("/auth") ||
-        pathname === "/403" ||
-        pathname.startsWith("/api/auth/signout");
-
-      if (gateStatus === "PENDING_APPROVAL") {
-        if (pathname !== "/onboarding/pending" && !isWhitelisted) {
-          const url = request.nextUrl.clone();
-          url.pathname = "/onboarding/pending";
-          url.search = "";
-          return NextResponse.redirect(url);
-        }
-      } else {
-        // ONBOARDING_REQUIRED or CHANGES_REQUESTED -> /onboarding
-        if (
-          pathname !== "/onboarding" &&
-          !pathname.startsWith("/onboarding") &&
-          !isWhitelisted
-        ) {
-          const url = request.nextUrl.clone();
-          url.pathname = "/onboarding";
-          url.search = "";
-          return NextResponse.redirect(url);
-        }
-      }
-      return response;
-    }
-
     // 2. Enforce temporary password must-change-password (24h) and monthly password expiry (30 days)
     const passwordLastChangedAt = userMeta.password_last_changed_at || claims?.password_last_changed_at;
     const isMonthlyExpired = Boolean(
@@ -304,6 +218,7 @@ export async function updateSession(request: NextRequest) {
       if (
         pathname !== "/settings" &&
         pathname !== "/mfa-challenge" &&
+        pathname !== "/mfa-setup" &&
         !pathname.startsWith("/auth") &&
         !pathname.startsWith("/login") &&
         !pathname.startsWith("/api")
@@ -314,6 +229,81 @@ export async function updateSession(request: NextRequest) {
         if (isMonthlyExpired) url.searchParams.set("reason", "monthly_expiry");
         return NextResponse.redirect(url);
       }
+    }
+
+    const passwordOrMfaPage = (mustChangePassword && pathname === "/settings") || pathname === "/mfa-challenge" || pathname === "/mfa-setup";
+
+    // 1. Onboarding Approval Gate (Enforced before General App Access)
+    // ONLY Super Admin is exempt (always ALLOWED). HR, Manager, and Employee must onboard and be approved.
+    const isSuperAdmin = userRole === "admin";
+    let isAllowed = isSuperAdmin;
+    let gateStatus: "ALLOWED" | "PENDING_APPROVAL" | "CHANGES_REQUESTED" | "ONBOARDING_REQUIRED" =
+      isSuperAdmin ? "ALLOWED" : "ONBOARDING_REQUIRED";
+
+    if (!isSuperAdmin && userId) {
+      try {
+        const checkClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+          ? createServerClient<Database>(
+              process.env.NEXT_PUBLIC_SUPABASE_URL || "",
+              process.env.SUPABASE_SERVICE_ROLE_KEY,
+              { cookies: { getAll: () => [], setAll: () => {} } }
+            )
+          : supabase;
+
+        let profileQuery = (checkClient as any).from("onboarding_profiles").select("status").eq("user_id", userId);
+        let employeeQuery = (checkClient as any).from("employees").select("status").eq("id", userId);
+        if (resolvedOrgId) {
+          profileQuery = profileQuery.eq("organization_id", resolvedOrgId);
+          employeeQuery = employeeQuery.eq("organization_id", resolvedOrgId);
+        }
+        const [onbRes, empRes] = await Promise.all([profileQuery.maybeSingle(), employeeQuery.maybeSingle()]);
+        const profStatus = (onbRes.data?.status || "").toLowerCase();
+        const empStatus = (empRes.data?.status || "").toLowerCase();
+
+        if (profStatus === "approved" && empStatus === "active") {
+          isAllowed = true;
+          gateStatus = "ALLOWED";
+        } else if (profStatus === "changes_requested" || profStatus === "rejected") {
+          gateStatus = "CHANGES_REQUESTED";
+        } else if (profStatus === "submitted") {
+          gateStatus = "PENDING_APPROVAL";
+        } else {
+          gateStatus = "ONBOARDING_REQUIRED";
+        }
+      } catch {
+        gateStatus = "ONBOARDING_REQUIRED";
+      }
+    }
+
+    // Non-ALLOWED routing enforcement:
+    if (!isAllowed && !passwordOrMfaPage) {
+      const isWhitelisted =
+        pathname === "/login" ||
+        pathname.startsWith("/login") ||
+        pathname.startsWith("/auth") ||
+        pathname === "/403" ||
+        pathname.startsWith("/api/auth/signout");
+
+      if (gateStatus === "PENDING_APPROVAL") {
+        if (pathname !== "/onboarding/pending" && !isWhitelisted) {
+          const url = request.nextUrl.clone();
+          url.pathname = "/onboarding/pending";
+          url.search = "";
+          return NextResponse.redirect(url);
+        }
+      } else {
+        // ONBOARDING_REQUIRED or CHANGES_REQUESTED -> /onboarding
+        if (
+          pathname !== "/onboarding" &&
+          !isWhitelisted
+        ) {
+          const url = request.nextUrl.clone();
+          url.pathname = "/onboarding";
+          url.search = "";
+          return NextResponse.redirect(url);
+        }
+      }
+      return response;
     }
 
     // If candidate is ALLOWED and visits /onboarding/pending or /onboarding, redirect to dashboard

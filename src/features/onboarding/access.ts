@@ -37,7 +37,6 @@ export async function getOnboardingGate(
   // 1. Resolve role and must_change_password
   let role = options?.userRole;
   let mustChange = options?.mustChangePassword;
-  let onboardingApprovedClaim = options?.appMetadata?.onboarding_approved === true;
 
   if (role === undefined || mustChange === undefined) {
     try {
@@ -49,7 +48,6 @@ export async function getOnboardingGate(
           u.app_metadata?.must_change_password ||
             u.user_metadata?.must_change_password
         );
-        onboardingApprovedClaim = u.app_metadata?.onboarding_approved === true;
       }
       if (!role || role === "employee") {
         let memQ = (supabaseAdmin as any)
@@ -76,13 +74,7 @@ export async function getOnboardingGate(
     return "ALLOWED";
   }
 
-  // Fast-path: if app_metadata.onboarding_approved is already stamped
-  if (onboardingApprovedClaim) {
-    if (mustChange === true) {
-      return "MUST_CHANGE_PASSWORD";
-    }
-    return "ALLOWED";
-  }
+  if (mustChange) return "MUST_CHANGE_PASSWORD";
 
   // 2. Fetch onboarding profile and employee record (scoped cleanly to active org when provided)
   try {
@@ -121,15 +113,6 @@ export async function getOnboardingGate(
 
     // ALLOWED only when onboarding_profiles.status = 'approved' AND employees.status = 'active'
     if (statusLower === "approved" && emp?.status === "active") {
-      // Background stamp claim to accelerate subsequent requests
-      try {
-        await supabaseAdmin.auth.admin.updateUserById(userId, {
-          app_metadata: { onboarding_approved: true },
-        });
-      } catch {}
-      if (mustChange === true) {
-        return "MUST_CHANGE_PASSWORD";
-      }
       return "ALLOWED";
     }
 

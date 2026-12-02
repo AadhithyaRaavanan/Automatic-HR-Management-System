@@ -41,6 +41,12 @@ function AuthConfirmHandler() {
       const tokenHash = searchParams.get("token_hash");
       const queryType = searchParams.get("type") as EmailOtpType | null;
 
+      if (safeRedirect === "/onboarding" && (queryType === "invite" ||
+          ["invite", "magiclink"].includes(new URLSearchParams(window.location.hash.slice(1)).get("type") || ""))) {
+        window.location.replace("/login?redirect=%2Fonboarding");
+        return;
+      }
+
       try {
         // Handle implicit/hash-fragment tokens (#access_token=...&refresh_token=...)
         if (typeof window !== "undefined" && window.location.hash) {

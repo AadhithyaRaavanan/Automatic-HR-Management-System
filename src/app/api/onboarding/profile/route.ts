@@ -93,7 +93,6 @@ export async function GET(request: NextRequest) {
         organizations: context.memberships,
         profile: {
           onboarding_completed: Boolean(
-            (profile?.onboarding_completed || employee?.onboarding_completed) &&
             onboardingProfile?.status === "approved" &&
             employee?.status === "active"
           ),

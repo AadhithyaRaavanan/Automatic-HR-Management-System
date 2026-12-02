@@ -8,6 +8,7 @@ interface MockDbState {
   authUsers: Record<string, { id: string; email: string; role?: string }>;
   currentCookieUserId: string | null;
   employees: any[];
+  onboarding_profiles: any[];
   organization_members: any[];
   kpi_config_versions: any[];
   attendance_days: any[];
@@ -30,6 +31,7 @@ const state: MockDbState = {
   authUsers: {},
   currentCookieUserId: null,
   employees: [],
+  onboarding_profiles: [],
   organization_members: [],
   kpi_config_versions: [],
   attendance_days: [],
@@ -289,6 +291,7 @@ function resetFixtures() {
     { user_id: "admin-b", organization_id: "org-b", role: "admin", status: "active" },
     { user_id: "emp-b1", organization_id: "org-b", role: "employee", status: "active" },
   ];
+  state.onboarding_profiles = state.organization_members.map(({ user_id, organization_id }) => ({ user_id, organization_id, status: "approved" }));
   state.employees = [
     {
       id: "admin-a",

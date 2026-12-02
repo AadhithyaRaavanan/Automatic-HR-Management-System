@@ -417,41 +417,35 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const mustChangePassword = Boolean(userMeta.must_change_password);
+    // Candidate is approved! Check password change requirement & 30-day monthly expiry
+    const passwordLastChangedAt = userMeta.password_last_changed_at;
+    const isMonthlyExpired = Boolean(
+      passwordLastChangedAt &&
+      Date.now() - new Date(passwordLastChangedAt).getTime() > 30 * 24 * 60 * 60 * 1000
+    );
+    const forcePasswordChange = Boolean(userMeta.must_change_password) || isMonthlyExpired;
 
-    // Check onboarding approval status
-    // If not approved:
-    //   - If submitted / under review -> route to /onboarding/pending
-    //   - Else (draft / not started / changes requested) -> route to /onboarding
-    let isApproved = false;
-    let isPendingApproval = false;
-
-    if (userMeta.onboarding_approved === true) {
-      isApproved = true;
-    } else {
-      const { data: onbProf } = await (supabase as any)
-        .from("onboarding_profiles")
-        .select("status")
-        .eq("user_id", authData.user.id)
-        .maybeSingle();
-
-      const onbStatus = (onbProf?.status || "").toUpperCase();
-      if (onbStatus === "APPROVED" || onbStatus === "COMPLETED") {
-        isApproved = true;
-      } else if (onbStatus === "SUBMITTED" || onbStatus === "UNDER_REVIEW" || onbStatus === "RESUBMITTED") {
-        isPendingApproval = true;
-      } else {
-        const { data: emp } = await (supabase as any)
-          .from("employees")
-          .select("status, onboarding_completed")
-          .eq("id", authData.user.id)
-          .maybeSingle();
-        if (emp?.status === "active" && emp?.onboarding_completed) {
-          isApproved = true;
-        }
-      }
+    if (forcePasswordChange) {
+      const targetSettingsUrl = `/settings?must_change_password=true${isMonthlyExpired ? "&reason=monthly_expiry" : ""}`;
+      return createSuccessResponse({
+        success: true,
+        requireMfa: false,
+        mustChangePassword: true,
+        destination: targetSettingsUrl,
+        mfaDestination: targetSettingsUrl,
+        role: userRole,
+      });
     }
 
+    const { data: employee } = await (supabase as any).from("employees")
+      .select("status, organization_id").eq("id", authData.user.id).maybeSingle();
+    const organizationId = request.cookies.get("pulse_org_id")?.value || employee?.organization_id;
+    const { data: profile } = organizationId
+      ? await (supabase as any).from("onboarding_profiles").select("status")
+          .eq("user_id", authData.user.id).eq("organization_id", organizationId).maybeSingle()
+      : { data: null };
+    const isApproved = profile?.status === "approved" && employee?.status === "active";
+    const isPendingApproval = profile?.status === "submitted";
     if (!isApproved) {
       if (isPendingApproval) {
         return createSuccessResponse({
@@ -471,26 +465,6 @@ export async function POST(request: NextRequest) {
           role: userRole,
         });
       }
-    }
-
-    // Candidate is approved! Check password change requirement & 30-day monthly expiry
-    const passwordLastChangedAt = userMeta.password_last_changed_at;
-    const isMonthlyExpired = Boolean(
-      passwordLastChangedAt &&
-      Date.now() - new Date(passwordLastChangedAt).getTime() > 30 * 24 * 60 * 60 * 1000
-    );
-    const forcePasswordChange = Boolean(userMeta.must_change_password) || isMonthlyExpired;
-
-    if (forcePasswordChange) {
-      const targetSettingsUrl = `/settings?must_change_password=true${isMonthlyExpired ? "&reason=monthly_expiry" : ""}`;
-      return createSuccessResponse({
-        success: true,
-        requireMfa: false,
-        mustChangePassword: true,
-        destination: targetSettingsUrl,
-        mfaDestination: targetSettingsUrl,
-        role: userRole,
-      });
     }
 
     // Password is already updated/permanent: Check 2FA along the way!

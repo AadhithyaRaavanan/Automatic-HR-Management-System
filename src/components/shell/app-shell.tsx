@@ -360,16 +360,6 @@ export function AppShell({
             resolvedDeptName = empProfile.departments?.name || null;
             resolvedJobTitle = empProfile.job_titles?.title_name || null;
 
-            // Extra client-side lockdown guard: un-approved non-admin users cannot mount the workplace shell
-            if (
-              resolvedRole !== "admin" &&
-              empProfile.onboarding_completed === false
-            ) {
-              if (typeof window !== "undefined" && !window.location.pathname.startsWith("/onboarding")) {
-                window.location.href = "/onboarding/pending";
-                return;
-              }
-            }
           }
 
           if (resolvedOrgId) {

@@ -296,6 +296,7 @@ describe("inviteSingleEmployee organization_members check-then-insert/update", (
 
     expect(res).toMatchObject({ ok: true });
     expect(tracker.onbInserts).toHaveLength(1);
+    expect(res).toMatchObject({ inviteLink: "http://localhost:3000/login?redirect=%2Fonboarding" });
     expect(tracker.onbInserts[0].candidate_type).toBe("STUDENT_INTERN");
     expect(tracker.onbInserts[0]).not.toHaveProperty("has_experience");
     expect(tracker.onbInserts[0].education_details).toMatchObject({

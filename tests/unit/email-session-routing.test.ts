@@ -3,11 +3,12 @@ import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { updateSession } from "@/lib/supabase/middleware";
 
+const from = vi.hoisted(() => vi.fn());
 const auth = vi.hoisted(() => ({
   getClaims: vi.fn(),
   mfa: { getAuthenticatorAssuranceLevel: vi.fn() },
 }));
-vi.mock("@supabase/ssr", () => ({ createServerClient: () => ({ auth }) }));
+vi.mock("@supabase/ssr", () => ({ createServerClient: () => ({ auth, from }) }));
 
 function expiredSession(method: string) {
   auth.getClaims.mockResolvedValue({ data: { claims: {
@@ -46,4 +47,25 @@ describe("email sign-in with an expired temporary password", () => {
     expect((await visit("/settings?must_change_password=true")).headers.get("location")).toContain("/mfa-challenge");
     expect((await visit("/mfa-challenge")).headers.get("location")).toBeNull();
   });
+});
+
+it.each([
+  ["draft", "/", "/onboarding"],
+  ["draft", "/onboarding", null],
+  ["submitted", "/", "/onboarding/pending"],
+  ["submitted", "/onboarding/pending", null],
+  ["approved", "/onboarding", "/dashboard"],
+])("routes %s onboarding at %s using the stored review", async (status, path, destination) => {
+  auth.getClaims.mockResolvedValue({ data: { claims: { sub: "candidate", aal: "aal2",
+    app_metadata: { onboarding_approved: true } } } });
+  from.mockImplementation((table: string) => {
+    const q = {
+      select: () => q, eq: () => q,
+      limit: async () => ({ data: [{ role: "employee", organization_id: "org1" }] }),
+      maybeSingle: async () => ({ data: { status: table === "employees" ? "active" : status } }),
+    };
+    return q;
+  });
+  const result = await visit(path!);
+  expect(result.headers.get("location")).toBe(destination ? "https://pulse.example" + destination : null);
 });

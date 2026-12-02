@@ -462,22 +462,13 @@ export async function resolveTenantCaller(
 
   // Onboarding approval gate (strictly DB-verified unless admin or skipped)
   if (!options.skipOnboardingCheck && selected.role !== "admin") {
-    const isClaimApproved = (user.app_metadata as any)?.onboarding_approved === true;
-    let isApproved = isClaimApproved && (!empRow || empRow.status === "active");
-
-    if (!isApproved) {
-      const { data: onbProf } = await dbClient
-        .from("onboarding_profiles")
-        .select("status")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      const profStatus = String(onbProf?.status || "").toLowerCase();
-      const empActive = empRow?.status === "active";
-      if (profStatus === "approved" && empActive) {
-        isApproved = true;
-      }
-    }
+    const { data: profile } = await dbClient
+      .from("onboarding_profiles")
+      .select("status")
+      .eq("user_id", user.id)
+      .eq("organization_id", selected.organizationId)
+      .maybeSingle();
+    const isApproved = profile?.status === "approved" && empRow?.status === "active";
 
     if (!isApproved) {
       return {
