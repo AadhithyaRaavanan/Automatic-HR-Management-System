@@ -530,21 +530,14 @@ export async function GET(request: NextRequest) {
     }
 
     // ------------------------------------------------------------------------
-    // Rule 9: Auto Check-Out & Notify Employees on Inactivity (20m) or Break Timeout
+    // Rule 9: Auto Check-Out & Notify Employees 20m After Shift Ends
     // ------------------------------------------------------------------------
     try {
-      const [sessionTimeoutResult, breakTimeoutResult] = await Promise.all([
-        processSessionTimeouts({
-          adminClient: getAdminClient(),
-          now,
-        }),
-        enforceBreakTimeouts({
-          adminClient: getAdminClient(),
-          now,
-        }),
-      ]);
-      stats.breakTimeoutAutoLogouts =
-        sessionTimeoutResult.timedOutCount + breakTimeoutResult.timedOutCount;
+      const sessionTimeoutResult = await processSessionTimeouts({
+        adminClient: getAdminClient(),
+        now,
+      });
+      stats.breakTimeoutAutoLogouts = sessionTimeoutResult.timedOutCount;
     } catch (err) {
       console.error("[Cron: Attendance Timeout Enforcement Error]:", err);
     }

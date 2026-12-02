@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
-import { enforceBreakTimeouts } from "@/features/attendance/break-timeout";
+import { processSessionTimeouts } from "@/features/attendance/session-timeout";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +34,7 @@ async function handleCheckBreakTimeout(request: NextRequest) {
       scopedEmployeeId = approvedCheck.user.id;
     }
 
-    const result = await enforceBreakTimeouts({
+    const result = await processSessionTimeouts({
       adminClient,
       employeeId: scopedEmployeeId,
     });
@@ -44,7 +44,7 @@ async function handleCheckBreakTimeout(request: NextRequest) {
       success: true,
       mode: isCron ? "cron" : "user",
       timedOut,
-      reason: timedOut ? "break_timeout" : null,
+      reason: timedOut ? "shift_end_grace_timeout" : null,
       ...result,
     });
   } catch (err: any) {

@@ -146,7 +146,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
         ]);
         toast.warning("Automatic Sign-Out Notice", {
           description:
-            "You were automatically logged out due to inactivity or exceeding your break window.",
+            "You were automatically checked out 20 minutes after your shift ended. Please log out next time properly.",
           id: "attendance-auto-logout",
           duration: 8000,
         });
