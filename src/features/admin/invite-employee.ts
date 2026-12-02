@@ -369,6 +369,20 @@ export async function inviteSingleEmployee(
   let actionInviteLink = "";
   let createdNewAuthUser = false;
 
+  const buildConfirmInviteLink = (
+    tokenHash: string | undefined,
+    linkType: "invite" | "magiclink",
+    fallbackActionLink: string
+  ) => {
+    if (tokenHash) {
+      const confirmUrl = new URL(`${siteUrl}/auth/confirm`);
+      confirmUrl.searchParams.set("redirect", "/onboarding");
+      confirmUrl.hash = new URLSearchParams({ token_hash: tokenHash, type: linkType }).toString();
+      return confirmUrl.href;
+    }
+    return fallbackActionLink;
+  };
+
   // Check if user already exists by email in Auth or employees/organization_members BEFORE mutating Auth state
   const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
     type: "invite",
@@ -387,7 +401,11 @@ export async function inviteSingleEmployee(
 
   if (!linkError && linkData?.user?.id) {
     invitedUserId = linkData.user.id;
-    actionInviteLink = linkData.properties?.action_link || "";
+    actionInviteLink = buildConfirmInviteLink(
+      linkData.properties?.hashed_token,
+      "invite",
+      linkData.properties?.action_link || ""
+    );
     createdNewAuthUser = true;
   } else {
     if (preExistingEmployee?.id) {
@@ -508,10 +526,14 @@ export async function inviteSingleEmployee(
       email: normalizedEmail,
       options: { redirectTo: inviteRedirectTo },
     });
-    actionInviteLink = recoveryData?.properties?.action_link || "";
+    actionInviteLink = buildConfirmInviteLink(
+      recoveryData?.properties?.hashed_token,
+      "magiclink",
+      recoveryData?.properties?.action_link || ""
+    );
   }
 
-  if (actionInviteLink) {
+  if (actionInviteLink && !actionInviteLink.includes("/auth/confirm")) {
     try {
       const parsedUrl = new URL(actionInviteLink);
       parsedUrl.searchParams.set("redirect_to", inviteRedirectTo);

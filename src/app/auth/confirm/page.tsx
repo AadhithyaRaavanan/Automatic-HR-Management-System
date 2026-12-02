@@ -12,6 +12,7 @@ function AuthConfirmHandler() {
   const handledRef = React.useRef(false);
   const verifyingRef = React.useRef(false);
   const [magicToken, setMagicToken] = React.useState<string | null>(null);
+  const [magicTokenType, setMagicTokenType] = React.useState<EmailOtpType>("magiclink");
   const [statusMessage, setStatusMessage] = React.useState("Verifying your sign-in link...");
   const safeRedirect = sanitizeRedirectPath(searchParams.get("redirect") || searchParams.get("next"), "/");
 
@@ -20,7 +21,7 @@ function AuthConfirmHandler() {
     verifyingRef.current = true;
     setMagicToken(null);
     try {
-      const { error } = await createClient().auth.verifyOtp({ type: "magiclink", token_hash: magicToken });
+      const { error } = await createClient().auth.verifyOtp({ type: magicTokenType, token_hash: magicToken });
       if (!error) {
         window.location.replace(safeRedirect);
         return;
@@ -47,6 +48,8 @@ function AuthConfirmHandler() {
           const pendingToken = hashParams.get("token_hash");
           if (pendingToken) {
             // Opening the email in a scanner or preview must not redeem the link.
+            const pendingType = (hashParams.get("type") as EmailOtpType | null) || "magiclink";
+            setMagicTokenType(pendingType);
             setMagicToken(pendingToken);
             return;
           }
