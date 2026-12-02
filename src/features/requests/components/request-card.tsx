@@ -3,7 +3,7 @@
 import * as React from "react";
 import { RegularizationRequestItem } from "@/features/requests/types";
 import { StatusPill } from "@/components/shared/status-pill";
-import { Calendar, Clock, MessageSquare, Check, X } from "lucide-react";
+import { Calendar, Clock, MessageSquare, Check, X, Paperclip, ExternalLink } from "lucide-react";
 import { formatTimeInTimezone } from "@/lib/date/timezone";
 import { cn } from "@/lib/utils";
 import { KpiBadge } from "@/features/kpi/components/kpi-badge";
@@ -63,6 +63,30 @@ export function RequestCard({
           </span>
           {request.reason}
         </div>
+
+        {(request.document_name || request.document_url) && (
+          <div className="mt-2 flex items-center gap-2 text-xs">
+            {request.document_url ? (
+              <a
+                href={request.document_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-card-subtle border border-border-light text-text-primary hover:border-brand-purple/60 transition-colors font-medium max-w-full"
+              >
+                <Paperclip className="w-3.5 h-3.5 text-brand-purple shrink-0" />
+                <span className="truncate">
+                  {request.document_name || "View supporting document"}
+                </span>
+                <ExternalLink className="w-3 h-3 text-text-tertiary shrink-0" />
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-card-subtle border border-border-light text-text-secondary font-medium max-w-full">
+                <Paperclip className="w-3.5 h-3.5 text-text-tertiary shrink-0" />
+                <span className="truncate">{request.document_name}</span>
+              </span>
+            )}
+          </div>
+        )}
 
         {request.review_note && (
           <div className="mt-2 text-xs text-text-secondary font-medium flex items-start gap-1">

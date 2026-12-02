@@ -7,6 +7,7 @@ import {
 } from "@/features/attendance/break-note";
 import { resolveOrgMaxBreakMinutes } from "@/features/attendance/break-timeout";
 import { formatTimeInDeclaredTimezone } from "@/features/attendance/early-checkout-alert";
+import { parseUtcTimestampMs } from "@/lib/date/timezone";
 import { sendInactivityAutoLogoutEmail } from "@/lib/email/resend";
 
 export const DEFAULT_INACTIVITY_TIMEOUT_MINUTES = 1;
@@ -213,6 +214,11 @@ export async function processSessionTimeouts(options: {
     const empOrgId: string | null =
       sess.organization_id || employeeRow?.organization_id || organizationId || null;
 
+    const checkInMs = parseUtcTimestampMs(sess.check_in_at);
+    if (!Number.isFinite(checkInMs)) {
+      continue;
+    }
+
     const activeBreakIdx = noteState.breaks.findIndex((b) => b.status === "active");
     const activeBreak = activeBreakIdx >= 0 ? noteState.breaks[activeBreakIdx] : null;
     const effectiveBreakStartIso = activeBreak?.startTime || sess.break_started_at || null;
@@ -223,63 +229,72 @@ export async function processSessionTimeouts(options: {
     let totalBreakMins = Number(sess.break_duration_minutes) || 0;
 
     if (effectiveBreakStartIso) {
-      const cacheKey = empOrgId || "__default__";
-      let orgMaxBreakMins = orgMaxBreakCache.get(cacheKey);
-      if (orgMaxBreakMins === undefined) {
-        orgMaxBreakMins = await resolveOrgMaxBreakMinutes(adminClient, empOrgId);
-        orgMaxBreakCache.set(cacheKey, orgMaxBreakMins);
-      }
+      const rawBreakStartMs = parseUtcTimestampMs(effectiveBreakStartIso);
+      if (Number.isFinite(rawBreakStartMs)) {
+        const breakStartMs = Math.max(checkInMs, rawBreakStartMs);
+        const cacheKey = empOrgId || "__default__";
+        let orgMaxBreakMins = orgMaxBreakCache.get(cacheKey);
+        if (orgMaxBreakMins === undefined) {
+          orgMaxBreakMins = await resolveOrgMaxBreakMinutes(adminClient, empOrgId);
+          orgMaxBreakCache.set(cacheKey, orgMaxBreakMins);
+        }
 
-      const allowedBreakDuration =
-        activeBreak?.type === "short_break"
-          ? Math.min(15, orgMaxBreakMins)
-          : orgMaxBreakMins;
-      const breakExpiryMinutes = allowedBreakDuration + breakGraceMinutes;
+        const allowedBreakDuration =
+          activeBreak?.type === "short_break"
+            ? Math.min(15, orgMaxBreakMins)
+            : orgMaxBreakMins;
+        const breakExpiryMinutes = allowedBreakDuration + breakGraceMinutes;
 
-      const elapsedBreakMs = computeBreakElapsedMs(effectiveBreakStartIso, nowMs);
-      if (elapsedBreakMs >= breakExpiryMinutes * 60_000) {
-        timeoutType = "break_timeout";
-        const breakStartMs = new Date(effectiveBreakStartIso).getTime();
-        const expiryAtMs = breakStartMs + breakExpiryMinutes * 60_000;
-        const checkInMs = new Date(sess.check_in_at).getTime();
-        checkoutMs = Math.min(
-          nowMs,
-          Math.max(Number.isFinite(checkInMs) ? checkInMs : expiryAtMs, expiryAtMs)
-        );
+        const elapsedBreakMs = Math.max(0, nowMs - breakStartMs);
+        if (elapsedBreakMs >= breakExpiryMinutes * 60_000) {
+          timeoutType = "break_timeout";
+          const expiryAtMs = breakStartMs + breakExpiryMinutes * 60_000;
+          checkoutMs = Math.min(nowMs, Math.max(checkInMs, expiryAtMs));
 
-        const breakEndIso = new Date(checkoutMs).toISOString();
-        const closedBreakMins = Math.max(1, Math.round((checkoutMs - breakStartMs) / 60_000));
-        totalBreakMins = Math.max(totalBreakMins, closedBreakMins);
-        if (activeBreakIdx >= 0) {
-          nextBreaks = noteState.breaks.map((b, idx) =>
-            idx === activeBreakIdx
-              ? {
-                  ...b,
-                  endTime: breakEndIso,
-                  durationMinutes: closedBreakMins,
-                  status: "completed" as const,
-                }
-              : b
-          );
+          const breakEndIso = new Date(checkoutMs).toISOString();
+          const closedBreakMins = Math.max(1, Math.round((checkoutMs - breakStartMs) / 60_000));
+          totalBreakMins = Math.max(totalBreakMins, closedBreakMins);
+          if (activeBreakIdx >= 0) {
+            nextBreaks = noteState.breaks.map((b, idx) =>
+              idx === activeBreakIdx
+                ? {
+                    ...b,
+                    endTime: breakEndIso,
+                    durationMinutes: closedBreakMins,
+                    status: "completed" as const,
+                  }
+                : b
+            );
+          }
         }
       }
     } else {
-      const effectiveLastSeenIso =
-        sess.last_seen_at ||
-        noteState.lastSeenAt ||
-        employeeRow?.last_seen_at ||
-        sess.check_in_at;
-      const lastSeenMs = new Date(effectiveLastSeenIso).getTime();
-      if (Number.isFinite(lastSeenMs)) {
-        const offlineMs = nowMs - lastSeenMs;
-        if (offlineMs >= inactivityTimeoutMinutes * 60_000) {
-          timeoutType = "inactivity";
-          const checkInMs = new Date(sess.check_in_at).getTime();
-          checkoutMs = Math.min(
-            nowMs,
-            Math.max(Number.isFinite(checkInMs) ? checkInMs : lastSeenMs, lastSeenMs)
-          );
-        }
+      // Newly created sessions younger than the inactivity window can never be timed out as stale
+      const sessionAgeMs = nowMs - checkInMs;
+      if (sessionAgeMs < inactivityTimeoutMinutes * 60_000) {
+        continue;
+      }
+
+      // Resolve session activity using the priority order:
+      // session.last_seen_at -> note.lastSeenAt -> employee.last_seen_at (only if >= checkInMs) -> check_in_at,
+      // and always clamp >= checkInMs so stale pre-check-in timestamps never trigger false sign-out.
+      const rawSessionSeenMs = parseUtcTimestampMs(sess.last_seen_at);
+      const rawNoteSeenMs = parseUtcTimestampMs(noteState.lastSeenAt);
+      const rawEmployeeSeenMs = parseUtcTimestampMs(employeeRow?.last_seen_at);
+
+      const selectedActivityMs = Number.isFinite(rawSessionSeenMs)
+        ? rawSessionSeenMs
+        : Number.isFinite(rawNoteSeenMs)
+          ? rawNoteSeenMs
+          : Number.isFinite(rawEmployeeSeenMs) && rawEmployeeSeenMs >= checkInMs
+            ? rawEmployeeSeenMs
+            : checkInMs;
+
+      const effectiveLastSeenMs = Math.max(checkInMs, selectedActivityMs);
+      const offlineMs = nowMs - effectiveLastSeenMs;
+      if (offlineMs >= inactivityTimeoutMinutes * 60_000) {
+        timeoutType = "inactivity";
+        checkoutMs = Math.min(nowMs, Math.max(checkInMs, effectiveLastSeenMs));
       }
     }
 

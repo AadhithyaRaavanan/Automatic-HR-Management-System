@@ -273,13 +273,15 @@ function KpiContent() {
     data: selfReviewData,
     refetch: refetchSelfReview,
   } = useQuery({
-    queryKey: ["kpi-self-review", effectiveEmpId, dateRange.from, dateRange.to],
+    queryKey: ["kpi-self-review", effectiveEmpId, dateRange.from, dateRange.to, preset],
     queryFn: async () => {
       if (!effectiveEmpId) return null;
+      const periodType = preset === "quarter" ? "quarterly" : "monthly";
       const params = new URLSearchParams({
         employee_id: effectiveEmpId,
-        from: dateRange.from,
-        to: dateRange.to,
+        period_start: dateRange.from,
+        period_end: dateRange.to,
+        period_type: periodType,
       });
       const res = await fetch(`/api/kpi/self-reviews?${params.toString()}`);
       if (!res.ok) return null;

@@ -246,6 +246,68 @@ function isMissingRelation(err: any): boolean {
   );
 }
 
+function extractMissingColumnName(err: any): string | null {
+  const msg = String(err?.message || "");
+  const pgrstMatch = msg.match(/Could not find the '([^']+)' column/i);
+  if (pgrstMatch?.[1]) return pgrstMatch[1];
+
+  const pgMatch = msg.match(
+    /column (?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"? (?:of relation "[^"]+" )?does not exist/i
+  );
+  if (pgMatch?.[1]) return pgMatch[1];
+
+  return null;
+}
+
+async function resolveCallerOrgAndRole(
+  dbClient: any,
+  user: any,
+  fallbackRole?: string
+): Promise<{ orgId: string | null; role: string }> {
+  let orgId: string | null =
+    (user?.app_metadata as any)?.organization_id ||
+    (user?.user_metadata as any)?.organization_id ||
+    null;
+  let role = fallbackRole || "employee";
+
+  if (user?.id) {
+    const [memberRes, empRes] = await Promise.all([
+      safeQuery(
+        dbClient
+          .from("organization_members")
+          .select("organization_id, role")
+          .eq("user_id", user.id)
+          .eq("status", "active")
+          .limit(1)
+      ),
+      safeQuery(
+        dbClient
+          .from("employees")
+          .select("organization_id")
+          .eq("id", user.id)
+          .limit(1)
+      ),
+    ]);
+
+    const memberRow = Array.isArray(memberRes?.data)
+      ? memberRes.data[0]
+      : memberRes?.data;
+    const empRow = Array.isArray(empRes?.data) ? empRes.data[0] : empRes?.data;
+
+    if (memberRow?.organization_id) {
+      orgId = memberRow.organization_id;
+    } else if (empRow?.organization_id) {
+      orgId = empRow.organization_id;
+    }
+
+    if (memberRow?.role) {
+      role = String(memberRow.role).trim().toLowerCase();
+    }
+  }
+
+  return { orgId, role };
+}
+
 /**
  * GET /api/tasks/projects
  * Returns organization-scoped projects for /tasks (with progressive column fallbacks
@@ -257,41 +319,12 @@ export async function GET(request: NextRequest) {
     return approvedCheck.response;
   }
 
-  const { user, supabase: callerSupabase } = approvedCheck;
+  const { user, supabase: callerSupabase, role: approvedRole } = approvedCheck;
   const dbClient: any = isSupabaseAdminConfigured()
     ? getAdminClient()
     : callerSupabase;
 
-  let orgId: string | null =
-    (user?.app_metadata as any)?.organization_id ||
-    (user?.user_metadata as any)?.organization_id ||
-    null;
-
-  if (user?.id) {
-    const [memberRes, empRes] = await Promise.all([
-      safeQuery(
-        dbClient
-          .from("organization_members")
-          .select("organization_id")
-          .eq("user_id", user.id)
-          .eq("status", "active")
-          .maybeSingle()
-      ),
-      safeQuery(
-        dbClient
-          .from("employees")
-          .select("organization_id")
-          .eq("id", user.id)
-          .maybeSingle()
-      ),
-    ]);
-
-    if (memberRes?.data?.organization_id) {
-      orgId = memberRes.data.organization_id;
-    } else if (empRes?.data?.organization_id) {
-      orgId = empRes.data.organization_id;
-    }
-  }
+  const { orgId } = await resolveCallerOrgAndRole(dbClient, user, approvedRole);
 
   const runProjectsQuery = async (columns: string, scopeByOrg: boolean) => {
     let q = dbClient.from("projects").select(columns).order("name", { ascending: true });
@@ -307,11 +340,15 @@ export async function GET(request: NextRequest) {
   );
 
   if (res?.error && isMissingColumnOrRel(res.error) && !isMissingRelation(res.error)) {
+    res = await runProjectsQuery("*", true);
+  }
+
+  if (res?.error && isMissingColumnOrRel(res.error) && !isMissingRelation(res.error)) {
     res = await runProjectsQuery("id, organization_id, name, code, status, created_at", true);
   }
 
   if (res?.error && isMissingColumnOrRel(res.error) && !isMissingRelation(res.error)) {
-    res = await runProjectsQuery("id, name, code, status, created_at", false);
+    res = await runProjectsQuery("*", false);
   }
 
   if (res?.error && isMissingRelation(res.error)) {

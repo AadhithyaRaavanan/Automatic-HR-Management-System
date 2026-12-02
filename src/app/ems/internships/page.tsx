@@ -5,19 +5,20 @@ import Link from "next/link";
 import { AppShell } from "@/components/shell/app-shell";
 import { EmsNavigationHeader } from "@/features/ems/components/ems-navigation-header";
 import {
+  buildInternshipDepartmentOptions,
+  filterInternshipRecords,
+  getInternshipDepartmentName,
+  getInternshipJobTitle,
+  type DepartmentOptionInput,
+} from "@/features/ems/internships-filters";
+import {
   GraduationCap,
-  Users,
-  Calendar,
   Award,
-  ExternalLink,
   CheckCircle2,
   Clock,
   Search,
   Building2,
   UserCheck,
-  Sparkles,
-  BookOpen,
-  Filter,
   ArrowUpRight,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -34,88 +35,74 @@ function formatDate(d?: string | null): string {
   }
 }
 
-function getDepartmentName(intern: any): string {
-  const depts = intern.employee?.departments;
-  if (!depts) return "General";
-  if (Array.isArray(depts)) {
-    return depts[0]?.name || "General";
-  }
-  return depts.name || "General";
-}
-
-function getJobTitle(intern: any): string {
-  return intern.employee?.job_title || intern.job_title || "Intern";
-}
-
 export default function EmsInternshipsPage() {
   const [internships, setInternships] = React.useState<any[]>([]);
+  const [orgDepartments, setOrgDepartments] = React.useState<DepartmentOptionInput[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState("");
   const [selectedDept, setSelectedDept] = React.useState("all");
   const [mentorFilter, setMentorFilter] = React.useState("all");
 
   React.useEffect(() => {
+    let active = true;
+
     async function loadInternships() {
       try {
-        const res = await fetch("/api/ems/internships");
+        const res = await fetch("/api/ems/internships", { cache: "no-store" });
         const json = await res.json();
+        if (!active) return;
+
         if (json.internships) {
           setInternships(json.internships);
+        }
+
+        if (Array.isArray(json.departments) && json.departments.length > 0) {
+          setOrgDepartments(json.departments);
+        } else {
+          // Fallback to admin departments endpoint if internships response did not include departments
+          try {
+            const deptRes = await fetch("/api/admin/departments", { cache: "no-store" });
+            if (deptRes.ok) {
+              const deptJson = await deptRes.json();
+              if (active && Array.isArray(deptJson.departments)) {
+                setOrgDepartments(deptJson.departments);
+              }
+            }
+          } catch {}
         }
       } catch {
         toast.error("Failed to load internship records");
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
+
     loadInternships();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const departmentList = React.useMemo(() => {
-    const set = new Set<string>();
-    internships.forEach((i) => {
-      const name = getDepartmentName(i);
-      if (name && name !== "General") set.add(name);
-    });
-    return Array.from(set).sort();
-  }, [internships]);
+  const departmentList = React.useMemo(
+    () => buildInternshipDepartmentOptions(orgDepartments, internships),
+    [orgDepartments, internships]
+  );
 
-  const filteredInternships = React.useMemo(() => {
-    return internships.filter((intern) => {
-      const q = search.trim().toLowerCase();
-      const name = intern.employee?.full_name?.toLowerCase() || "";
-      const email = intern.employee?.email?.toLowerCase() || "";
-      const empNum = intern.employee?.employee_number?.toLowerCase() || "";
-      const dept = getDepartmentName(intern).toLowerCase();
-      const title = getJobTitle(intern).toLowerCase();
-      const mentor = intern.mentor?.full_name?.toLowerCase() || "";
-
-      const matchesSearch =
-        !q ||
-        name.includes(q) ||
-        email.includes(q) ||
-        empNum.includes(q) ||
-        dept.includes(q) ||
-        title.includes(q) ||
-        mentor.includes(q);
-
-      const matchesDept =
-        selectedDept === "all" || getDepartmentName(intern) === selectedDept;
-
-      const matchesMentor =
-        mentorFilter === "all" ||
-        (mentorFilter === "assigned" && !!intern.mentor) ||
-        (mentorFilter === "unassigned" && !intern.mentor);
-
-      return matchesSearch && matchesDept && matchesMentor;
-    });
-  }, [internships, search, selectedDept, mentorFilter]);
+  const filteredInternships = React.useMemo(
+    () =>
+      filterInternshipRecords(internships, {
+        search,
+        selectedDept,
+        mentorFilter,
+      }),
+    [internships, search, selectedDept, mentorFilter]
+  );
 
   const stats = React.useMemo(() => {
     const total = internships.length;
     const withMentor = internships.filter((i) => !!i.mentor).length;
     const certIssued = internships.filter((i) => i.certificate_issued).length;
-    const deptsCount = new Set(internships.map((i) => getDepartmentName(i))).size;
+    const deptsCount = new Set(internships.map((i) => getInternshipDepartmentName(i))).size;
     return { total, withMentor, certIssued, deptsCount };
   }, [internships]);
 
@@ -207,6 +194,7 @@ export default function EmsInternshipsPage() {
             </div>
 
             <select
+              aria-label="Filter by department"
               value={selectedDept}
               onChange={(e) => setSelectedDept(e.target.value)}
               className="px-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] text-xs font-medium text-black cursor-pointer outline-none"
@@ -220,6 +208,7 @@ export default function EmsInternshipsPage() {
             </select>
 
             <select
+              aria-label="Filter by mentor"
               value={mentorFilter}
               onChange={(e) => setMentorFilter(e.target.value)}
               className="px-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-transparent focus:border-[#E6E6E6] text-xs font-medium text-black cursor-pointer outline-none"
@@ -231,7 +220,8 @@ export default function EmsInternshipsPage() {
           </div>
 
           <div className="text-xs text-[#808080] font-medium shrink-0">
-            {filteredInternships.length} of {internships.length} {internships.length === 1 ? "intern" : "interns"}
+            {filteredInternships.length} of {internships.length}{" "}
+            {internships.length === 1 ? "intern" : "interns"}
           </div>
         </div>
 
@@ -239,7 +229,10 @@ export default function EmsInternshipsPage() {
         {loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-56 rounded-2xl bg-white border border-[#E6E6E6] animate-pulse p-5" />
+              <div
+                key={i}
+                className="h-56 rounded-2xl bg-white border border-[#E6E6E6] animate-pulse p-5"
+              />
             ))}
           </div>
         ) : internships.length === 0 ? (
@@ -254,7 +247,9 @@ export default function EmsInternshipsPage() {
           <div className="text-center py-12 bg-white rounded-2xl border border-dashed border-[#E6E6E6]">
             <Search className="w-8 h-8 text-[#808080] mx-auto mb-2 opacity-40" />
             <p className="text-xs font-semibold text-black">No matching interns found</p>
-            <p className="text-[11px] text-[#808080] mt-0.5">Try adjusting your search terms or filters.</p>
+            <p className="text-[11px] text-[#808080] mt-0.5">
+              Try adjusting your search terms or filters.
+            </p>
             <button
               onClick={() => {
                 setSearch("");
@@ -269,8 +264,8 @@ export default function EmsInternshipsPage() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredInternships.map((intern) => {
-              const deptName = getDepartmentName(intern);
-              const jobTitle = getJobTitle(intern);
+              const deptName = getInternshipDepartmentName(intern);
+              const jobTitle = getInternshipJobTitle(intern);
               const initials =
                 intern.employee?.full_name
                   ?.split(" ")
@@ -300,7 +295,8 @@ export default function EmsInternshipsPage() {
                             {intern.employee?.full_name}
                           </Link>
                           <p className="text-[11px] font-mono text-[#808080] font-medium">
-                            {intern.employee?.employee_number || `ZX-INT-${intern.employee_id?.slice(0, 4)?.toUpperCase()}`}
+                            {intern.employee?.employee_number ||
+                              `ZX-INT-${intern.employee_id?.slice(0, 4)?.toUpperCase()}`}
                           </p>
                         </div>
                       </div>
@@ -329,7 +325,10 @@ export default function EmsInternshipsPage() {
                     <div className="flex justify-between items-center text-xs">
                       <span className="text-[#808080] font-medium">Mentor:</span>
                       {intern.mentor ? (
-                        <span className="font-semibold text-black truncate max-w-[170px]" title={intern.mentor.full_name}>
+                        <span
+                          className="font-semibold text-black truncate max-w-[170px]"
+                          title={intern.mentor.full_name}
+                        >
                           {intern.mentor.full_name}
                         </span>
                       ) : (
@@ -348,10 +347,12 @@ export default function EmsInternshipsPage() {
 
                     <div className="flex justify-between items-center text-xs">
                       <span className="text-[#808080] font-medium">Certificate:</span>
-                      <span className={cn(
-                        "font-semibold text-[11px] flex items-center gap-1",
-                        intern.certificate_issued ? "text-[#1E7E34]" : "text-[#808080]"
-                      )}>
+                      <span
+                        className={cn(
+                          "font-semibold text-[11px] flex items-center gap-1",
+                          intern.certificate_issued ? "text-[#1E7E34]" : "text-[#808080]"
+                        )}
+                      >
                         {intern.certificate_issued ? (
                           <>
                             <CheckCircle2 className="w-3 h-3 text-[#1E7E34]" />

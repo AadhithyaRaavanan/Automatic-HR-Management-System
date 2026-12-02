@@ -4,17 +4,19 @@ import * as React from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
+  formatAttachmentBytes,
   regularizationFormSchema,
   RegularizationFormData,
+  RegularizationSubmitPayload,
+  validateRegularizationFileSelection,
 } from "@/features/requests/types";
-import { X, Calendar, Clock, FileText, Send } from "lucide-react";
+import { X, Calendar, Clock, FileText, Send, Paperclip, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
 
 interface RequestModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmitRequest: (data: RegularizationFormData) => Promise<void>;
+  onSubmitRequest: (data: RegularizationSubmitPayload) => Promise<void>;
   initialDate?: string;
 }
 
@@ -24,11 +26,16 @@ export function RequestModal({
   onSubmitRequest,
   initialDate,
 }: RequestModalProps) {
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
+  const [fileError, setFileError] = React.useState<string | null>(null);
+
   const {
     register,
     handleSubmit,
     reset,
     setValue,
+    getValues,
     formState: { errors, isSubmitting },
   } = useForm<RegularizationFormData>({
     resolver: zodResolver(regularizationFormSchema),
@@ -37,6 +44,7 @@ export function RequestModal({
       requestedInTime: "09:00",
       requestedOutTime: "17:30",
       reason: "",
+      documentName: "",
     },
   });
 
@@ -44,16 +52,65 @@ export function RequestModal({
     if (open && initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
       setValue("workDate", initialDate, { shouldValidate: true });
     }
+    if (!open) {
+      setSelectedFile(null);
+      setFileError(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
   }, [open, initialDate, setValue]);
 
   if (!open) return null;
 
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const validation = validateRegularizationFileSelection(file);
+    if (!validation.valid) {
+      setFileError(validation.error);
+      setSelectedFile(null);
+      e.target.value = "";
+      toast.error(validation.error);
+      return;
+    }
+
+    setFileError(null);
+    setSelectedFile(file);
+    const currentDocName = String(getValues("documentName") || "").trim();
+    if (!currentDocName) {
+      setValue("documentName", file.name, { shouldDirty: true });
+    }
+  };
+
+  const handleClearFile = () => {
+    const prevName = selectedFile?.name;
+    setSelectedFile(null);
+    setFileError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+    const currentDocName = String(getValues("documentName") || "").trim();
+    if (prevName && currentDocName === prevName) {
+      setValue("documentName", "", { shouldDirty: true });
+    }
+  };
+
   const handleFormSubmit = async (values: RegularizationFormData) => {
     try {
-      await onSubmitRequest(values);
+      await onSubmitRequest({
+        ...values,
+        attachmentFile: selectedFile,
+      });
       toast.success("Regularization request submitted!", {
         description: "Sent to your reporting manager for review.",
       });
+      setSelectedFile(null);
+      setFileError(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       reset();
       onOpenChange(false);
     } catch (err: any) {
@@ -175,10 +232,64 @@ export function RequestModal({
             )}
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-text-primary uppercase tracking-wider">
               Supporting Document (Optional)
             </label>
+
+            <input
+              ref={fileInputRef}
+              id="regularization-file-input"
+              type="file"
+              accept=".png,.pdf,image/png,application/pdf"
+              onChange={handleFileChange}
+              className="hidden"
+              aria-label="Attach supporting .png or .pdf document"
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-card-subtle border border-border-light hover:border-brand-purple/60 text-xs font-semibold text-text-primary transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-brand-purple" />
+                <span>{selectedFile ? "Replace file" : "Attach .PNG or .PDF"}</span>
+              </button>
+
+              <span className="text-[11px] text-text-tertiary">
+                PNG or PDF up to 5 MB
+              </span>
+            </div>
+
+            {selectedFile && (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-card-subtle border border-border-light text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Paperclip className="w-3.5 h-3.5 text-brand-purple shrink-0" />
+                  <span className="font-semibold text-text-primary truncate">
+                    {selectedFile.name}
+                  </span>
+                  <span className="text-[11px] text-text-tertiary shrink-0">
+                    ({formatAttachmentBytes(selectedFile.size)})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClearFile}
+                  aria-label="Remove attached file"
+                  className="p-1 rounded-md text-text-tertiary hover:text-text-primary hover:bg-card transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {fileError && (
+              <p className="text-[11px] text-status-danger-text font-semibold">
+                {fileError}
+              </p>
+            )}
+
             <input
               type="text"
               {...register("documentName")}
@@ -209,4 +320,3 @@ export function RequestModal({
     </div>
   );
 }
-

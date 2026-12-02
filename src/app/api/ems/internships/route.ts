@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
 import { verifyTargetEmployeeInOrg } from "@/features/auth/tenant-context";
 
 export const dynamic = "force-dynamic";
 
+function resolveClient(): any {
+  return (typeof getAdminClient === "function" ? getAdminClient() : supabaseAdmin) as any;
+}
 function calculateEndDate(startDateStr: string | null | undefined, months = 3): string {
   try {
     const d = startDateStr ? new Date(startDateStr) : new Date();
@@ -14,6 +17,35 @@ function calculateEndDate(startDateStr: string | null | undefined, months = 3): 
     return "Ongoing";
   }
 }
+async function fetchOrganizationDepartments(adminClient: any, orgId: string) {
+  try {
+    let deptRes = await adminClient
+      .from("departments")
+      .select("id, name, code")
+      .eq("organization_id", orgId)
+      .order("name");
+
+    if (deptRes.error) {
+      deptRes = await adminClient
+        .from("departments")
+        .select("id, name")
+        .eq("organization_id", orgId)
+        .order("name");
+    }
+
+    if (deptRes.error || !Array.isArray(deptRes.data)) {
+      return [];
+    }
+
+    return deptRes.data.filter((d: any) => {
+      const name = String(d?.name || "").trim().toLowerCase();
+      const code = String(d?.code || "").trim().toUpperCase();
+      return Boolean(name) && name !== "zen xea root" && code !== "ROOT";
+    });
+  } catch {
+    return [];
+  }
+}
 
 export async function GET(request: NextRequest) {
   const authResult = await verifyAdminRouteCaller(request, ["admin", "hr", "manager"]);
@@ -21,41 +53,74 @@ export async function GET(request: NextRequest) {
     return authResult.response;
   }
   const orgId = authResult.context.organizationId;
+  const adminClient = resolveClient();
 
   try {
+    const departments = await fetchOrganizationDepartments(adminClient, orgId);
+    const deptById = new Map<string, { id: string; name: string }>(
+      departments.map((d: any) => [d.id, { id: d.id, name: d.name }])
+    );
+
     // 1. Query dedicated internships table scoped to caller's organization
     let tableInternships: any[] = [];
     try {
-      const { data, error } = await (supabaseAdmin as any)
+      let tableRes = await adminClient
         .from("internships")
         .select(`
           *,
-          employee:employee_id(id, full_name, email, employee_number, work_mode, departments:department_id(name)),
+          employee:employee_id(id, full_name, email, employee_number, work_mode, department_id, departments:department_id(name)),
           mentor:mentor_id(id, full_name, email)
         `)
         .eq("organization_id", orgId)
         .order("start_date", { ascending: false });
 
-      if (!error && Array.isArray(data)) {
-        tableInternships = data;
+      if (tableRes.error) {
+        tableRes = await adminClient
+          .from("internships")
+          .select(`
+            *,
+            employee:employee_id(id, full_name, email, work_mode, department_id, departments:department_id(name)),
+            mentor:mentor_id(id, full_name, email)
+          `)
+          .eq("organization_id", orgId)
+          .order("start_date", { ascending: false });
+      }
+
+      if (!tableRes.error && Array.isArray(tableRes.data)) {
+        tableInternships = tableRes.data.map((item: any) => {
+          const fallbackDept =
+            !item?.employee?.departments && item?.employee?.department_id
+              ? deptById.get(item.employee.department_id)
+              : null;
+          if (fallbackDept && item?.employee) {
+            return {
+              ...item,
+              employee: { ...item.employee, departments: fallbackDept },
+            };
+          }
+          return item;
+        });
       }
     } catch {}
 
     const recordedEmployeeIds = new Set(tableInternships.map((i: any) => i.employee_id));
 
     // 2. Query job titles matching "intern" in caller's organization
-    const { data: internTitles } = await (supabaseAdmin as any)
-      .from("job_titles")
-      .select("id, title_name")
-      .eq("organization_id", orgId)
-      .ilike("title_name", "%intern%");
+    let internTitleIds: string[] = [];
+    try {
+      const { data: internTitles } = await adminClient
+        .from("job_titles")
+        .select("id, title_name")
+        .eq("organization_id", orgId)
+        .ilike("title_name", "%intern%");
+      internTitleIds = (internTitles || []).map((t: any) => t.id);
+    } catch {}
 
-    const internTitleIds = (internTitles || []).map((t: any) => t.id);
+    // 3. Query employees provisioned as interns (by job title or employment category) in org
+    const empById = new Map<string, any>();
 
-    // 3. Query employees provisioned with an intern job title in caller's organization
-    let internEmployees: any[] = [];
-    if (internTitleIds.length > 0) {
-      let empQuery = (supabaseAdmin as any)
+    const buildEmpQuery = () => {
+      let query = adminClient
         .from("employees")
         .select(`
           id,
@@ -72,25 +137,48 @@ export async function GET(request: NextRequest) {
           job_titles:job_title_id(id, title_name),
           manager:manager_id(id, full_name, email)
         `)
-        .eq("organization_id", orgId)
-        .in("job_title_id", internTitleIds);
+        .eq("organization_id", orgId);
 
       if (authResult.context.role === "manager") {
-        empQuery = empQuery.eq("manager_id", authResult.context.userId);
+        query = query.eq("manager_id", authResult.context.userId);
       }
+      return query;
+    };
 
-      const { data: emps, error: empErr } = await empQuery;
-      if (!empErr && Array.isArray(emps)) {
-        internEmployees = emps;
-      }
+    if (internTitleIds.length > 0) {
+      try {
+        const { data: titleEmps, error: titleEmpErr } = await buildEmpQuery().in(
+          "job_title_id",
+          internTitleIds
+        );
+        if (!titleEmpErr && Array.isArray(titleEmps)) {
+          for (const emp of titleEmps) {
+            empById.set(emp.id, emp);
+          }
+        }
+      } catch {}
     }
 
+    try {
+      const { data: categoryEmps, error: catErr } = await buildEmpQuery().eq(
+        "employment_category",
+        "intern"
+      );
+      if (!catErr && Array.isArray(categoryEmps)) {
+        for (const emp of categoryEmps) {
+          empById.set(emp.id, emp);
+        }
+      }
+    } catch {}
+
     // 4. Transform employees into internship objects for those not in table
-    const mappedInterns = internEmployees
+    const mappedInterns = Array.from(empById.values())
       .filter((emp: any) => !recordedEmployeeIds.has(emp.id))
       .map((emp: any) => {
         const startDate =
           emp.joined_on || emp.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10);
+        const resolvedDept =
+          emp.departments || (emp.department_id ? deptById.get(emp.department_id) : null) || null;
         return {
           id: `intern-${emp.id}`,
           organization_id: orgId,
@@ -101,7 +189,7 @@ export async function GET(request: NextRequest) {
             email: emp.email,
             employee_number: `ZX-INT-${emp.id.slice(0, 4).toUpperCase()}`,
             work_mode: emp.work_mode || "remote",
-            departments: emp.departments,
+            departments: resolvedDept,
             job_title: emp.job_titles?.title_name || "Intern",
           },
           mentor: emp.manager
@@ -124,10 +212,10 @@ export async function GET(request: NextRequest) {
 
     const allInternships = [...tableInternships, ...mappedInterns];
 
-    return NextResponse.json({ internships: allInternships });
+    return NextResponse.json({ internships: allInternships, departments, organizationId: orgId });
   } catch (err: any) {
     console.error("[api/ems/internships] Failed to fetch internships:", err);
-    return NextResponse.json({ internships: [] });
+    return NextResponse.json({ internships: [], departments: [], organizationId: orgId });
   }
 }
 
@@ -137,6 +225,7 @@ export async function POST(request: NextRequest) {
     return authResult.response;
   }
   const orgId = authResult.context.organizationId;
+  const adminClient = resolveClient();
 
   try {
     const body = await request.json();
@@ -159,7 +248,7 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const { data, error } = await (supabaseAdmin as any)
+      const { data, error } = await adminClient
         .from("internships")
         .upsert(
           {
@@ -186,7 +275,7 @@ export async function POST(request: NextRequest) {
 
     // Fallback if internships table not yet migrated: update manager_id on employee record
     if (mentorId) {
-      await (supabaseAdmin as any)
+      await adminClient
         .from("employees")
         .update({ manager_id: mentorId })
         .eq("id", employeeId)

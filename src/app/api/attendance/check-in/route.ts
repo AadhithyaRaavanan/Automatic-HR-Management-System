@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { Database } from "@/types/database.types";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 import { evaluatePreCheckInLock, getEmployeeWorkDate } from "@/lib/date/timezone";
 import { checkIdempotency, recordIdempotency } from "@/lib/api/idempotency";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
@@ -14,13 +14,17 @@ export async function POST(request: NextRequest) {
     return approvedCheck.response;
   }
   try {
+    const adminClient = (
+      typeof getAdminClient === "function" ? getAdminClient() : supabaseAdmin
+    ) as any;
+
     let response = NextResponse.next();
     const authHeader = request.headers.get("authorization");
     let user: any = null;
 
     if (authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
       const token = authHeader.slice(7).trim();
-      const { data: authData, error: tokenErr } = await supabaseAdmin.auth.getUser(token);
+      const { data: authData, error: tokenErr } = await adminClient.auth.getUser(token);
       if (!tokenErr && authData?.user) {
         user = authData.user;
       }
@@ -68,12 +72,12 @@ export async function POST(request: NextRequest) {
 
     // 1. Fetch employee shift settings and organization
     const [{ data: emp }, { data: member }] = await Promise.all([
-      (supabaseAdmin as any)
+      adminClient
         .from("employees")
         .select("id, organization_id, shift_start_time, shift_end_time, timezone")
         .eq("id", user.id)
         .maybeSingle(),
-      (supabaseAdmin as any)
+      adminClient
         .from("organization_members")
         .select("shift_start_time, shift_end_time")
         .eq("user_id", user.id)
@@ -160,45 +164,51 @@ export async function POST(request: NextRequest) {
       lastSeenAt: nowIso,
     });
 
-    let { data: session, error: insertErr } = await (supabaseAdmin as any)
-      .from("attendance_sessions")
-      .insert({
-        organization_id: orgId,
-        employee_id: user.id,
-        work_date: effectiveWorkDate,
-        check_in_at: nowIso,
-        last_seen_at: nowIso,
-        status: "checked_in",
-        source: "web",
-        note: initialNote,
-      })
-      .select()
-      .single();
+    const insertPayload: Record<string, any> = {
+      organization_id: orgId,
+      employee_id: user.id,
+      work_date: effectiveWorkDate,
+      check_in_at: nowIso,
+      last_seen_at: nowIso,
+      status: "checked_in",
+      source: "web",
+      note: initialNote,
+    };
 
-    if (
-      insertErr &&
-      (insertErr.code === "PGRST204" ||
-        insertErr.code === "42703" ||
-        /column .* does not exist|schema cache/i.test(String(insertErr.message || "")))
-    ) {
-      const fallback = await (supabaseAdmin as any)
+    let session: any = null;
+    let insertErr: any = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const res = await adminClient
         .from("attendance_sessions")
-        .insert({
-          organization_id: orgId,
-          employee_id: user.id,
-          work_date: effectiveWorkDate,
-          check_in_at: nowIso,
-          source: "web",
-          note: initialNote,
-        })
+        .insert(insertPayload)
         .select()
         .single();
-      session = fallback.data;
-      insertErr = fallback.error;
+      session = res.data;
+      insertErr = res.error;
+      if (!insertErr) break;
+
+      const isMissingCol =
+        insertErr.code === "PGRST204" ||
+        insertErr.code === "42703" ||
+        /column .* does not exist|schema cache/i.test(String(insertErr.message || ""));
+      if (!isMissingCol) break;
+
+      const msg = String(insertErr.message || "");
+      const colMatch =
+        msg.match(/Could not find the '([^']+)' column/i) ||
+        msg.match(/column (?:"?[a-zA-Z0-9_]+"?\.)?"?([a-zA-Z0-9_]+)"? does not exist/i);
+      const missingCol = colMatch?.[1];
+      if (missingCol && missingCol in insertPayload && !["employee_id", "work_date", "check_in_at"].includes(missingCol)) {
+        delete insertPayload[missingCol];
+        continue;
+      }
+
+      delete insertPayload.last_seen_at;
+      delete insertPayload.status;
     }
 
     try {
-      await (supabaseAdmin as any)
+      await adminClient
         .from("employees")
         .update({ last_seen_at: nowIso })
         .eq("id", user.id);
@@ -220,7 +230,7 @@ export async function POST(request: NextRequest) {
 
     // Recalculate day
     try {
-      await (supabaseAdmin.rpc as any)("recalculate_day", {
+      await (adminClient.rpc as any)("recalculate_day", {
         p_employee_id: user.id,
         p_work_date: effectiveWorkDate,
       });
@@ -228,7 +238,7 @@ export async function POST(request: NextRequest) {
 
     // Audit log
     try {
-      await (supabaseAdmin as any).from("audit_logs").insert({
+      await adminClient.from("audit_logs").insert({
         organization_id: orgId,
         actor_id: user.id,
         action: "ATTENDANCE_CHECKED_IN",

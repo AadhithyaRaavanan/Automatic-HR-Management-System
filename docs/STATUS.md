@@ -1,5 +1,23 @@
 # Pulse Release Handoff Status
 
+## Hosted deletion functions restored · 2 December 2026
+
+Deployed the repository definitions of delete_task(uuid) and the latest delete_project(uuid) to the live database and confirmed both POST operations appear in the Data API. A rollback-only fixture verified that an active administrator could delete an individual task and a project with its remaining linked task, both audit events were recorded, and a non-admin was denied both operations. Anonymous callers lack EXECUTE on both. The two focused route suites passed all six tests. No existing project or task was deleted.
+
+## Post-repair table availability · 2 December 2026
+
+The live service-role Data API returned HTTP 200 to zero-row reads for all 59 expected public tables and the user_roles view. All 53 literal database relation names in src and supabase/functions are covered. The dynamic department helper targets departments, employees and organization_members, all present. The live service-role API schema did not list delete_task or delete_project; these operations were not executed. This read-only audit verifies table availability, not user-role permissions or full workflow behavior.
+
+## Live schema repair applied · 2 December 2026
+
+The targeted repair committed on production project `bycyebxvxhmhelrvglvf`. A rollback trial passed before the commit. All 17 missing tables exist with RLS enabled and all 17 returned HTTP 200 to service-role zero-row reads. Production now has 59 public base tables. Three existing employees with intern titles received distinct ZX-INT numbers and six full-time employees received distinct ZX-EMP numbers. All 51 onboarding documents, the task_overdue notification and all eight existing approvals were retained. Each approved profile's new onboarding_status is COMPLETED.
+
+The transaction checked fingerprints of the original columns of all 42 existing tables, excluding updated_at on employees, onboarding_profiles and onboarding_documents. Authenticated users lack direct SELECT on recovery challenges and EXECUTE on the scheduler. The repair did not run a historical attendance cleanup or fabricate migration history. This was a targeted schema repair; browser workflows and full migration parity remain unverified. Reconcile the live schema before any future bulk database push.
+
+## Live schema repair preflight · 2 December 2026
+
+Read-only catalog inspection of the Pulse production project confirmed 42 public base tables and no Supabase CLI migration-history relation. All 17 previously reported tables are absent. Existing data includes nine employees, nine onboarding profiles, 51 onboarding documents and four tasks. Some later schema changes already exist, including `job_titles.department_id`. The first historical onboarding migration would reject one existing `task_overdue` notification. The employee migration would assign full-time status and employee-series business IDs to all nine employees, including three with intern in their job title. Confirm existing employment categories before backfilling business IDs and preserve the existing notification. No production writes occurred during this preflight.
+
 Last updated: 2026-11-28 (Pulse Product Review Items 1–10 implemented & verified locally from baseline `732bf1c`)
 
 ## Summary of Fixes (Baseline `732bf1c` → Current Revision)

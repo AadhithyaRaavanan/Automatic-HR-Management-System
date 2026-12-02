@@ -8,6 +8,8 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { KPI_CONFIG, EmployeeTypeKpiTargets } from "@/features/kpi/config";
 import { getKolkataToday } from "@/features/kpi/date-helper";
 import { getEmployeeWorkDate } from "@/lib/date/timezone";
+import { isKpiMissingTableError, resolveKpiAdminClient } from "@/features/kpi/goals-store";
+import { listFallbackAdjustmentsFromAuditLogs } from "@/features/kpi/adjustments-store";
 
 export interface KpiMetricItem {
   key: string;
@@ -822,7 +824,17 @@ export async function computeKpi(
   const regularizations: any[] = regularizationsRes?.data || [];
   const leaveDaysMap = leaveRes.map;
   const holidayMap = holidayRes.map;
-  const adjustments: any[] = adjustmentsRes?.data || [];
+  let adjustments: any[] = adjustmentsRes?.data || [];
+  if (adjustmentsRes?.error && isKpiMissingTableError(adjustmentsRes.error)) {
+    const fallbackAdj = await listFallbackAdjustmentsFromAuditLogs(resolveKpiAdminClient(), {
+      employeeId,
+      from,
+      to,
+    });
+    // listFallbackAdjustmentsFromAuditLogs returns chronological (ascending) order,
+    // while adjustmentMap below takes the first entry per metric (expecting newest first).
+    adjustments = [...fallbackAdj.adjustments].reverse();
+  }
 
   const adjustmentMap = new Map<string, { value: number; reason: string; createdAt?: string }>();
   for (const adj of adjustments) {

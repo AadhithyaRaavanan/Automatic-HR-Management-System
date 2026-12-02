@@ -6,7 +6,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { FEATURES } from "@/lib/features";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { getKolkataToday } from "@/features/kpi/date-helper";
-import { supabaseAdmin } from "@/lib/supabase/admin";
+import { isKpiMissingTableError, resolveKpiAdminClient } from "@/features/kpi/goals-store";
+import { saveFallbackAdjustmentToAuditLogs } from "@/features/kpi/adjustments-store";
 
 const ALLOWED_ADJUSTMENT_METRICS = new Set([
   "on_time_check_in_rate",
@@ -77,13 +78,17 @@ export async function POST(request: NextRequest) {
     }
 
     const todayIso = getKolkataToday();
-    const { data: newAdj, error } = await (supabaseAdmin as any)
+    const resolvedPeriodStart = period_start || todayIso;
+    const resolvedPeriodEnd = period_end || todayIso;
+
+    const admin = resolveKpiAdminClient();
+    const { data: primaryAdj, error } = await admin
       .from("kpi_adjustments")
       .insert({
         employee_id,
         metric,
-        period_start: period_start || todayIso,
-        period_end: period_end || todayIso,
+        period_start: resolvedPeriodStart,
+        period_end: resolvedPeriodEnd,
         override_value: numericOverride,
         reason: trimmedReason,
         created_by: caller.userId,
@@ -91,8 +96,25 @@ export async function POST(request: NextRequest) {
       .select()
       .single();
 
+    let newAdj = primaryAdj;
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      if (!isKpiMissingTableError(error)) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      const fallback = await saveFallbackAdjustmentToAuditLogs(admin, {
+        organizationId: caller.organizationId,
+        employeeId: employee_id,
+        metric,
+        periodStart: resolvedPeriodStart,
+        periodEnd: resolvedPeriodEnd,
+        overrideValue: numericOverride,
+        reason: trimmedReason,
+        createdBy: caller.userId,
+      });
+      if (fallback.error || !fallback.adjustment) {
+        return NextResponse.json({ error: fallback.error || error.message }, { status: 500 });
+      }
+      newAdj = fallback.adjustment;
     }
 
     return NextResponse.json({ success: true, adjustment: newAdj }, { status: 201 });

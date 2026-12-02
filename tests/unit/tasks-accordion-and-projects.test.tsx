@@ -92,7 +92,10 @@ vi.mock("@/features/tasks/hooks/use-tasks", async () => {
 });
 
 import TasksPage from "@/app/tasks/page";
-import { GET as getProjectsRoute } from "@/app/api/tasks/projects/route";
+import {
+  GET as getProjectsRoute,
+  POST as postProjectsRoute,
+} from "@/app/api/tasks/projects/route";
 
 function makeMutationStub() {
   return {
@@ -260,6 +263,7 @@ describe("/tasks single-open accordion boxes & production project section visibi
           return chain;
         },
         eq: () => chain,
+        limit: () => chain,
         order: () => chain,
         maybeSingle: async () => {
           if (table === "organization_members") {
@@ -268,6 +272,12 @@ describe("/tasks single-open accordion boxes & production project section visibi
           return { data: null, error: null };
         },
         then: (resolve: any, reject?: any) => {
+          if (table === "organization_members") {
+            return Promise.resolve({
+              data: [{ organization_id: "org-prod-1", role: "admin" }],
+              error: null,
+            }).then(resolve, reject);
+          }
           if (table === "projects") {
             projectQueryCount += 1;
             if (chain._selectCols.includes("department_id")) {
@@ -311,5 +321,174 @@ describe("/tasks single-open accordion boxes & production project section visibi
       name: "Production Roadmap",
       code: "PROD",
     });
+  });
+
+  it("keeps all projects visible across >25 tasks, opens non-empty project group first, and offers View Projects from 0-task Board", async () => {
+    const manyTasks = [
+      ...Array.from({ length: 26 }, (_, idx) => ({
+        id: `t-alpha-${idx}`,
+        organization_id: "org-1",
+        project_id: "proj-alpha",
+        parent_task_id: null,
+        title: `Alpha ${idx}`,
+        description: null,
+        creator_id: "user-admin",
+        assignee_id: "user-admin",
+        status: "todo",
+        priority: "medium",
+        due_date: null,
+        estimated_minutes: null,
+        started_at: null,
+        completed_at: null,
+        cancelled_at: null,
+        created_at: "2026-12-01T08:00:00Z",
+        updated_at: "2026-12-01T08:00:00Z",
+      })),
+      {
+        id: "t-late-project",
+        organization_id: "org-1",
+        project_id: "proj-late",
+        parent_task_id: null,
+        title: "Late Page Project Task",
+        description: null,
+        creator_id: "user-admin",
+        assignee_id: "user-admin",
+        status: "todo",
+        priority: "high",
+        due_date: null,
+        estimated_minutes: null,
+        started_at: null,
+        completed_at: null,
+        cancelled_at: null,
+        created_at: "2026-11-01T08:00:00Z",
+        updated_at: "2026-11-01T08:00:00Z",
+      },
+    ];
+
+    mockUseTasksData.mockReturnValue({
+      isLoading: false,
+      refetch: vi.fn(),
+      data: {
+        tasks: manyTasks,
+        projects: [
+          { id: "proj-empty", name: "https issue", code: "HTTPS" },
+          { id: "proj-alpha", name: "Alpha", code: "ALP" },
+          { id: "proj-late", name: "Late Page", code: "LATE" },
+        ],
+        employees: [{ id: "user-admin", full_name: "Aadhithya", email: "admin@example.com", role: "admin" }],
+        departments: [],
+        taskTypes: [],
+        recurrences: [],
+      },
+    });
+
+    const view = render(<TasksPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /List view/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Group by Project/i }));
+
+    // Late Page project (whose task fell beyond page 1's 25-row slice) is still rendered cleanly
+    const lateRow = document.querySelector('tr[data-project-group-id="proj-late"]');
+    const alphaRow = document.querySelector('tr[data-project-group-id="proj-alpha"]');
+    const emptyRow = document.querySelector('tr[data-project-group-id="proj-empty"]');
+    expect(lateRow).not.toBeNull();
+    expect(alphaRow).not.toBeNull();
+    expect(emptyRow).not.toBeNull();
+    // Non-empty proj-alpha expands automatically instead of 0-task proj-empty
+    expect(alphaRow?.getAttribute("aria-expanded")).toBe("true");
+    expect(emptyRow?.getAttribute("aria-expanded")).toBe("false");
+
+    cleanup();
+
+    // 0-task Board with existing projects offers quick "View Projects (1)" button
+    mockUseTasksData.mockReturnValue({
+      isLoading: false,
+      refetch: vi.fn(),
+      data: {
+        tasks: [],
+        projects: [{ id: "proj-only", name: "Production Init", code: "INIT" }],
+        employees: [],
+        departments: [],
+        taskTypes: [],
+        recurrences: [],
+      },
+    });
+
+    render(<TasksPage />);
+    const viewProjectsBtn = screen.getByRole("button", { name: /View Projects \(1\)/i });
+    fireEvent.click(viewProjectsBtn);
+    await waitFor(() => {
+      const projRow = document.querySelector('tr[data-project-group-id="proj-only"]');
+      expect(projRow).not.toBeNull();
+      expect(projRow?.textContent).toContain("INIT · Production Init");
+    });
+  });
+
+  it("POST /api/tasks/projects strips missing optional columns on schema-cache error and creates project", async () => {
+    mockRequireApprovedUser.mockResolvedValue({
+      user: { id: "user-admin", app_metadata: {}, user_metadata: {} },
+      role: "admin",
+      userId: "user-admin",
+      supabase: {},
+    });
+
+    mockAdminFrom.mockImplementation((table: string) => {
+      let insertedPayload: any = null;
+      const chain: any = {
+        select: () => chain,
+        eq: () => chain,
+        limit: () => chain,
+        insert: (payload: any) => {
+          insertedPayload = { ...payload };
+          return chain;
+        },
+        single: async () => {
+          if (table === "projects" && "description" in insertedPayload) {
+            return {
+              data: null,
+              error: {
+                code: "PGRST204",
+                message: "Could not find the 'description' column of 'projects' in the schema cache",
+              },
+            };
+          }
+          return {
+            data: {
+              id: "proj-created-fallback",
+              organization_id: "org-prod-1",
+              name: insertedPayload.name,
+              code: insertedPayload.code,
+              created_at: "2026-12-02T00:00:00Z",
+            },
+            error: null,
+          };
+        },
+        then: (resolve: any) => {
+          if (table === "organization_members") {
+            return resolve({ data: [{ organization_id: "org-prod-1", role: "admin" }], error: null });
+          }
+          return resolve({ data: [], error: null });
+        },
+      };
+      return chain;
+    });
+
+    const req = new NextRequest("https://pulse.zenxea.com/api/tasks/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Prod Fallback Project",
+        code: "PFP",
+        description: "Optional description",
+      }),
+    });
+    const res = await postProjectsRoute(req);
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json).toMatchObject({
+      success: true,
+      projectId: "proj-created-fallback",
+    });
+    expect(json.project.name).toBe("Prod Fallback Project");
   });
 });
