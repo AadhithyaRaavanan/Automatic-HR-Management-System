@@ -447,6 +447,16 @@ function TasksWorkspaceContent() {
   );
 
   const isPureEmployee = isRegularEmployee && !isDepartmentHead;
+  const inchargeProjectIds = React.useMemo(
+    () =>
+      new Set(
+        projects
+          .filter((p) => p.incharge_id && p.incharge_id === userId)
+          .map((p) => p.id)
+      ),
+    [projects, userId]
+  );
+  const canCreateTasks = userRole === "admin" || inchargeProjectIds.size > 0;
   const isTaskAssigneeLockedByProject = Boolean(
     inheritedTaskSettings?.isAssigneeLocked &&
       inheritedTaskSettings.inchargeId &&
@@ -1118,7 +1128,7 @@ function TasksWorkspaceContent() {
         return {
           inchargeLabel: null,
           deptLabel: null,
-          canCreateTaskInProject: !isRestrictedDeptHead,
+          canCreateTaskInProject: userRole === "admin",
         };
       }
       const inchargeLabel = proj.incharge_id ? formatPerson(proj.incharge_id) : null;
@@ -1135,7 +1145,7 @@ function TasksWorkspaceContent() {
       return {
         inchargeLabel,
         deptLabel,
-        canCreateTaskInProject: !isRestrictedDeptHead || myAssignedProjectIds.has(proj.id),
+        canCreateTaskInProject: userRole === "admin" || proj.incharge_id === userId,
       };
     };
 
@@ -1162,7 +1172,7 @@ function TasksWorkspaceContent() {
           label: "No Project",
           inchargeLabel: null,
           deptLabel: null,
-          canCreateTaskInProject: !isRestrictedDeptHead,
+          canCreateTaskInProject: userRole === "admin",
           isUnassignedProject: true,
           tasks: [task],
         });
@@ -1369,14 +1379,24 @@ function TasksWorkspaceContent() {
     requestAnimationFrame(() => createTaskOpener.current?.focus());
   };
   const handleOpenCreateModal = (defaultProjectId?: string | React.MouseEvent) => {
+    if (!canCreateTasks) {
+      toast.error("Only admins and project incharges can create tasks");
+      return;
+    }
     createTaskOpener.current = document.activeElement as HTMLElement;
     const requestedProjectId =
       typeof defaultProjectId === "string" ? defaultProjectId : "";
-    const resolvedProjectId = isRestrictedDeptHead
-      ? (requestedProjectId && myAssignedProjectIds.has(requestedProjectId)
+    const firstInchargeProjectId = Array.from(inchargeProjectIds)[0] || "";
+    const resolvedProjectId =
+      userRole !== "admin"
+        ? requestedProjectId && inchargeProjectIds.has(requestedProjectId)
           ? requestedProjectId
-          : myAssignedProjects[0]?.id || "")
-      : requestedProjectId;
+          : firstInchargeProjectId
+        : isRestrictedDeptHead
+        ? requestedProjectId && myAssignedProjectIds.has(requestedProjectId)
+          ? requestedProjectId
+          : myAssignedProjects[0]?.id || ""
+        : requestedProjectId;
     editedFields.current.clear();
     setSelectedTypeId("");
     setNewTitle("");
@@ -1422,6 +1442,10 @@ function TasksWorkspaceContent() {
       return;
     }
 
+    if (userRole !== "admin" && (!newProjectId || !inchargeProjectIds.has(newProjectId))) {
+      toast.error("Only admins and project incharges can create tasks inside their assigned project");
+      return;
+    }
     if (isRestrictedDeptHead) {
       if (!newProjectId || !myAssignedProjectIds.has(newProjectId)) {
         toast.error(
@@ -1669,15 +1693,17 @@ function TasksWorkspaceContent() {
             </button>
           )}
 
-          <button
-            type="button"
-            data-tour="create-task-btn"
-            onClick={handleOpenCreateModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-black hover:bg-[#1A1A1A] text-xs font-semibold text-white cursor-pointer shadow-xs transition-colors"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Create task</span>
-          </button>
+          {canCreateTasks && (
+            <button
+              type="button"
+              data-tour="create-task-btn"
+              onClick={() => handleOpenCreateModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-black hover:bg-[#1A1A1A] text-xs font-semibold text-white cursor-pointer shadow-xs transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Create task</span>
+            </button>
+          )}
         </div>
       </div>
 

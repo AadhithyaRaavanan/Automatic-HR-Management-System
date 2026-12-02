@@ -91,6 +91,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const isProjectIncharge = Boolean(targetProject && targetProject.incharge_id === userId);
+  if (role !== "admin" && !isProjectIncharge) {
+    return NextResponse.json(
+      { error: "Forbidden: Only admins and project incharges can create tasks." },
+      { status: 403 }
+    );
+  }
+
   if (isRestrictedDeptHead) {
     if (!targetProject || !isProjectAssignedToUser(targetProject, userId, headedDeptIds)) {
       return NextResponse.json(

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  canDepartmentHeadManageTask,
+  canUserViewProject,
+  canUserViewTask,
   ProjectAccessShape,
 } from "@/features/tasks/project-access";
 import {
@@ -113,30 +114,27 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  const visibleTasks = allTasks.filter((t) => {
-    if (role === "admin" || role === "hr") return true;
-    if (t.creator_id === userId || t.assignee_id === userId) return true;
-    if (
-      role === "manager" &&
-      ((t.assignee_id && directReportIds.has(t.assignee_id)) ||
-        (t.creator_id && directReportIds.has(t.creator_id)))
-    ) {
-      return true;
-    }
-    if (isDepartmentHead) {
-      return canDepartmentHeadManageTask(t, userId, headedDeptIds, projectMap, empDeptMap);
-    }
-    if (t.project_id) {
-      const proj = projectMap.get(t.project_id);
-      if (proj?.incharge_id === userId) return true;
-    }
-    return false;
-  });
+  const callerDeptId = empDeptMap.get(userId) || null;
+  const visibleProjects = projects.filter((p) =>
+    canUserViewProject(p, userId, role, callerDeptId)
+  );
+  const visibleTasks = allTasks.filter((t) =>
+    canUserViewTask(
+      t,
+      userId,
+      role,
+      callerDeptId,
+      projectMap,
+      directReportIds,
+      headedDeptIds,
+      empDeptMap
+    )
+  );
 
   return NextResponse.json(
     {
       tasks: visibleTasks,
-      projects,
+      projects: visibleProjects,
       departments,
       headedDepartmentIds: headedDeptIds,
     },

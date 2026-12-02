@@ -295,3 +295,89 @@ export function filterDepartmentPeople<T extends EmployeeDeptShape>(
       Boolean(emp.department_id && headedSet.has(emp.department_id))
   );
 }
+
+/**
+ * Checks whether a user can view a project based on its assignment scope:
+ * - "company": everyone in the org
+ * - "department": only members of the project's department(s) (+ project incharge / admin / hr)
+ * - "individual": only the project incharge (+ admin / hr)
+ */
+export function canUserViewProject(
+  project: ProjectAccessShape | null | undefined,
+  userId: string | null | undefined,
+  role: string,
+  userDeptId: string | null | undefined
+): boolean {
+  if (!project || !userId) return false;
+  if (role === "admin" || role === "hr") return true;
+  if (project.incharge_id === userId) return true;
+
+  const scope = String(project.assignment_type || "company").toLowerCase();
+  if (scope === "company") return true;
+  if (scope === "department") {
+    const deptIds = getEntityDepartmentIds(project);
+    return Boolean(userDeptId && deptIds.includes(userDeptId));
+  }
+  return false;
+}
+
+/**
+ * Checks whether a user can view a task based on its (or its parent project's) assignment scope:
+ * - "company": everyone in the org
+ * - "department": only members of the target department(s) (+ creator / assignee / project incharge / admin / hr)
+ * - "individual": only creator, assignee, project incharge (+ admin / hr / direct manager)
+ */
+export function canUserViewTask(
+  task: TaskAccessShape | null | undefined,
+  userId: string | null | undefined,
+  role: string,
+  userDeptId: string | null | undefined,
+  projectsById: Map<string, ProjectAccessShape>,
+  directReportIds: Set<string>,
+  headedDeptIds: string[],
+  employeeDeptById: Map<string, string | null | undefined>
+): boolean {
+  if (!task || !userId) return false;
+  if (role === "admin" || role === "hr") return true;
+  if (task.creator_id === userId || task.assignee_id === userId) return true;
+
+  const parentProject = task.project_id ? projectsById.get(task.project_id) : undefined;
+  if (parentProject?.incharge_id === userId) return true;
+
+  const scope = String(
+    parentProject?.assignment_type || task.assignment_type || "company"
+  ).toLowerCase();
+
+  if (scope === "company") {
+    return true;
+  }
+
+  if (scope === "department") {
+    const taskDeptIds = getEntityDepartmentIds(task);
+    const projDeptIds = parentProject ? getEntityDepartmentIds(parentProject) : [];
+    const allowedDepts = new Set([...taskDeptIds, ...projDeptIds]);
+    if (userDeptId && allowedDepts.has(userDeptId)) {
+      return true;
+    }
+    if (headedDeptIds.length > 0) {
+      return canDepartmentHeadManageTask(
+        task,
+        userId,
+        headedDeptIds,
+        projectsById,
+        employeeDeptById
+      );
+    }
+    return false;
+  }
+
+  if (
+    role === "manager" &&
+    ((task.assignee_id && directReportIds.has(task.assignee_id)) ||
+      (task.creator_id && directReportIds.has(task.creator_id)))
+  ) {
+    return true;
+  }
+
+  return false;
+}
