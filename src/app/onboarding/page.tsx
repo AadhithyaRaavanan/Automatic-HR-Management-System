@@ -1261,10 +1261,14 @@ export default function OnboardingPage() {
                       Upload a recent, clear passport-style color photograph (PDF, JPG, or PNG format, max 10MB).
                     </p>
                   </div>
-                  {getDoc("photo") && (
+                  {getDoc("photo") ? (
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                       <Check className="w-3 h-3" />
                       Uploaded
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                      Required
                     </span>
                   )}
                 </div>
@@ -1332,10 +1336,14 @@ export default function OnboardingPage() {
                       Upload your updated professional resume in PDF, JPG, or PNG format (max 10MB).
                     </p>
                   </div>
-                  {getDoc("resume") && (
+                  {getDoc("resume") ? (
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                       <Check className="w-3 h-3" />
                       Uploaded
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                      Required
                     </span>
                   )}
                 </div>
@@ -1438,10 +1446,14 @@ export default function OnboardingPage() {
                         Please upload your genuine {highestQualification} certificate or provisional proof in PDF, JPG, or PNG format (max 10MB).
                       </p>
                     </div>
-                    {getDoc(QUALIFICATION_DOC_MAP[highestQualification]?.docType) && (
+                    {getDoc(QUALIFICATION_DOC_MAP[highestQualification]?.docType) ? (
                       <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                         <Check className="w-3 h-3" />
                         Uploaded
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                        Required
                       </span>
                     )}
                   </div>
@@ -1908,10 +1920,14 @@ export default function OnboardingPage() {
                   <h4 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
                     PAN Card (Permanent Account Number) <span className="text-status-danger">*</span>
                   </h4>
-                  {getDoc("pan_card") && (
+                  {getDoc("pan_card") ? (
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                       <Check className="w-3 h-3" />
                       Uploaded
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                      Required
                     </span>
                   )}
                 </div>
@@ -2209,10 +2225,14 @@ export default function OnboardingPage() {
                     Document must clearly display your account number, account holder name, and IFSC code.
                   </p>
                 </div>
-                {getDoc("bank_proof") && (
+                {getDoc("bank_proof") ? (
                   <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                     <Check className="w-3 h-3" />
                     Uploaded
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                    Required
                   </span>
                 )}
               </div>
