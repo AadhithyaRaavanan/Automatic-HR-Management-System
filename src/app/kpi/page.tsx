@@ -31,6 +31,12 @@ import { KpiAttendanceCalendar } from "@/features/kpi/components/kpi-attendance-
 import { KpiCompactSummaryLines } from "@/features/kpi/components/kpi-compact-summary-lines";
 import { KpiDetailDrawer } from "@/features/kpi/components/kpi-detail-drawer";
 import { KpiTeamOverview } from "@/features/kpi/components/kpi-team-overview";
+import {
+  GOAL_STATUS_FILTERS,
+  computeGoalStatusCounts,
+  filterGoalsByStatus,
+  normalizeGoalStatus,
+} from "@/features/kpi/goals-filters";
 import { KpiCalculationFooter } from "@/features/kpi/components/kpi-calculation-footer";
 import { getNextActionSuggestions } from "@/features/kpi/plain-language";
 import {
@@ -112,6 +118,9 @@ function KpiContent() {
   const [goalAssigneeId, setGoalAssigneeId] = React.useState<string>("");
   const [calcOpen, setCalcOpen] = React.useState<boolean>(false);
   const [showAllTimeHistory, setShowAllTimeHistory] = React.useState<boolean>(false);
+  const [goalStatusFilter, setGoalStatusFilter] = React.useState<
+    "all" | "not_started" | "on_track" | "at_risk" | "done"
+  >("all");
 
   // Default target employee to param (only when param changes) or current user
   React.useEffect(() => {
@@ -529,10 +538,12 @@ function KpiContent() {
 
   // Goals progress summary
   const goalsList = goalsData?.goals || [];
-  const notStartedGoals = goalsList.filter((g: any) => g.status === "not_started").length;
-  const onTrackGoals = goalsList.filter((g: any) => g.status === "on_track").length;
-  const atRiskGoals = goalsList.filter((g: any) => g.status === "at_risk").length;
-  const doneGoals = goalsList.filter((g: any) => g.status === "done").length;
+  const goalCounts = computeGoalStatusCounts(goalsList);
+  const notStartedGoals = goalCounts.not_started;
+  const onTrackGoals = goalCounts.on_track;
+  const atRiskGoals = goalCounts.at_risk;
+  const doneGoals = goalCounts.done;
+  const filteredGoalsList = filterGoalsByStatus(goalsList, goalStatusFilter);
 
   // Next actions suggestions powered directly by authoritative server computation
   const missingCheckInDates: string[] = kpiData?.current?.actionableMissingDates || [];
@@ -1092,26 +1103,66 @@ function KpiContent() {
               )}
             </div>
 
+            {/* Goal status filter buttons (interactive toggles, hidden until at least one goal exists) */}
             {goalsList.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium tabular-nums">
-                  Not started: <strong>{notStartedGoals}</strong>
-                </span>
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium tabular-nums">
-                  On track: <strong>{onTrackGoals}</strong>
-                </span>
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium tabular-nums">
-                  At risk: <strong>{atRiskGoals}</strong>
-                </span>
-                <span className="px-3 py-1 rounded-full bg-card-subtle border border-border-light font-medium tabular-nums">
-                  Completed: <strong>{doneGoals}</strong>
-                </span>
+              <div
+                role="group"
+                aria-label="Filter goals by status"
+                className="flex flex-wrap items-center gap-2 text-xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={goalStatusFilter === "all"}
+                  onClick={() => setGoalStatusFilter("all")}
+                  className={cn(
+                    "px-3 py-1 rounded-full border font-medium transition-colors cursor-pointer",
+                    goalStatusFilter === "all"
+                      ? "bg-black text-white border-black"
+                      : "bg-card-subtle text-text-primary border-border-light hover:bg-card"
+                  )}
+                >
+                  All: <strong>{goalsList.length}</strong>
+                </button>
+                {GOAL_STATUS_FILTERS.map((filter) => {
+                  const isActive = goalStatusFilter === filter.key;
+                  const count =
+                    filter.key === "not_started"
+                      ? notStartedGoals
+                      : filter.key === "on_track"
+                        ? onTrackGoals
+                        : filter.key === "at_risk"
+                          ? atRiskGoals
+                          : doneGoals;
+
+                  return (
+                    <button
+                      key={filter.key}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() =>
+                        setGoalStatusFilter((prev) => (prev === filter.key ? "all" : filter.key))
+                      }
+                      className={cn(
+                        "px-3 py-1 rounded-full border font-medium transition-colors cursor-pointer",
+                        isActive
+                          ? "bg-black text-white border-black"
+                          : "bg-card-subtle text-text-primary border-border-light hover:bg-card"
+                      )}
+                    >
+                      {filter.label}: <strong>{count}</strong>
+                    </button>
+                  );
+                })}
               </div>
             )}
 
             <div className="space-y-3 pt-1">
-              {goalsList.length > 0 ? (
-                goalsList.map((g: any) => (
+              {goalsList.length === 0 ? (
+                <p className="text-xs text-text-tertiary text-center py-4">
+                  No goals set for this period.
+                </p>
+              ) : filteredGoalsList.length > 0 ? (
+                filteredGoalsList.map((g: any) => (
                   <div
                     key={g.id}
                     className="p-4 rounded-xl bg-card-subtle/70 border border-border-light space-y-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -1133,7 +1184,7 @@ function KpiContent() {
                     <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
                       <select
                         aria-label={`Update goal status for ${g.title}`}
-                        value={g.status}
+                        value={normalizeGoalStatus(g.status)}
                         onChange={(e) => updateGoalStatus.mutate({ id: g.id, status: e.target.value })}
                         className="px-2.5 py-1.5 rounded-lg bg-card border border-border-light text-xs font-bold text-text-primary cursor-pointer focus-visible:outline-2 focus-visible:outline-black"
                       >
@@ -1146,25 +1197,17 @@ function KpiContent() {
                   </div>
                 ))
               ) : (
-                <div className="p-5 rounded-xl bg-card-subtle/50 border border-dashed border-border-light text-center space-y-2.5">
-                  <p className="text-xs text-text-secondary font-medium">
-                    {isManagerOrAdmin
-                      ? `No goals assigned to ${isSelfView ? "you" : targetEmployeeName} for this period yet.`
-                      : "No goals assigned for this period yet. Goals created by your manager or linked from Tasks appear here."}
+                <div className="text-center py-6 space-y-2">
+                  <p className="text-xs text-text-tertiary">
+                    No goals match the selected status filter.
                   </p>
-                  {isManagerOrAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGoalAssigneeId(effectiveEmpId);
-                        openModalWithFocusSave(setCreateGoalOpen);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-black hover:bg-[#1A1A1A] text-white text-xs font-bold cursor-pointer focus-visible:outline-2 focus-visible:outline-black"
-                    >
-                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Set first goal</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setGoalStatusFilter("all")}
+                    className="px-3 py-1 rounded-full bg-card-subtle hover:bg-card border border-border-light text-xs font-semibold text-text-primary cursor-pointer"
+                  >
+                    Show all goals
+                  </button>
                 </div>
               )}
             </div>
