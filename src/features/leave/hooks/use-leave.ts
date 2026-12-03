@@ -34,6 +34,32 @@ const mockLeaveTypes: LeaveType[] = [
   { id: "00000000-0000-0000-0000-000000000003", organization_id: "00000000-0000-0000-0000-000000000001", name: "Earned Leave", code: "EL", description: "1 day/month (12 days/year), 45-day max accumulation cap", is_paid: true, is_active: true },
 ];
 
+async function fetchLeaveView<T>(
+  supabase: ReturnType<typeof createClient>,
+  queryString: string
+): Promise<T | null> {
+  if (typeof fetch !== "function") return null;
+  try {
+    const headers: Record<string, string> = {};
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+    } catch {}
+    const res = await fetch(`/api/leave/requests?${queryString}`, {
+      headers,
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 export function useLeaveTypes() {
   const supabase = createClient();
   return useQuery<LeaveType[]>({
@@ -45,6 +71,16 @@ export function useLeaveTypes() {
         .select("*")
         .eq("is_active", true)
         .order("name");
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data as LeaveType[];
+      }
+      const apiRes = await fetchLeaveView<{ leaveTypes?: LeaveType[] }>(
+        supabase,
+        "view=types"
+      );
+      if (Array.isArray(apiRes?.leaveTypes) && apiRes.leaveTypes.length > 0) {
+        return apiRes.leaveTypes;
+      }
       if (error) {
         if (
           error.code === "PGRST205" ||
@@ -56,8 +92,7 @@ export function useLeaveTypes() {
         }
         throw error;
       }
-      const list = (data || []) as LeaveType[];
-      return list.length > 0 ? list : mockLeaveTypes;
+      return mockLeaveTypes;
     },
   });
 }
@@ -90,6 +125,16 @@ export function useLeavePolicies() {
           leave_types:leave_type_id (*)
         `)
         .order("created_at");
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data as LeavePolicy[];
+      }
+      const apiRes = await fetchLeaveView<{ policies?: LeavePolicy[] }>(
+        supabase,
+        "view=policies"
+      );
+      if (Array.isArray(apiRes?.policies) && apiRes.policies.length > 0) {
+        return apiRes.policies;
+      }
       if (error) {
         if (
           error.code === "PGRST205" ||
@@ -101,7 +146,7 @@ export function useLeavePolicies() {
         }
         throw error;
       }
-      return (data || []) as LeavePolicy[];
+      return [];
     },
   });
 }
@@ -242,6 +287,27 @@ export function useLeaveBalances(
       }
 
       const { data, error } = await query;
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const rows = (data as LeaveBalance[]).filter(
+          (row) => row.leave_types?.is_active !== false
+        );
+        return selfOnly || targetEmployeeId ? deduplicateLeaveBalances(rows) : rows;
+      }
+
+      const balParams = new URLSearchParams({ view: "balances" });
+      if (selfOnly) balParams.set("selfOnly", "true");
+      if (targetEmployeeId) balParams.set("employeeId", targetEmployeeId);
+      const apiRes = await fetchLeaveView<{ balances?: LeaveBalance[] }>(
+        supabase,
+        balParams.toString()
+      );
+      if (Array.isArray(apiRes?.balances) && apiRes.balances.length > 0) {
+        const rows = apiRes.balances.filter(
+          (row) => row.leave_types?.is_active !== false
+        );
+        return selfOnly || targetEmployeeId ? deduplicateLeaveBalances(rows) : rows;
+      }
+
       if (error) {
         if (
           error.code === "PGRST205" ||
@@ -253,10 +319,7 @@ export function useLeaveBalances(
         }
         throw error;
       }
-      const rows = ((data || []) as LeaveBalance[]).filter(
-        (row) => row.leave_types?.is_active !== false
-      );
-      return selfOnly || targetEmployeeId ? deduplicateLeaveBalances(rows) : rows;
+      return [];
     },
   });
 }
@@ -443,6 +506,22 @@ export function useLeaveRequests(
       }
 
       const { data, error } = await query;
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data as LeaveRequest[];
+      }
+
+      const reqParams = new URLSearchParams({ view: "requests" });
+      if (selfOnly) reqParams.set("selfOnly", "true");
+      if (targetEmployeeId) reqParams.set("employeeId", targetEmployeeId);
+      if (status && status !== "all") reqParams.set("status", status);
+      const apiRes = await fetchLeaveView<{ requests?: LeaveRequest[] }>(
+        supabase,
+        reqParams.toString()
+      );
+      if (Array.isArray(apiRes?.requests)) {
+        return apiRes.requests;
+      }
+
       if (error) {
         if (
           error.code === "PGRST205" ||
@@ -454,7 +533,7 @@ export function useLeaveRequests(
         }
         throw error;
       }
-      return (data || []) as LeaveRequest[];
+      return [];
     },
   });
 }
@@ -566,11 +645,17 @@ export function useRequestLeave() {
         }
       } catch {}
 
+      const cachedTypes = (queryClient.getQueryData(["leave-types"]) as LeaveType[] | undefined) || [];
+      const selectedType =
+        cachedTypes.find((lt) => lt.id === leaveTypeId) ||
+        mockLeaveTypes.find((lt) => lt.id === leaveTypeId);
+
       const res = await fetch("/api/leave/requests", {
         method: "POST",
         headers,
         body: JSON.stringify({
           leaveTypeId,
+          leaveTypeCode: selectedType?.code,
           startDate,
           endDate,
           dayPart,

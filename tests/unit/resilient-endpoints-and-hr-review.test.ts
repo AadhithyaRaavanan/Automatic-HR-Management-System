@@ -42,6 +42,7 @@ vi.mock("@/lib/supabase/admin", () => ({
 }));
 
 import { GET as processTimeoutsGet } from "@/app/api/attendance/process-timeouts/route";
+import { GET as leaveRequestsGet } from "@/app/api/leave/requests/route";
 import { getKpiCallerContext } from "@/features/kpi/auth-helper";
 
 describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
@@ -144,5 +145,103 @@ describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
     expect(ctx.errorResponse).toBeNull();
     expect(ctx.caller?.role).toBe("hr");
     expect(ctx.caller?.organizationId).toBe("org-1");
+  });
+
+  it("returns admin self leave_requests and leave_balances from /api/leave/requests even when organization_members is absent and client RLS hides aal1 rows", async () => {
+    const sampleBalance = {
+      id: "bal-1",
+      employee_id: "admin-1",
+      organization_id: "org-1",
+      leave_type_id: "lt-el",
+      allocated: 12,
+      used: 0,
+      carried_forward: 0,
+      adjusted: 0,
+      leave_types: { id: "lt-el", code: "EL", name: "Earned Leave", is_active: true },
+    };
+    const sampleRequest = {
+      id: "req-1",
+      employee_id: "admin-1",
+      organization_id: "org-1",
+      leave_type_id: "lt-el",
+      start_date: "2026-12-08",
+      end_date: "2026-12-09",
+      total_days: 2,
+      day_part: "full",
+      status: "pending",
+      reason: "Family trip",
+      leave_types: { id: "lt-el", code: "EL", name: "Earned Leave" },
+    };
+
+    const makeChain = (table: string) => {
+      const filters: Record<string, any> = {};
+      const chain: any = {
+        select: () => chain,
+        eq: (k: string, v: any) => {
+          filters[k] = v;
+          return chain;
+        },
+        in: () => chain,
+        order: () => chain,
+        limit: () => chain,
+        maybeSingle: async () => {
+          if (table === "employees") {
+            return { data: { id: "admin-1", organization_id: "org-1", timezone: "Asia/Kolkata" }, error: null };
+          }
+          if (table === "organization_members" || table === "user_roles") {
+            return { data: null, error: { code: "PGRST205", message: "missing table" } };
+          }
+          return { data: null, error: null };
+        },
+        then: (resolve: any) => {
+          if (table === "leave_balances") {
+            return resolve({ data: [sampleBalance], error: null });
+          }
+          if (table === "leave_requests") {
+            return resolve({ data: [sampleRequest], error: null });
+          }
+          return resolve({ data: [], error: null });
+        },
+      };
+      return chain;
+    };
+
+    const adminClient = { from: vi.fn((table: string) => makeChain(table)) };
+    const rlsBlockedUserClient = {
+      from: vi.fn(() => {
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          order: () => chain,
+          limit: () => chain,
+          then: (resolve: any) => resolve({ data: [], error: null }),
+        };
+        return chain;
+      }),
+    };
+
+    mockGetAdminClient.mockReturnValue(adminClient);
+    mockRequireApprovedUser.mockResolvedValue({
+      user: { id: "admin-1" },
+      role: "admin",
+      userId: "admin-1",
+      supabase: rlsBlockedUserClient,
+    });
+
+    const reqsRes = await leaveRequestsGet(
+      new NextRequest("http://localhost:3000/api/leave/requests?view=requests&selfOnly=true")
+    );
+    const reqsJson = await reqsRes.json();
+    expect(reqsRes.status).toBe(200);
+    expect(reqsJson.requests).toHaveLength(1);
+    expect(reqsJson.requests[0].id).toBe("req-1");
+
+    const balsRes = await leaveRequestsGet(
+      new NextRequest("http://localhost:3000/api/leave/requests?view=balances&selfOnly=true")
+    );
+    const balsJson = await balsRes.json();
+    expect(balsRes.status).toBe(200);
+    expect(balsJson.balances).toHaveLength(1);
+    expect(balsJson.balances[0].leave_types.code).toBe("EL");
   });
 });
