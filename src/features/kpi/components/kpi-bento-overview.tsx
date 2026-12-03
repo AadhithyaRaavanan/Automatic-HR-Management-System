@@ -11,15 +11,20 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-interface HistorySlice {
+interface HistoryPeriod {
   label?: string;
+  from?: string;
+  to?: string;
   overallScore?: number | null;
   attendanceScore?: number | null;
-  taskScore?: number | null;
-  workedHours?: number;
-  targetHours?: number;
-  onTimeRate?: number | null;
-  lateOrOverdueCount?: number;
+  hoursScore?: number | null;
+  tasksScore?: number | null;
+}
+
+interface HoursBreakdown {
+  workedMinutes?: number;
+  effectiveMinutes?: number;
+  targetMinutes?: number;
 }
 
 interface KpiBentoOverviewProps {
@@ -30,11 +35,8 @@ interface KpiBentoOverviewProps {
   previousPeriodLabel: string;
   periodLabel: string;
   currentMetrics: any;
-  hoursBreakdown?: {
-    workedHours?: number;
-    expectedHours?: number;
-  } | null;
-  historySlices?: HistorySlice[];
+  hoursBreakdown?: HoursBreakdown | null;
+  historyPeriods?: HistoryPeriod[];
   onExportCsv: () => void;
   exportDisabled?: boolean;
   onOpenMetric: (key: string, label: string) => void;
@@ -67,29 +69,52 @@ export function KpiBentoOverview({
   periodLabel,
   currentMetrics,
   hoursBreakdown,
-  historySlices = [],
+  historyPeriods = [],
   onExportCsv,
   exportDisabled = false,
   onOpenMetric,
 }: KpiBentoOverviewProps) {
   const [hoveredIdx, setHoveredIdx] = React.useState<number | null>(null);
 
-  const onTimePct = clampPct(currentMetrics?.on_time_check_in_rate?.value);
-  const daysPresentPct = clampPct(currentMetrics?.days_worked_vs_expected?.value);
-  const daysPresentNum = currentMetrics?.days_worked_vs_expected?.numerator ?? 0;
-  const daysPresentDen = currentMetrics?.days_worked_vs_expected?.denominator ?? 0;
+  const onTimeVal = currentMetrics?.on_time_check_in_rate?.value ?? null;
+  const daysPresentVal = currentMetrics?.days_worked_vs_expected?.value ?? null;
+  const tasksCompletedVal = currentMetrics?.tasks_completed_vs_assigned?.value ?? null;
+  const taskOnTimeVal = currentMetrics?.task_on_time_rate?.value ?? null;
 
-  const tasksCompletedPct = clampPct(currentMetrics?.tasks_completed_vs_assigned?.value);
-  const tasksDoneNum = currentMetrics?.tasks_completed_vs_assigned?.numerator ?? 0;
-  const tasksAssignedDen = currentMetrics?.tasks_completed_vs_assigned?.denominator ?? 0;
-  const taskOnTimePct = clampPct(currentMetrics?.task_on_time_rate?.value);
+  const onTimePct = clampPct(onTimeVal);
+  const daysPresentPct = clampPct(daysPresentVal);
+  const tasksCompletedPct = clampPct(tasksCompletedVal);
+  const taskOnTimePct = clampPct(taskOnTimeVal);
 
-  const workedHours = Math.round((hoursBreakdown?.workedHours ?? 0) * 10) / 10;
-  const targetHours = Math.round((hoursBreakdown?.expectedHours ?? 0) * 10) / 10;
+  // Extract counts from authoritative displayValue strings (matching KpiHeroCard)
+  const daysMatch = currentMetrics?.days_worked_vs_expected?.displayValue?.match(
+    /([\d.]+)\s+of\s+([\d.]+)/
+  );
+  const workedDays = daysMatch ? parseFloat(daysMatch[1]) : null;
+  const expectedDays = daysMatch ? parseFloat(daysMatch[2]) : null;
+
+  const taskMatch = currentMetrics?.tasks_completed_vs_assigned?.displayValue?.match(
+    /(\d+)\s*\/\s*(\d+)/
+  );
+  const doneTasks = taskMatch ? parseInt(taskMatch[1], 10) : null;
+  const totalTasks = taskMatch ? parseInt(taskMatch[2], 10) : null;
+
+  const workedHours =
+    Math.round(
+      ((hoursBreakdown?.effectiveMinutes ?? hoursBreakdown?.workedMinutes ?? 0) / 60) * 10
+    ) / 10;
+  const targetHours =
+    Math.round(((hoursBreakdown?.targetMinutes ?? 0) / 60) * 10) / 10;
+  const currentHoursPct =
+    targetHours > 0 ? clampPct((workedHours / targetHours) * 100) : 0;
 
   const attendanceScore =
-    daysPresentDen > 0 || onTimePct > 0
+    onTimeVal != null && daysPresentVal != null
       ? Math.round((onTimePct + daysPresentPct) / 2)
+      : onTimeVal != null
+      ? onTimePct
+      : daysPresentVal != null
+      ? daysPresentPct
       : null;
 
   const trendText =
@@ -97,39 +122,38 @@ export function KpiBentoOverview({
       ? `${trend >= 0 ? "+" : ""}${Math.round(trend)}% vs ${previousPeriodLabel}`
       : `Target ${overallTarget}%`;
 
-  // Normalize 6 periods for charts
+  // Use real multi-period history from /api/kpi/history
   const chartPeriods = React.useMemo(() => {
-    const slices = historySlices.slice(-6);
-    if (slices.length > 0) {
-      return slices.map((s, i) => ({
-        label: s.label || `P${i + 1}`,
-        overall: clampPct(s.overallScore ?? overallScore ?? 0),
-        attendance: clampPct(s.attendanceScore ?? attendanceScore ?? 0),
-        task: clampPct(s.taskScore ?? tasksCompletedPct ?? 0),
-        worked: s.workedHours ?? workedHours,
-        target: s.targetHours ?? (targetHours || 40),
+    const periods = historyPeriods.slice(-6);
+    if (periods.length > 0) {
+      return periods.map((p, i) => ({
+        label: p.label || `P${i + 1}`,
+        overall: p.overallScore != null ? clampPct(p.overallScore) : null,
+        attendance: p.attendanceScore != null ? clampPct(p.attendanceScore) : null,
+        task: p.tasksScore != null ? clampPct(p.tasksScore) : null,
+        hoursPct: p.hoursScore != null ? clampPct(p.hoursScore) : null,
       }));
     }
     return [
       {
         label: "Current",
-        overall: clampPct(overallScore),
-        attendance: clampPct(attendanceScore),
-        task: tasksCompletedPct,
-        worked: workedHours,
-        target: targetHours || 40,
+        overall: overallScore != null ? clampPct(overallScore) : null,
+        attendance: attendanceScore,
+        task: tasksCompletedVal != null ? tasksCompletedPct : null,
+        hoursPct: targetHours > 0 ? currentHoursPct : null,
       },
     ];
   }, [
-    historySlices,
+    historyPeriods,
     overallScore,
     attendanceScore,
+    tasksCompletedVal,
     tasksCompletedPct,
-    workedHours,
     targetHours,
+    currentHoursPct,
   ]);
 
-  // Smooth SVG trend coordinates (viewBox 440 x 140)
+  // Smooth SVG trend coordinates (viewBox 440 x 135)
   const svgWidth = 440;
   const svgHeight = 135;
   const padX = 24;
@@ -142,8 +166,9 @@ export function KpiBentoOverview({
       chartPeriods.length === 1
         ? svgWidth / 2
         : padX + (idx / (chartPeriods.length - 1)) * innerW;
-    const y = padY + ((100 - p.overall) / 100) * innerH;
-    return { x, y, val: p.overall, label: p.label };
+    const val = p.overall ?? 0;
+    const y = padY + ((100 - val) / 100) * innerH;
+    return { x, y, val, hasData: p.overall != null, label: p.label };
   });
 
   const attendancePoints = chartPeriods.map((p, idx) => {
@@ -151,8 +176,9 @@ export function KpiBentoOverview({
       chartPeriods.length === 1
         ? svgWidth / 2
         : padX + (idx / (chartPeriods.length - 1)) * innerW;
-    const y = padY + ((100 - p.attendance) / 100) * innerH;
-    return { x, y, val: p.attendance, label: p.label };
+    const val = p.attendance ?? 0;
+    const y = padY + ((100 - val) / 100) * innerH;
+    return { x, y, val, hasData: p.attendance != null, label: p.label };
   });
 
   const overallPath = buildSmoothPath(overallPoints);
@@ -170,6 +196,7 @@ export function KpiBentoOverview({
       key: "on_time_check_in_rate",
       label: "On-Time Check-In Rate",
       pct: onTimePct,
+      hasData: onTimeVal != null,
       accent: "lime" as const,
     },
     {
@@ -177,6 +204,7 @@ export function KpiBentoOverview({
       key: "days_worked_vs_expected",
       label: "Days Present vs Expected",
       pct: daysPresentPct,
+      hasData: daysPresentVal != null,
       accent: "mint" as const,
     },
     {
@@ -184,6 +212,7 @@ export function KpiBentoOverview({
       key: "tasks_completed_vs_assigned",
       label: "Tasks Completed",
       pct: tasksCompletedPct,
+      hasData: tasksCompletedVal != null,
       accent: "lime" as const,
     },
     {
@@ -191,6 +220,7 @@ export function KpiBentoOverview({
       key: "task_on_time_rate",
       label: "Task On-Time Delivery",
       pct: taskOnTimePct,
+      hasData: taskOnTimeVal != null,
       accent: "mint" as const,
     },
   ];
@@ -266,8 +296,10 @@ export function KpiBentoOverview({
                 </div>
               </div>
               <div className="px-2.5 py-1.5 text-[11px] font-bold text-black truncate text-center w-full">
-                {daysPresentDen > 0
-                  ? `${daysPresentNum}/${daysPresentDen} days present`
+                {workedDays != null && expectedDays != null
+                  ? `${workedDays}/${expectedDays} days present`
+                  : daysPresentVal != null
+                  ? `${daysPresentPct}% present`
                   : "No shift days yet"}
               </div>
             </button>
@@ -287,7 +319,7 @@ export function KpiBentoOverview({
                 </div>
                 <div>
                   <div className="text-2xl font-extrabold tracking-tight tabular-nums">
-                    {tasksAssignedDen > 0 ? `${tasksCompletedPct}%` : "--"}
+                    {tasksCompletedVal != null ? `${tasksCompletedPct}%` : "--"}
                   </div>
                   <div className="text-[11px] font-medium text-white/70 mt-0.5">
                     Task Delivery
@@ -295,8 +327,10 @@ export function KpiBentoOverview({
                 </div>
               </div>
               <div className="px-2.5 py-1.5 text-[11px] font-bold text-black truncate text-center w-full">
-                {tasksAssignedDen > 0
-                  ? `${tasksDoneNum}/${tasksAssignedDen} completed`
+                {doneTasks != null && totalTasks != null
+                  ? `${doneTasks}/${totalTasks} completed`
+                  : tasksCompletedVal != null
+                  ? `${tasksCompletedPct}% completed`
                   : "No tasks assigned"}
               </div>
             </button>
@@ -310,30 +344,37 @@ export function KpiBentoOverview({
               Hours & Attendance
             </h2>
             <span className="text-[11px] font-semibold text-[#666]">
-              Period Trend
+              Target attainment
             </span>
           </div>
 
           <div className="flex items-end justify-between gap-2.5 h-28 px-2 pt-2">
             {chartPeriods.map((p, idx) => {
-              const workedH = Math.max(8, Math.min(85, Math.round((p.worked / Math.max(1, p.target)) * 75)));
-              const targetH = Math.max(15, 100 - workedH);
+              const pct = p.hoursPct ?? 0;
+              const workedH = p.hoursPct != null ? Math.max(8, Math.min(92, pct)) : 0;
+              const remainingH = p.hoursPct != null ? Math.max(8, 100 - workedH) : 100;
               return (
                 <div
                   key={`${p.label}-${idx}`}
                   className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end"
                 >
                   <div className="w-4 sm:w-5 rounded-md overflow-hidden flex flex-col justify-end h-full bg-[#F3F4F6]">
-                    <div
-                      className="w-full bg-[#5BC49B] transition-all"
-                      style={{ height: `${targetH}%` }}
-                      title={`${p.label}: Target ${p.target}h`}
-                    />
-                    <div
-                      className="w-full bg-[#D8FF48] transition-all"
-                      style={{ height: `${workedH}%` }}
-                      title={`${p.label}: Worked ${p.worked}h`}
-                    />
+                    {p.hoursPct != null ? (
+                      <>
+                        <div
+                          className="w-full bg-[#5BC49B] transition-all"
+                          style={{ height: `${remainingH}%` }}
+                          title={`${p.label}: ${pct}% of target hours`}
+                        />
+                        <div
+                          className="w-full bg-[#D8FF48] transition-all"
+                          style={{ height: `${workedH}%` }}
+                          title={`${p.label}: ${pct}% worked`}
+                        />
+                      </>
+                    ) : (
+                      <div className="w-full bg-[#E5E7EB] h-2" title={`${p.label}: No data`} />
+                    )}
                   </div>
                   <span className="text-[10px] font-medium text-[#808080] truncate max-w-full">
                     {p.label}
@@ -389,14 +430,20 @@ export function KpiBentoOverview({
               >
                 <div className="flex items-end gap-1 h-full">
                   <div
-                    className="w-2.5 sm:w-3 rounded-t-sm bg-[#0B0B0C] transition-all"
-                    style={{ height: `${Math.max(12, p.attendance)}%` }}
-                    title={`${p.label} Attendance: ${p.attendance}%`}
+                    className={cn(
+                      "w-2.5 sm:w-3 rounded-t-sm transition-all",
+                      p.attendance != null ? "bg-[#0B0B0C]" : "bg-black/15"
+                    )}
+                    style={{ height: `${p.attendance != null ? Math.max(10, p.attendance) : 6}%` }}
+                    title={`${p.label} Attendance: ${p.attendance != null ? `${p.attendance}%` : "No data"}`}
                   />
                   <div
-                    className="w-2.5 sm:w-3 rounded-t-sm bg-[#5BC49B] transition-all"
-                    style={{ height: `${Math.max(12, p.task)}%` }}
-                    title={`${p.label} Tasks: ${p.task}%`}
+                    className={cn(
+                      "w-2.5 sm:w-3 rounded-t-sm transition-all",
+                      p.task != null ? "bg-[#5BC49B]" : "bg-black/15"
+                    )}
+                    style={{ height: `${p.task != null ? Math.max(10, p.task) : 6}%` }}
+                    title={`${p.label} Tasks: ${p.task != null ? `${p.task}%` : "No data"}`}
                   />
                 </div>
                 <span className="text-[10px] font-semibold text-black/75 truncate max-w-full">
@@ -429,7 +476,7 @@ export function KpiBentoOverview({
             </div>
             {activePoint && (
               <span className="px-2.5 py-1 rounded-full bg-[#0B0B0C] text-white text-xs font-bold tabular-nums">
-                {activePoint.label}: {activePoint.val}%
+                {activePoint.label}: {activePoint.hasData ? `${activePoint.val}%` : "No data"}
               </span>
             )}
           </div>
@@ -496,7 +543,13 @@ export function KpiBentoOverview({
                     cx={pt.x}
                     cy={pt.y}
                     r={idx === activePointIdx ? 5.5 : 3.5}
-                    fill={idx === activePointIdx ? "#0B0B0C" : "#B8E600"}
+                    fill={
+                      !pt.hasData
+                        ? "#D1D5DB"
+                        : idx === activePointIdx
+                        ? "#0B0B0C"
+                        : "#B8E600"
+                    }
                     stroke="#FFFFFF"
                     strokeWidth="2"
                   />
@@ -569,13 +622,13 @@ export function KpiBentoOverview({
                       "h-full rounded-full transition-all",
                       m.accent === "lime" ? "bg-[#D8FF48]" : "bg-[#5BC49B]"
                     )}
-                    style={{ width: `${m.pct}%` }}
+                    style={{ width: `${m.hasData ? m.pct : 0}%` }}
                   />
                 </div>
               </div>
               <div className="col-span-2 flex justify-end">
                 <span className="px-2.5 py-0.5 rounded-full bg-[#0B0B0C] text-white text-xs font-bold tabular-nums">
-                  {m.pct}%
+                  {m.hasData ? `${m.pct}%` : "--"}
                 </span>
               </div>
             </button>

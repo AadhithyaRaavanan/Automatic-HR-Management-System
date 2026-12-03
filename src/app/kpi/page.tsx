@@ -729,7 +729,7 @@ function KpiContent() {
             periodLabel={periodLabel}
             currentMetrics={currentMetrics}
             hoursBreakdown={kpiData?.current?.hoursBreakdown}
-            historySlices={historyData?.slices || []}
+            historyPeriods={historyData?.periods || []}
             onExportCsv={handleExportCsv}
             exportDisabled={kpiLoading || !kpiData}
             onOpenMetric={(key, label) => {
