@@ -122,17 +122,36 @@ export function KpiBentoOverview({
       ? `${trend >= 0 ? "+" : ""}${Math.round(trend)}% vs ${previousPeriodLabel}`
       : `Target ${overallTarget}%`;
 
-  // Use real multi-period history from /api/kpi/history
+  // Use real multi-period history from /api/kpi/history, keeping the latest period synced with live kpiData
   const chartPeriods = React.useMemo(() => {
     const periods = historyPeriods.slice(-6);
     if (periods.length > 0) {
-      return periods.map((p, i) => ({
-        label: p.label || `P${i + 1}`,
-        overall: p.overallScore != null ? clampPct(p.overallScore) : null,
-        attendance: p.attendanceScore != null ? clampPct(p.attendanceScore) : null,
-        task: p.tasksScore != null ? clampPct(p.tasksScore) : null,
-        hoursPct: p.hoursScore != null ? clampPct(p.hoursScore) : null,
-      }));
+      return periods.map((p, i) => {
+        const isLatest = i === periods.length - 1;
+        return {
+          label: p.label || `P${i + 1}`,
+          overall: isLatest && overallScore != null
+            ? clampPct(overallScore)
+            : p.overallScore != null
+            ? clampPct(p.overallScore)
+            : null,
+          attendance: isLatest && attendanceScore != null
+            ? attendanceScore
+            : p.attendanceScore != null
+            ? clampPct(p.attendanceScore)
+            : null,
+          task: isLatest && tasksCompletedVal != null
+            ? tasksCompletedPct
+            : p.tasksScore != null
+            ? clampPct(p.tasksScore)
+            : null,
+          hoursPct: isLatest && targetHours > 0
+            ? currentHoursPct
+            : p.hoursScore != null
+            ? clampPct(p.hoursScore)
+            : null,
+        };
+      });
     }
     return [
       {

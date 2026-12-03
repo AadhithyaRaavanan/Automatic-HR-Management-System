@@ -9,6 +9,8 @@ import { getKolkataToday, getKolkataTodayParts, pad2 } from "@/features/kpi/date
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
+export const revalidate = 0;
+export const fetchCache = "force-no-store";
 
 interface PeriodSlice {
   label: string;
@@ -98,10 +100,20 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const { data: empMeta } = await (supabaseAdmin.from("employees") as any)
+    let empMeta: any = null;
+    const empRes = await (supabaseAdmin.from("employees") as any)
       .select("organization_id, employment_category")
       .eq("id", employeeId)
       .maybeSingle();
+    if (empRes.error && /column .* does not exist/i.test(empRes.error.message || "")) {
+      const fb = await (supabaseAdmin.from("employees") as any)
+        .select("organization_id")
+        .eq("id", employeeId)
+        .maybeSingle();
+      empMeta = fb.data || null;
+    } else {
+      empMeta = empRes.data || null;
+    }
 
     const slices = calculateHistoricalPeriods(count, periodType);
 
@@ -155,10 +167,17 @@ export async function GET(request: NextRequest) {
       })
     );
 
-    return NextResponse.json({
-      employeeId,
-      periods: results,
-    });
+    return NextResponse.json(
+      {
+        employeeId,
+        periods: results,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        },
+      }
+    );
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to fetch KPI history" }, { status: 500 });
   }
