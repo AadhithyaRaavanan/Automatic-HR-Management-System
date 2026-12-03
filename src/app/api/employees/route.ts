@@ -107,6 +107,10 @@ export async function GET(request: NextRequest) {
 
   const { user, supabase: callerSupabase, role: approvedRole } = approvedCheck;
   const { searchParams } = new URL(request.url);
+  const attendanceRoster = searchParams.get("view") === "attendance";
+  if (attendanceRoster && approvedRole !== "admin" && approvedRole !== "hr") {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
   const search = searchParams.get("search")?.trim().toLowerCase() || "";
   const departmentId = searchParams.get("departmentId");
   const role = searchParams.get("role")?.trim().toLowerCase() || "";
@@ -297,10 +301,10 @@ export async function GET(request: NextRequest) {
               onboarding_completed: true,
             };
 
-            const { error: syncErr } = await (supabaseAdmin.from("employees") as any)
+            const syncResult = attendanceRoster ? null : await (supabaseAdmin.from("employees") as any)
               .upsert(upsertPayload, { onConflict: "id", ignoreDuplicates: true });
 
-            if (!syncErr) {
+            if (!syncResult?.error) {
               syncedRows.push({
                 ...upsertPayload,
                 phone: onb?.phone || null,
@@ -339,7 +343,7 @@ export async function GET(request: NextRequest) {
     });
 
     // Fallback to demo store only when database returned zero rows in demo mode
-    if (employeeList.length === 0 && isDemo) {
+    if (employeeList.length === 0 && isDemo && !attendanceRoster) {
       const storedUsers = getStoredUsers();
       const storedDepts = getStoredDepartments();
       const storedTitles = getStoredJobTitles();
@@ -402,7 +406,10 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json(
-      { employees: employeeList },
+      { employees: attendanceRoster
+        ? employeeList.filter(e => String(e.status || "active").toLowerCase() === "active")
+          .map(e => ({ id: e.id, full_name: e.full_name || e.email, role: e.role }))
+        : employeeList },
       {
         headers: {
           "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0, s-maxage=0",

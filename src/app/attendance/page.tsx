@@ -99,7 +99,7 @@ function AttendanceCalendarContent() {
   const [selectedMonth, setSelectedMonth] = React.useState(now.getMonth() + 1);
   const [selectedYear, setSelectedYear] = React.useState(now.getFullYear());
   const [selectedEmployeeId, setSelectedEmployeeId] = React.useState<string>("");
-  const [accessibleEmployees, setAccessibleEmployees] = React.useState<Array<{
+  const [calendarEmployees, setCalendarEmployees] = React.useState<Array<{
     id: string;
     user_id?: string;
     full_name: string;
@@ -157,6 +157,7 @@ function AttendanceCalendarContent() {
         month: String(selectedMonth),
         year: String(selectedYear),
       });
+      qParams.set("roster", "directory");
       if (selectedEmployeeId) {
         qParams.set("employeeId", selectedEmployeeId);
       }
@@ -174,7 +175,7 @@ function AttendanceCalendarContent() {
           setTargetEmployee(calData.targetEmployee);
         }
         if (Array.isArray(calData.accessibleEmployees)) {
-          setAccessibleEmployees(calData.accessibleEmployees);
+          setCalendarEmployees(calData.accessibleEmployees);
         }
         daysList = calData.days || [];
         sessList = calData.sessions || [];
@@ -256,6 +257,32 @@ function AttendanceCalendarContent() {
     userRole === "hr" ||
     rawCalendarPayload.callerRole === "admin" ||
     rawCalendarPayload.callerRole === "hr";
+  const [directoryEmployees, setDirectoryEmployees] = React.useState<typeof calendarEmployees>([]);
+  const [directoryError, setDirectoryError] = React.useState(false);
+  const [directoryAttempt, retryDirectory] = React.useReducer(n => n + 1, 0);
+  React.useEffect(() => {
+    if (!isAdminOrHr || !organizationId) return;
+    const controller = new AbortController();
+    setDirectoryError(false);
+    async function loadDirectory() {
+      try {
+        const response = await fetch("/api/employees?view=attendance", {
+          cache: "no-store",
+          headers: { "x-organization-id": organizationId! },
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error();
+        const { employees } = await response.json();
+        if (!Array.isArray(employees)) throw new Error();
+        if (!controller.signal.aborted) setDirectoryEmployees(employees);
+      } catch {
+        if (!controller.signal.aborted) setDirectoryError(true);
+      }
+    }
+    void loadDirectory();
+    return () => controller.abort();
+  }, [isAdminOrHr, organizationId, directoryAttempt]);
+  const accessibleEmployees = isAdminOrHr ? directoryEmployees : calendarEmployees;
   const monitoredEmployeeId = selectedEmployeeId || userId;
   const isViewingSelf = !selectedEmployeeId || selectedEmployeeId === userId;
   const canMonitor = isViewingSelf || isAdminOrHr || userRole === "manager" || rawCalendarPayload.callerRole === "manager";
@@ -729,6 +756,12 @@ function AttendanceCalendarContent() {
         </div>
       </section>
 
+      {directoryError && isAdminOrHr && (
+        <p role="alert" className="text-sm text-red-700">
+          Could not load the employee list.{" "}
+          <button type="button" className="underline" onClick={retryDirectory}>Retry employee list</button>
+        </p>
+      )}
       {/* API Error Banner (if any) */}
       {calendarError && (
         <div className="p-3 rounded-[14px] bg-red-50 border border-red-200 text-xs text-red-700 font-medium flex items-center gap-2">

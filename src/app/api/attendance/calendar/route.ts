@@ -13,6 +13,7 @@ import {
 } from "@/lib/storage/demo-store";
 
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 
 export async function GET(request: NextRequest) {
   try {
@@ -58,7 +59,7 @@ export async function GET(request: NextRequest) {
         if (linked.error) throw new Error("Unable to resolve employee profile.");
         targetEmp = linked.data;
       }
-      targetEmp ??= { id: requestedEmpId, department_id: member.data.department_id, email: account?.email };
+      targetEmp ??= { id: requestedEmpId, department_id: member.data.department_id, email: account?.email, full_name: account?.user_metadata?.full_name || account?.user_metadata?.name };
     }
 
     // 4. Resolve manager's department or reports within organization
@@ -136,7 +137,7 @@ export async function GET(request: NextRequest) {
 
     // Most memberships use the employee primary key. Resolve legacy account IDs
     // only inside this workspace, without scanning the global Auth directory.
-    if (activeMemberById.size && (isPrivileged || !activeMemberById.has(targetEmpId))) {
+    if (activeMemberById.size && ((isPrivileged && searchParams.get("roster") !== "directory") || !activeMemberById.has(targetEmpId))) {
       const profiles = await adminClient.from("employees").select("id").eq("organization_id", orgId);
       if (profiles.error) throw new Error("Unable to load workspace employees.");
       const profileIds = new Set((profiles.data || []).map((e: any) => e.id));
@@ -273,7 +274,7 @@ export async function GET(request: NextRequest) {
       job_title: string;
     }> = [];
 
-    if (callerRole === "admin" || callerRole === "hr") {
+    if (isPrivileged && searchParams.get("roster") !== "directory") {
       // Admin and HR can see everyone in their active organization only
       const { data: allEmps, error: rosterError } = await adminClient
         .from("employees")
@@ -361,7 +362,7 @@ export async function GET(request: NextRequest) {
           }
         : {
             id: targetEmpId,
-            full_name: isSelf ? user.user_metadata?.full_name || user.email || "Employee" : "Employee",
+            full_name: targetEmp.full_name || targetEmp.email || (isSelf ? user.user_metadata?.full_name || user.email : null) || "Employee",
             email: isSelf ? user.email || "" : "",
             department: "General",
             job_title: "Employee",

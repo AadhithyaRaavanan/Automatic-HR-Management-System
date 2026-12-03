@@ -159,4 +159,31 @@ describe("/attendance Details & SESSION INTERVALS live open session sync", () =>
     expect(screen.queryByText("Regularize This Day")).toBeNull();
   });
 
+  it("keeps all seven directory employees selectable when the calendar only knows two admins", async () => {
+    const employees = Array.from({ length: 7 }, (_, index) => ({
+      id: `emp-${index + 1}`, full_name: `Person ${index + 1}`, role: index < 2 ? "admin" : "employee",
+    }));
+    const directoryRead = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (input, options) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/employees") {
+        expect(url.searchParams.get("view")).toBe("attendance");
+        expect(options?.headers).toEqual({ "x-organization-id": "org-1" });
+        directoryRead();
+        return { ok: true, json: async () => ({ employees }) } as Response;
+      }
+      const target = employees.find(e => e.id === url.searchParams.get("employeeId")) || employees[0];
+      return { ok: true, json: async () => ({
+        callerRole: "admin", accessibleEmployees: employees.slice(0, 2), targetEmployee: target,
+      }) } as Response;
+    });
+    render(<AttendanceCalendarPage />);
+    await screen.findByRole("option", { name: "Person 7 (EMPLOYEE)" });
+    expect(screen.getAllByRole("option")).toHaveLength(7);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "emp-7" } });
+    expect(await screen.findByText("Viewing: Person 7")).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(7);
+    expect(directoryRead).toHaveBeenCalledTimes(1);
+  });
+
 });

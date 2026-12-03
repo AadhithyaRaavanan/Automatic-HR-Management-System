@@ -1,5 +1,9 @@
 # Pulse Release Handoff Status
 
+## Attendance selector follow-up · 3 December 2026
+
+Admin and HR selectors use a read-only view of the Employees directory independently of live calendar refreshes. Six focused tests and TypeScript passed. A hosted read with a simulated administrator opened every selection in the then-current nine-profile roster. The regression test covers a seven-person directory with a two-admin calendar response.
+
 ## Employee attendance monitoring · 3 December 2026
 
 Attendance now carries the selected workspace through calendar requests and scopes punches, profile lookups and day summaries to that workspace. A failed read offers Retry and suppresses totals and live status. The employee timeline supports self, permitted manager, HR and admin views. Five focused tests and TypeScript passed. A read-only run of the route against the hosted database with a simulated caller returned all seven selector entries, checked the December employee session and current timeline while browsing November, and confirmed denial for an ordinary coworker and an unrelated workspace. The signed-in production browser flow was not exercised.
