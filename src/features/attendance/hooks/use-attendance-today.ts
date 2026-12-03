@@ -116,43 +116,24 @@ export function useAttendanceToday() {
         };
       }
 
-      // Fetch employee profile & shift hours (with graceful fallback when optional columns/tables are absent)
-      const [profileRes, memberRes] = await Promise.all([
-        (async () => {
-          const ext = await supabase
-            .from("employees")
-            .select("timezone, work_target_minutes, shift_start_time, shift_end_time")
-            .eq("id", user.id)
-            .maybeSingle();
-          if (!ext.error) return ext;
+      // Fetch employee profile cleanly via schema-safe select("*") (avoiding 400/404 on optional columns/tables)
+      const profileRes = await (async () => {
+        try {
           return await supabase
             .from("employees")
-            .select("timezone, work_target_minutes")
+            .select("*")
             .eq("id", user.id)
             .maybeSingle();
-        })(),
-        (async () => {
-          try {
-            const res = await supabase
-              .from("organization_members")
-              .select("shift_start_time, shift_end_time")
-              .eq("user_id", user.id)
-              .maybeSingle();
-            return res.error ? { data: null } : res;
-          } catch {
-            return { data: null };
-          }
-        })(),
-      ]);
-      const profileData = profileRes?.data;
-      const memberData = memberRes?.data;
-
-      const empProfile = profileData as EmployeeProfileRow | null;
-      const memRow = memberData as any;
+        } catch {
+          return { data: null };
+        }
+      })();
+      const profileData = profileRes?.data as EmployeeProfileRow | null;
+      const empProfile = profileData;
       const effectiveTz = empProfile?.timezone && empProfile.timezone !== "UTC" ? empProfile.timezone : (userTimezone && userTimezone !== "UTC" ? userTimezone : "Asia/Kolkata");
       const targetMins = empProfile?.work_target_minutes || 480;
-      const shiftStartTime = empProfile?.shift_start_time || memRow?.shift_start_time || "09:00:00";
-      const shiftEndTime = empProfile?.shift_end_time || memRow?.shift_end_time || "17:00:00";
+      const shiftStartTime = empProfile?.shift_start_time || (user?.user_metadata?.shift_start_time as string) || "09:00:00";
+      const shiftEndTime = empProfile?.shift_end_time || (user?.user_metadata?.shift_end_time as string) || "17:00:00";
       const effectiveWorkDate = getEmployeeWorkDate(effectiveTz, new Date(), shiftStartTime, shiftEndTime);
 
       // 1. Fetch today's sessions and any open active session (supporting overnight crossover)

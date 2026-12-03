@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
+import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { computeKpi } from "@/features/kpi/compute";
 import { getKolkataPresetDates } from "@/features/kpi/date-helper";
@@ -12,12 +13,24 @@ export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
 export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const requestedEmployeeId =
+    searchParams.get("employeeId") || searchParams.get("employee_id") || "";
+
+  if (isDemoModeEnabled() && requestedEmployeeId.startsWith("emp-")) {
+    return NextResponse.json({
+      overallScore: 0,
+      hasActivity: false,
+      overallScoreRaw: null,
+      dataPointsCount: 0,
+    });
+  }
+
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { searchParams } = new URL(request.url);
-  const targetEmployeeId = searchParams.get("employeeId") || searchParams.get("employee_id") || caller.userId;
+  const targetEmployeeId = requestedEmployeeId || caller.userId;
 
   const isAllowed = await verifyEmployeeAccess(caller, targetEmployeeId);
   if (!isAllowed) {

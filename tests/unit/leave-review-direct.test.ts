@@ -406,4 +406,34 @@ describe("POST /api/leave/review route", () => {
     });
     expect(mockNotify).toHaveBeenCalledTimes(1);
   });
+
+  it("retries leave lookup via fallbackDb when admin client gets permission denied (42501) instead of returning 404 Leave request not found", async () => {
+    const primaryDeniedDb = {
+      from: vi.fn(() => ({
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            maybeSingle: vi.fn().mockResolvedValue({
+              data: null,
+              error: { code: "42501", message: "permission denied for table leave_requests" },
+            }),
+          }),
+        }),
+      })),
+    };
+    const fallbackDb = createMockLeaveDb({ totalDays: 1 });
+
+    const res = await executeDirectLeaveReview({
+      db: primaryDeniedDb,
+      fallbackDb,
+      actorId: "hr-1",
+      requestId: "  leave-1  ",
+      action: "approve",
+      reviewNote: "Approved via authenticated fallback client.",
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("approved");
+    expect(fallbackDb.calls.leaveUpdate).toHaveLength(1);
+    expect(fallbackDb.calls.balanceUpdate).toHaveLength(1);
+  });
 });

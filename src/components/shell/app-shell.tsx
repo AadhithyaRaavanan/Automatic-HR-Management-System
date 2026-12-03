@@ -302,8 +302,21 @@ export function AppShell({
               resolvedRole = appMetaRole as AppUserRole;
             } else {
               const { data: rpcRole } = await (supabase.rpc as any)("current_user_role");
-              if (rpcRole && ["employee", "team_lead", "manager", "hr", "admin"].includes(rpcRole)) {
-                resolvedRole = rpcRole as AppUserRole;
+              const normalizedRpcRole = normalizeAppRole(rpcRole);
+              if (normalizedRpcRole) {
+                resolvedRole = normalizedRpcRole;
+              } else {
+                try {
+                  const { data: ur } = await (supabase as any)
+                    .from("user_roles")
+                    .select("role")
+                    .eq("user_id", user.id)
+                    .maybeSingle();
+                  const normalizedUr = normalizeAppRole(ur?.role);
+                  if (normalizedUr) {
+                    resolvedRole = normalizedUr;
+                  }
+                } catch {}
               }
             }
           }
@@ -313,22 +326,18 @@ export function AppShell({
             resolvedRole === "manager" ||
             resolvedRole === "hr";
 
-          // Run independent profile, tutorial status, and MFA checks in parallel (with base-schema fallback)
+          // Run independent profile, tutorial status, and MFA checks in parallel using schema-safe select("*")
           const [empResult, tutorialStatusResult, aalResult] = await Promise.all([
             (async () => {
-              const ext = await (supabase as any)
-                .from("employees")
-                .select(
-                  "full_name, timezone, organization_id, onboarding_completed, onboarding_completed_at, departments:department_id(name), job_titles:job_title_id(title_name)"
-                )
-                .eq("id", user.id)
-                .maybeSingle();
-              if (!ext?.error) return ext;
-              return await (supabase as any)
-                .from("employees")
-                .select("full_name, timezone, status")
-                .eq("id", user.id)
-                .maybeSingle();
+              try {
+                return await (supabase as any)
+                  .from("employees")
+                  .select("*")
+                  .eq("id", user.id)
+                  .maybeSingle();
+              } catch {
+                return { data: null, error: null };
+              }
             })(),
             isEligibleRole
               ? fetch("/api/tutorial/complete", {

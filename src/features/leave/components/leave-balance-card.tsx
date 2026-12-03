@@ -4,26 +4,37 @@ import * as React from "react";
 import { LeaveBalance } from "../types";
 import { Calendar, CheckCircle2, Clock, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  DEFAULT_ZENXEA_POLICY_CONFIG,
+  ZenXeaPolicyConfig,
+} from "../policy-config";
+import {
+  computeLeaveBalanceBreakdown,
+  normalizeLeaveCategoryCode,
+} from "../zenxea-leave-engine";
 
 interface LeaveBalanceCardProps {
   balance: LeaveBalance;
   pendingDays?: number;
+  policyConfig?: ZenXeaPolicyConfig;
 }
 
-export function LeaveBalanceCard({ balance, pendingDays = 0 }: LeaveBalanceCardProps) {
+export function LeaveBalanceCard({
+  balance,
+  pendingDays = 0,
+  policyConfig = DEFAULT_ZENXEA_POLICY_CONFIG,
+}: LeaveBalanceCardProps) {
   const typeName = balance.leave_types?.name || "Leave";
-  const typeCode = balance.leave_types?.code || "LEAVE";
-  const allocated = Number(balance.allocated);
-  const carriedForward = Number(balance.carried_forward);
-  const adjusted = Number(balance.adjusted);
-  const used = Number(balance.used);
-  const total = allocated + carriedForward + adjusted;
-  const remaining = Math.max(0, total - used);
+  const typeCode = normalizeLeaveCategoryCode(balance.leave_types?.code);
+  const breakdown = computeLeaveBalanceBreakdown(balance, pendingDays, policyConfig);
+  const remaining = breakdown.availableBalance;
+  const total = breakdown.totalEntitled;
+  const used = breakdown.approvedDeductions;
   const percentUsed = total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
 
-  const isEL = typeCode === "EL" || typeCode === "PL";
-  const isCL = typeCode === "CL" || typeCode === "CASUAL";
-  const isSL = typeCode === "SL" || typeCode === "SICK";
+  const isEL = typeCode === "EL";
+  const isCL = typeCode === "CL";
+  const isSL = typeCode === "SL";
 
   return (
     <div className="bg-card border border-border-light rounded-xl p-5 relative overflow-hidden shadow-sm hover:shadow-md transition-shadow">
@@ -66,13 +77,15 @@ export function LeaveBalanceCard({ balance, pendingDays = 0 }: LeaveBalanceCardP
             <span className="text-xs font-normal text-text-tertiary ml-1">days remaining</span>
           </div>
           <div className="flex items-center gap-2 text-[11px] text-text-secondary mt-1">
-            <span>Used: <strong className="text-text-primary">{used}d</strong></span>
+            <span>Approved used: <strong className="text-text-primary">{used}d</strong></span>
             <span>•</span>
-            <span>Entitled: <strong className="text-text-primary">{total}d</strong></span>
+            <span>Credits: <strong className="text-text-primary">{breakdown.credits}d</strong></span>
             {pendingDays > 0 && (
               <>
                 <span>•</span>
-                <span className="text-amber-500 font-semibold">Pending: {pendingDays}d</span>
+                <span className="text-amber-600 font-semibold">
+                  Pending: {pendingDays}d{breakdown.reservesPending ? " (reserved)" : ""}
+                </span>
               </>
             )}
           </div>
@@ -96,9 +109,14 @@ export function LeaveBalanceCard({ balance, pendingDays = 0 }: LeaveBalanceCardP
       </div>
 
       {/* Footer details */}
-      <div className="mt-4 pt-3 border-t border-border-light/50 flex items-center justify-between text-[11px] text-text-tertiary">
-        <span>Carried: +{carriedForward}d</span>
-        <span>Adjusted: {adjusted >= 0 ? `+${adjusted}` : adjusted}d</span>
+      <div className="mt-4 pt-3 border-t border-border-light/50 flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-tertiary">
+        <span>Opening: +{breakdown.openingBalance}d</span>
+        <span>Adj: {breakdown.adjustments >= 0 ? `+${breakdown.adjustments}` : breakdown.adjustments}d</span>
+        {isEL && (
+          <span className="text-blue-600 font-semibold">
+            Cap: {policyConfig.elMaxAccumulationDays}d
+          </span>
+        )}
       </div>
     </div>
   );

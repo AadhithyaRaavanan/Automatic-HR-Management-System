@@ -1,5 +1,13 @@
+import { loadZenXeaPolicyConfig } from "./policy-config";
+import {
+  computeLeaveBalanceBreakdown,
+  normalizeLeaveCategoryCode,
+  recordLeaveLedgerEntry,
+} from "./zenxea-leave-engine";
+
 export interface LeaveReviewInput {
   db: any;
+  fallbackDb?: any;
   actorId: string;
   actorRoleFallback?: string | null;
   requestId: string;
@@ -78,9 +86,19 @@ function enumerateDates(startDate?: string | null, endDate?: string | null): str
 export async function executeDirectLeaveReview(
   input: LeaveReviewInput
 ): Promise<LeaveReviewResult> {
-  const { db, actorId, actorRoleFallback, requestId, action, reviewNote } = input;
+  const {
+    db: primaryDb,
+    fallbackDb,
+    actorId,
+    actorRoleFallback,
+    requestId,
+    action,
+    reviewNote,
+  } = input;
 
-  if (!requestId || !["approve", "reject"].includes(action)) {
+  const cleanRequestId = typeof requestId === "string" ? requestId.trim() : "";
+
+  if (!cleanRequestId || !["approve", "reject"].includes(action)) {
     return {
       status: 400,
       body: {
@@ -97,14 +115,82 @@ export async function executeDirectLeaveReview(
     };
   }
 
-  // 1. Fetch leave request
-  const { data: leaveReq, error: fetchErr } = await db
-    .from("leave_requests")
-    .select("*")
-    .eq("id", requestId)
-    .maybeSingle();
+  // 1. Fetch leave request (with fallbackDb & schema/table resilience)
+  let db = primaryDb;
+  let targetTable = "leave_requests";
+  let leaveReq: any = null;
+  let fetchErr: any = null;
 
-  if (fetchErr || !leaveReq) {
+  const tryFetch = async (client: any, table: string, col: string) => {
+    try {
+      return await client
+        .from(table)
+        .select("*")
+        .eq(col, cleanRequestId)
+        .maybeSingle();
+    } catch (e: any) {
+      return { data: null, error: e };
+    }
+  };
+
+  ({ data: leaveReq, error: fetchErr } = await tryFetch(db, "leave_requests", "id"));
+
+  // Retry on fallback user client if admin client hit permission/config issues or returned null
+  if (
+    fallbackDb &&
+    (fetchErr?.code === "42501" ||
+      fetchErr?.code === "SUPABASE_ADMIN_NOT_CONFIGURED" ||
+      /permission denied|not properly configured/i.test(String(fetchErr?.message || "")) ||
+      (!fetchErr && !leaveReq))
+  ) {
+    const fbRes = await tryFetch(fallbackDb, "leave_requests", "id");
+    if (!fbRes.error && fbRes.data) {
+      db = fallbackDb;
+      leaveReq = fbRes.data;
+      fetchErr = null;
+    } else if (!fetchErr && fbRes.error) {
+      fetchErr = fbRes.error;
+    }
+  }
+
+  // Schema fallback: check alternate column or table if missing in schema cache
+  if (fetchErr && (fetchErr.code === "PGRST205" || fetchErr.code === "42P01" || /schema cache|does not exist/i.test(String(fetchErr.message || "")))) {
+    for (const clientCandidate of [db, fallbackDb].filter(Boolean)) {
+      const altRes = await tryFetch(clientCandidate, "leave_applications", "id");
+      if (!altRes.error && altRes.data) {
+        db = clientCandidate;
+        targetTable = "leave_applications";
+        leaveReq = altRes.data;
+        fetchErr = null;
+        break;
+      }
+    }
+  }
+
+  if (fetchErr) {
+    const code = String(fetchErr.code || "");
+    if (code === "22P02") {
+      return {
+        status: 400,
+        body: { error: "Invalid leave request ID format." },
+      };
+    }
+    if (code === "PGRST205" || code === "42P01") {
+      return {
+        status: 500,
+        body: {
+          error:
+            "Leave requests table is unavailable in this database environment. Verify migrations or enable demo mode.",
+        },
+      };
+    }
+    return {
+      status: 500,
+      body: { error: fetchErr.message || "Failed to look up leave request." },
+    };
+  }
+
+  if (!leaveReq) {
     return { status: 404, body: { error: "Leave request not found." } };
   }
 
@@ -223,6 +309,7 @@ export async function executeDirectLeaveReview(
 
   const resolvedOrgId = reqOrgId || callerOrgId;
   const requestedDays = Number(leaveReq.total_days || 0);
+  const policyConfig = await loadZenXeaPolicyConfig(db, resolvedOrgId);
   let matchedBalance: any = null;
 
   // 5. Approval-specific validation: locked days + balance check
@@ -262,11 +349,29 @@ export async function executeDirectLeaveReview(
     matchedBalance = selectMatchingBalanceRow(balanceRows || [], leaveReq.start_date);
 
     if (matchedBalance) {
-      const available =
-        Number(matchedBalance.allocated || 0) +
-        Number(matchedBalance.carried_forward || 0) +
-        Number(matchedBalance.adjusted || 0) -
-        Number(matchedBalance.used || 0);
+      let otherPendingDays = 0;
+      if (policyConfig.reservePendingBalances) {
+        try {
+          const { data: otherPending } = await db
+            .from("leave_requests")
+            .select("id, total_days")
+            .eq("employee_id", leaveReq.employee_id)
+            .eq("leave_type_id", leaveReq.leave_type_id)
+            .eq("status", "pending");
+          if (Array.isArray(otherPending)) {
+            otherPendingDays = otherPending
+              .filter((r: any) => r.id !== requestId)
+              .reduce((acc: number, r: any) => acc + Number(r.total_days || 0), 0);
+          }
+        } catch {}
+      }
+
+      const breakdown = computeLeaveBalanceBreakdown(
+        matchedBalance,
+        otherPendingDays,
+        policyConfig
+      );
+      const available = breakdown.availableBalance;
 
       if (available < requestedDays) {
         return {
@@ -292,9 +397,9 @@ export async function executeDirectLeaveReview(
   };
 
   let { data: claimedRows, error: updateErr } = await db
-    .from("leave_requests")
+    .from(targetTable)
     .update(updatePayload)
-    .eq("id", requestId)
+    .eq("id", cleanRequestId)
     .eq("status", "pending")
     .select("id");
 
@@ -304,9 +409,9 @@ export async function executeDirectLeaveReview(
   ) {
     const { updated_at: _omit, ...fallbackPayload } = updatePayload;
     const retry = await db
-      .from("leave_requests")
+      .from(targetTable)
       .update(fallbackPayload)
-      .eq("id", requestId)
+      .eq("id", cleanRequestId)
       .eq("status", "pending")
       .select("id");
     claimedRows = retry.data;
@@ -352,14 +457,14 @@ export async function executeDirectLeaveReview(
     if (balUpdateErr) {
       try {
         await db
-          .from("leave_requests")
+          .from(targetTable)
           .update({
             status: "pending",
             review_note: leaveReq.review_note ?? null,
             reviewed_by: leaveReq.reviewed_by ?? null,
             reviewed_at: leaveReq.reviewed_at ?? null,
           })
-          .eq("id", requestId);
+          .eq("id", cleanRequestId);
       } catch {}
 
       return {
@@ -421,6 +526,44 @@ export async function executeDirectLeaveReview(
       });
     } catch (auditErr) {
       console.warn("[Leave Review Audit Error]:", auditErr);
+    }
+
+    // Record immutable append-only ledger entry after LEAVE_APPROVED audit entry
+    if (action === "approve" && matchedBalance?.id) {
+      try {
+        let leaveTypeCode = "LEAVE";
+        try {
+          const { data: ltRow } = await db
+            .from("leave_types")
+            .select("code")
+            .eq("id", leaveReq.leave_type_id)
+            .maybeSingle();
+          if (ltRow?.code) leaveTypeCode = normalizeLeaveCategoryCode(ltRow.code);
+        } catch {}
+
+        const beforeAvail = Math.max(
+          0,
+          Number(matchedBalance.allocated || 0) +
+            Number(matchedBalance.carried_forward || 0) +
+            Number(matchedBalance.adjusted || 0) -
+            Number(matchedBalance.used || 0)
+        );
+        await recordLeaveLedgerEntry(db, {
+          dedupeKey: `leave_approve:${requestId}`,
+          organizationId: resolvedOrgId,
+          employeeId: leaveReq.employee_id,
+          leaveBalanceId: matchedBalance.id,
+          leaveTypeId: leaveReq.leave_type_id,
+          leaveTypeCode,
+          entryType: "approved_deduction",
+          delta: -requestedDays,
+          balanceBefore: beforeAvail,
+          balanceAfter: Math.max(0, beforeAvail - requestedDays),
+          requestId,
+          actorId,
+          reason: `Leave approved (${leaveReq.start_date} to ${leaveReq.end_date}): ${trimmedNote}`,
+        });
+      } catch {}
     }
   }
 

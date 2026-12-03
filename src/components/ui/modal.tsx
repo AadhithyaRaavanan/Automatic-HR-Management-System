@@ -79,12 +79,12 @@ export function Modal({
       aria-labelledby={titleId}
       aria-describedby={description ? descId : undefined}
       className={cn(
-        "m-auto bg-card border border-border-light rounded-xl w-full max-w-lg shadow-float overflow-hidden",
+        "m-auto bg-card border border-border-light rounded-xl w-full max-w-lg shadow-float overflow-hidden box-border",
         className
       )}
     >
-      <div className="flex items-start justify-between p-5 border-b border-border-light/60">
-        <div>
+      <div className="flex items-start justify-between p-5 border-b border-border-light/60 box-border">
+        <div className="min-w-0 pr-2">
           <h2 id={titleId} className="text-base font-semibold text-text-primary">
             {title}
           </h2>
@@ -98,12 +98,12 @@ export function Modal({
           type="button"
           onClick={() => onOpenChange(false)}
           aria-label={`Close ${title}`}
-          className="p-1.5 rounded-full text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
+          className="p-1.5 rounded-full text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
-      <div className="p-5 max-h-[75dvh] overflow-y-auto">{children}</div>
+      <div className="p-5 max-h-[78dvh] overflow-y-auto min-w-0 box-border">{children}</div>
     </dialog>
   );
 }

@@ -5,6 +5,8 @@ import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 import { evaluatePreCheckInLock, getEmployeeWorkDate } from "@/lib/date/timezone";
 import { checkIdempotency, recordIdempotency } from "@/lib/api/idempotency";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
+import { loadZenXeaPolicyConfig } from "@/features/leave/policy-config";
+import { recordCheckInLateArrival } from "@/features/attendance/late-arrival";
 
 export const dynamic = "force-dynamic";
 
@@ -236,6 +238,23 @@ export async function POST(request: NextRequest) {
       });
     } catch {}
 
+    // Evaluate & record late-arrival & monthly grace counter in employee's local timezone/month
+    let lateArrival: any = null;
+    try {
+      const policyConfig = await loadZenXeaPolicyConfig(adminClient, orgId);
+      lateArrival = await recordCheckInLateArrival({
+        db: adminClient,
+        employeeId: user.id,
+        organizationId: orgId,
+        sessionId: session.id,
+        checkInAt: new Date(nowIso),
+        shiftStartTime,
+        shiftEndTime,
+        timezone,
+        config: policyConfig,
+      });
+    } catch {}
+
     // Audit log
     try {
       await adminClient.from("audit_logs").insert({
@@ -249,6 +268,8 @@ export async function POST(request: NextRequest) {
           work_date: effectiveWorkDate,
           check_in_at: nowIso,
           source: "web",
+          late_arrival_result: lateArrival?.result || "on_time",
+          minutes_late: lateArrival?.minutes_late || 0,
         },
       });
     } catch {}
@@ -258,6 +279,7 @@ export async function POST(request: NextRequest) {
       session_id: session.id,
       check_in_at: session.check_in_at,
       work_date: effectiveWorkDate,
+      late_arrival: lateArrival,
     };
 
     if (idempotencyKey) {

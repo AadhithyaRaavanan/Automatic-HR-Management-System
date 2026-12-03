@@ -52,6 +52,8 @@ const mockUseLeaveRequests = vi.fn();
 vi.mock("@/features/leave/hooks/use-leave", () => ({
   useLeaveBalances: (...args: any[]) => mockUseLeaveBalances(...args),
   useLeaveRequests: (...args: any[]) => mockUseLeaveRequests(...args),
+  useZenXeaPolicyConfig: () => ({ data: undefined }),
+  useLeaveLedger: () => ({ data: [] }),
 }));
 
 vi.mock("@/features/leave/components/leave-balance-card", () => ({
@@ -185,17 +187,51 @@ describe("/leave page balances and refresh", () => {
       "Earned Leave",
     ]);
 
-    fireEvent.click(screen.getByRole("button", { name: /Refresh leave balances/i }));
+    const refreshBtn = screen.getByRole("button", { name: /Refresh leave balances/i }) as HTMLButtonElement;
+    fireEvent.click(refreshBtn);
+
+    expect(refreshBtn.disabled).toBe(true);
+    expect(refreshBtn.getAttribute("aria-busy")).toBe("true");
+    expect(refreshBtn.querySelector("svg")?.getAttribute("class")).toContain("animate-spin");
 
     await waitFor(() => {
       expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-balances"] });
       expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-requests"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-ledger"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["zenxea-policy-config"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-types"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-policies"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["holidays"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["company-days-off"] });
       expect(mockRefetchBalances).toHaveBeenCalledWith({ throwOnError: true });
       expect(mockRefetchRequests).toHaveBeenCalledWith({ throwOnError: true });
       expect(mockRouterRefresh).toHaveBeenCalledTimes(1);
+      expect(refreshBtn.disabled).toBe(false);
     });
 
     expect(screen.getAllByTestId("leave-balance-card")).toHaveLength(3);
+  });
+
+  it("refreshes balances, requests, and ledger when clicking the Auditable Balance Ledger refresh button", async () => {
+    render(<LeavePage />);
+
+    const ledgerRefreshBtn = screen.getByRole("button", {
+      name: /Refresh auditable balance ledger/i,
+    }) as HTMLButtonElement;
+    fireEvent.click(ledgerRefreshBtn);
+
+    expect(ledgerRefreshBtn.disabled).toBe(true);
+    expect(ledgerRefreshBtn.getAttribute("aria-busy")).toBe("true");
+    expect(ledgerRefreshBtn.querySelector("svg")?.getAttribute("class")).toContain("animate-spin");
+
+    await waitFor(() => {
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-ledger"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-balances"] });
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ["leave-requests"] });
+      expect(mockRefetchBalances).toHaveBeenCalledWith({ throwOnError: true });
+      expect(mockRefetchRequests).toHaveBeenCalledWith({ throwOnError: true });
+      expect(ledgerRefreshBtn.disabled).toBe(false);
+    });
   });
 });
 

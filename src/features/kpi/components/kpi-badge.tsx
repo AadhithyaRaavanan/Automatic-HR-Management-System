@@ -7,6 +7,8 @@ import { TrendingUp, Award, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isKpiEnabledForUser } from "@/lib/features";
 import { useAppSession } from "@/components/shell/app-shell";
+import { isDemoModeEnabled } from "@/lib/config/demo";
+import { createClient } from "@/lib/supabase/client";
 
 interface KpiBadgeProps {
   employeeId?: string;
@@ -23,17 +25,36 @@ export function KpiBadge({
 }: KpiBadgeProps) {
   const { userEmail } = useAppSession();
   const kpiEnabled = isKpiEnabledForUser(userEmail);
+  const supabase = React.useMemo(() => createClient(), []);
+  const shouldFetch = Boolean(
+    employeeId &&
+      kpiEnabled &&
+      !(isDemoModeEnabled() && employeeId.startsWith("emp-"))
+  );
 
   const { data, isLoading } = useQuery({
     queryKey: ["kpi-summary-badge", employeeId],
     queryFn: async () => {
       if (!employeeId) return null;
-      const res = await fetch(`/api/kpi/summary?employeeId=${encodeURIComponent(employeeId)}`);
+      const headers: Record<string, string> = {};
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+      const res = await fetch(
+        `/api/kpi/summary?employeeId=${encodeURIComponent(employeeId)}`,
+        { headers }
+      );
       if (!res.ok) return null;
       return res.json();
     },
-    enabled: Boolean(employeeId && kpiEnabled),
+    enabled: shouldFetch,
     staleTime: 60_000,
+    retry: false,
   });
 
   if (!kpiEnabled) {

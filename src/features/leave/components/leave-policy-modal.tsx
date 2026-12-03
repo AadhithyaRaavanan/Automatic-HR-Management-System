@@ -3,11 +3,22 @@
 import * as React from "react";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
-import { useLeavePolicies } from "../hooks/use-leave";
+import {
+  useLeavePolicies,
+  useZenXeaPolicyConfig,
+  useUpdateZenXeaPolicyConfig,
+} from "../hooks/use-leave";
 import { createClient } from "@/lib/supabase/client";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import { FEATURES } from "@/lib/features";
+import {
+  DEFAULT_ZENXEA_POLICY_CONFIG,
+  isAuditAccessOrSchemaError,
+  ZenXeaPolicyConfig,
+} from "../policy-config";
+import { isDemoModeEnabled } from "@/lib/config/demo";
+import { Sliders, ShieldCheck } from "lucide-react";
 
 interface LeavePolicyModalProps {
   open: boolean;
@@ -18,12 +29,22 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
   const supabase = createClient();
   const queryClient = useQueryClient();
   const { data: policies = [] } = useLeavePolicies();
+  const { data: zenxeaConfig = DEFAULT_ZENXEA_POLICY_CONFIG } = useZenXeaPolicyConfig();
+  const updateZenXeaConfig = useUpdateZenXeaPolicyConfig();
 
+  const [tab, setTab] = React.useState<"quotas" | "rules">("rules");
   const [saving, setSaving] = React.useState(false);
   const [editedPolicies, setEditedPolicies] = React.useState<
     Record<string, { yearly_quota: number; monthly_cap: number | null; carry_forward_max: number }>
   >({});
   const [editedKpiFlags, setEditedKpiFlags] = React.useState<Record<string, boolean>>({});
+  const [draftConfig, setDraftConfig] = React.useState<ZenXeaPolicyConfig>(
+    DEFAULT_ZENXEA_POLICY_CONFIG
+  );
+
+  React.useEffect(() => {
+    setDraftConfig(zenxeaConfig);
+  }, [zenxeaConfig, open]);
 
   React.useEffect(() => {
     if (policies.length > 0) {
@@ -57,37 +78,50 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
   const handleSave = async () => {
     setSaving(true);
     try {
-      for (const [id, values] of Object.entries(editedPolicies)) {
-        const { error } = await (supabase
-          .from("leave_policies") as any)
-          .update({
-            yearly_quota: values.yearly_quota,
-            monthly_cap: values.monthly_cap || null,
-            carry_forward_max: values.carry_forward_max,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", id);
-        if (error) throw error;
-      }
+      await updateZenXeaConfig.mutateAsync(draftConfig);
 
-      for (const p of policies) {
-        const originalFlag = p.leave_types?.counts_toward_kpi ?? true;
-        const nextFlag = editedKpiFlags[p.leave_type_id] ?? originalFlag;
-        if (nextFlag !== originalFlag) {
-          const { error: rpcError } = await (supabase.rpc as any)(
-            "hr_update_leave_type_kpi_setting",
-            {
-              p_leave_type_id: p.leave_type_id,
-              p_counts_toward_kpi: nextFlag,
+      if (!isDemoModeEnabled()) {
+        for (const [id, values] of Object.entries(editedPolicies)) {
+          if (id.startsWith("pol-")) continue;
+          const { error } = await (supabase.from("leave_policies") as any)
+            .update({
+              yearly_quota: values.yearly_quota,
+              monthly_cap: values.monthly_cap || null,
+              carry_forward_max: values.carry_forward_max,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", id);
+          if (error && !isAuditAccessOrSchemaError(error)) {
+            throw error;
+          }
+        }
+
+        for (const p of policies) {
+          if (String(p.id || "").startsWith("pol-")) continue;
+          const originalFlag = p.leave_types?.counts_toward_kpi ?? true;
+          const nextFlag = editedKpiFlags[p.leave_type_id] ?? originalFlag;
+          if (nextFlag !== originalFlag) {
+            const { error: rpcError } = await (supabase.rpc as any)(
+              "hr_update_leave_type_kpi_setting",
+              {
+                p_leave_type_id: p.leave_type_id,
+                p_counts_toward_kpi: nextFlag,
+              }
+            );
+            if (
+              rpcError &&
+              !isAuditAccessOrSchemaError(rpcError) &&
+              !/could not find the function/i.test(String(rpcError.message || ""))
+            ) {
+              throw rpcError;
             }
-          );
-          if (rpcError) throw rpcError;
+          }
         }
       }
 
       queryClient.invalidateQueries({ queryKey: ["leave-policies"] });
       queryClient.invalidateQueries({ queryKey: ["leave-types"] });
-      toast.success("Leave policies updated successfully");
+      toast.success("Leave & attendance policies saved");
       onOpenChange(false);
     } catch (err: any) {
       toast.error(err.message || "Failed to update policies");
@@ -100,110 +134,448 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
     <Modal
       open={open}
       onOpenChange={onOpenChange}
-      title="Organization Leave Policies"
-      description="Configure yearly quota, monthly cap, and carry forward maximums per leave type."
+      title="Zen Xea Leave & Attendance Policies"
+      description="Configure quotas and TBD policy controls without hard-coded restrictions."
     >
-      <div className="space-y-4 pt-2">
-        <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
-          {policies.map((p) => {
-            const current = editedPolicies[p.id] || {
-              yearly_quota: Number(p.yearly_quota),
-              monthly_cap: p.monthly_cap ? Number(p.monthly_cap) : null,
-              carry_forward_max: Number(p.carry_forward_max),
-            };
-
-            return (
-              <div
-                key={p.id}
-                className="p-3.5 bg-card-subtle border border-border-light rounded-xl space-y-2.5"
-              >
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-extrabold text-text-primary">
-                    {p.leave_types?.name} ({p.leave_types?.code})
-                  </h4>
-                  <span className="text-[10px] text-text-tertiary">
-                    {p.leave_types?.is_paid ? "Paid Leave" : "Unpaid Leave"}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
-                      Yearly Quota
-                    </label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={current.yearly_quota}
-                      onChange={(e) =>
-                        handleChange(p.id, "yearly_quota", parseFloat(e.target.value) || 0)
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs bg-card border border-border-light rounded-lg text-text-primary focus:outline-none focus:ring-1 focus:ring-brand-purple"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
-                      Monthly Cap (Optional)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      placeholder="None"
-                      value={current.monthly_cap ?? ""}
-                      onChange={(e) =>
-                        handleChange(
-                          p.id,
-                          "monthly_cap",
-                          e.target.value ? parseFloat(e.target.value) : null
-                        )
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs bg-card border border-border-light rounded-lg text-text-primary focus:outline-none focus:ring-1 focus:ring-brand-purple"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
-                      Carry Forward Max
-                    </label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      value={current.carry_forward_max}
-                      onChange={(e) =>
-                        handleChange(
-                          p.id,
-                          "carry_forward_max",
-                          parseFloat(e.target.value) || 0
-                        )
-                      }
-                      className="w-full px-2.5 py-1.5 text-xs bg-card border border-border-light rounded-lg text-text-primary focus:outline-none focus:ring-1 focus:ring-brand-purple"
-                    />
-                  </div>
-                </div>
-
-                {FEATURES.KPI && (
-                  <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold text-text-secondary cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editedKpiFlags[p.leave_type_id] ?? p.leave_types?.counts_toward_kpi ?? true}
-                      onChange={(e) =>
-                        setEditedKpiFlags((prev) => ({
-                          ...prev,
-                          [p.leave_type_id]: e.target.checked,
-                        }))
-                      }
-                      className="rounded border-border-light text-brand-purple focus:ring-brand-purple"
-                    />
-                    <span>Count toward Leave KPI metric (unchecked excludes sick/statutory leave)</span>
-                  </label>
-                )}
-              </div>
-            );
-          })}
+      <div className="space-y-4 pt-2 max-h-[78vh] flex flex-col">
+        <div className="flex items-center gap-2 border-b border-border-light pb-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setTab("rules")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+              tab === "rules"
+                ? "bg-brand-purple text-white"
+                : "bg-card-subtle text-text-secondary border border-border-light"
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Zen Xea &amp; TBD Controls</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("quotas")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+              tab === "quotas"
+                ? "bg-brand-purple text-white"
+                : "bg-card-subtle text-text-secondary border border-border-light"
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>DB Leave Quotas</span>
+          </button>
         </div>
 
-        <div className="pt-2 flex items-center justify-end gap-2.5">
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-3">
+          {tab === "rules" ? (
+            <div className="space-y-3 text-xs">
+              {/* Separate Accrual & EL Cap */}
+              <div className="p-3 bg-card-subtle border border-border-light rounded-xl space-y-2.5">
+                <h4 className="font-extrabold text-text-primary">
+                  Separate Leave Accrual &amp; EL Cap (EL / CL / SL)
+                </h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      EL / Month
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={draftConfig.elMonthlyAccrualDays}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          elMonthlyAccrualDays: parseFloat(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      CL / Month
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={draftConfig.clMonthlyAccrualDays}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          clMonthlyAccrualDays: parseFloat(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      SL / Month
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={draftConfig.slMonthlyAccrualDays}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          slMonthlyAccrualDays: parseFloat(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      EL Max Cap (d)
+                    </label>
+                    <input
+                      type="number"
+                      value={draftConfig.elMaxAccumulationDays}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          elMaxAccumulationDays: parseFloat(e.target.value) || 45,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      EL 12m Service Rule
+                    </label>
+                    <select
+                      value={draftConfig.elServiceEligibilityEnforcement}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          elServiceEligibilityEnforcement: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="flag">Flag Exception</option>
+                      <option value="block">Strict Block</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      EL 14d Notice Rule
+                    </label>
+                    <select
+                      value={draftConfig.elAdvanceNoticeEnforcement}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          elAdvanceNoticeEnforcement: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="flag">Flag Exception</option>
+                      <option value="block">Strict Block</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      EL 6d / 2 Breaks Rule
+                    </label>
+                    <select
+                      value={draftConfig.elLongBreakEnforcement}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          elLongBreakEnforcement: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="flag">Guidance Flag</option>
+                      <option value="block">Strict Block</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Configurable TBD Leave Behaviors */}
+              <div className="p-3 bg-card-subtle border border-border-light rounded-xl space-y-2.5">
+                <h4 className="font-extrabold text-text-primary">
+                  Configurable TBD Leave Settings
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      CL Weekly-Off / Holiday Treatment
+                    </label>
+                    <select
+                      value={draftConfig.clHolidayDeductionMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          clHolidayDeductionMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="exclude_weekly_offs_and_holidays">
+                        Exclude Sundays &amp; Holidays
+                      </option>
+                      <option value="deduct_calendar_days">
+                        Deduct Calendar Days (Sandwich)
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      SL Weekly-Off / Holiday Treatment
+                    </label>
+                    <select
+                      value={draftConfig.slHolidayDeductionMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          slHolidayDeductionMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="exclude_weekly_offs_and_holidays">
+                        Exclude Sundays &amp; Holidays
+                      </option>
+                      <option value="deduct_calendar_days">
+                        Deduct Calendar Days (Sandwich)
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Post-Approval Cancellation
+                    </label>
+                    <select
+                      value={draftConfig.postApprovalCancellationMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          postApprovalCancellationMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="allow_with_reversal">Allow with Balance Reversal</option>
+                      <option value="hr_only">HR Only Reversal</option>
+                      <option value="disallow">Disallow After Approval</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Approval Chain / Payroll LWP Mode
+                    </label>
+                    <select
+                      value={draftConfig.payrollUnpaidLwpImpactMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          payrollUnpaidLwpImpactMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="track_only">LWP Track Only (TBD)</option>
+                      <option value="prorate_basic">LWP Prorate Basic</option>
+                      <option value="disabled">LWP Disabled</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.halfDayEnabled}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, halfDayEnabled: e.target.checked }))
+                      }
+                    />
+                    <span>Allow Half-Day Requests (TBD)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.reservePendingBalances}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          reservePendingBalances: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>Reserve Pending Requests in Available (TBD)</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Late Arrival & Grace Config */}
+              <div className="p-3 bg-card-subtle border border-border-light rounded-xl space-y-2.5">
+                <h4 className="font-extrabold text-text-primary">
+                  Late-Arrival &amp; Grace Thresholds
+                </h4>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Grace Threshold (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      value={draftConfig.lateGraceThresholdMinutes}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          lateGraceThresholdMinutes: parseInt(e.target.value, 10) || 15,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Monthly Grace Occurrences (1..N)
+                    </label>
+                    <input
+                      type="number"
+                      value={draftConfig.lateMonthlyGraceAllowance}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          lateMonthlyGraceAllowance: parseInt(e.target.value, 10) || 3,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.lateAutoLeaveDeductionEnabled}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({
+                        ...c,
+                        lateAutoLeaveDeductionEnabled: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>
+                    Auto-deduct leave for late arrivals (Default OFF — requires explicit policy opt-in)
+                  </span>
+                </label>
+              </div>
+            </div>
+          ) : (
+            policies.map((p) => {
+              const current = editedPolicies[p.id] || {
+                yearly_quota: Number(p.yearly_quota),
+                monthly_cap: p.monthly_cap ? Number(p.monthly_cap) : null,
+                carry_forward_max: Number(p.carry_forward_max),
+              };
+
+              return (
+                <div
+                  key={p.id}
+                  className="p-3.5 bg-card-subtle border border-border-light rounded-xl space-y-2.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-extrabold text-text-primary">
+                      {p.leave_types?.name} ({p.leave_types?.code})
+                    </h4>
+                    <span className="text-[10px] text-text-tertiary">
+                      {p.leave_types?.is_paid ? "Paid Leave" : "Unpaid Leave"}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                        Yearly Quota
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={current.yearly_quota}
+                        onChange={(e) =>
+                          handleChange(p.id, "yearly_quota", parseFloat(e.target.value) || 0)
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-card border border-border-light rounded-lg text-text-primary"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                        Monthly Cap
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder="None"
+                        value={current.monthly_cap ?? ""}
+                        onChange={(e) =>
+                          handleChange(
+                            p.id,
+                            "monthly_cap",
+                            e.target.value ? parseFloat(e.target.value) : null
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-card border border-border-light rounded-lg text-text-primary"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                        Carry Forward Max
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={current.carry_forward_max}
+                        onChange={(e) =>
+                          handleChange(
+                            p.id,
+                            "carry_forward_max",
+                            parseFloat(e.target.value) || 0
+                          )
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-card border border-border-light rounded-lg text-text-primary"
+                      />
+                    </div>
+                  </div>
+
+                  {FEATURES.KPI && (
+                    <label className="flex items-center gap-2 pt-1 text-[11px] font-semibold text-text-secondary cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editedKpiFlags[p.leave_type_id] ?? p.leave_types?.counts_toward_kpi ?? true}
+                        onChange={(e) =>
+                          setEditedKpiFlags((prev) => ({
+                            ...prev,
+                            [p.leave_type_id]: e.target.checked,
+                          }))
+                        }
+                        className="rounded border-border-light text-brand-purple"
+                      />
+                      <span>Count toward Leave KPI metric (unchecked excludes sick/statutory leave)</span>
+                    </label>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-border-light shrink-0">
           <Button
             type="button"
             variant="ghost"

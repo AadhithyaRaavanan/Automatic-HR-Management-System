@@ -15,17 +15,11 @@ function isAuthorizedCronRequest(request: NextRequest): boolean {
 
 async function handleProcessTimeouts(request: NextRequest) {
   try {
-    if (!isSupabaseAdminConfigured()) {
-      return NextResponse.json(
-        { error: "Server configuration missing Supabase Admin credentials." },
-        { status: 500 }
-      );
-    }
-
-    const adminClient: any = getAdminClient();
+    const adminClient: any = isSupabaseAdminConfigured() ? getAdminClient() : null;
     const isCron = isAuthorizedCronRequest(request);
     let callerUserId: string | undefined = undefined;
     let organizationId: string | undefined = undefined;
+    let fallbackClient: any = null;
 
     if (!isCron) {
       const approvedCheck = await requireApprovedUser(request);
@@ -34,10 +28,12 @@ async function handleProcessTimeouts(request: NextRequest) {
       }
       callerUserId = approvedCheck.user.id;
       organizationId = approvedCheck.organizationId;
+      fallbackClient = approvedCheck.supabase;
 
-      if (!organizationId) {
+      const lookupClient = adminClient || fallbackClient;
+      if (!organizationId && lookupClient) {
         try {
-          const { data: emp } = await adminClient
+          const { data: emp } = await lookupClient
             .from("employees")
             .select("organization_id")
             .eq("id", callerUserId)
@@ -47,10 +43,21 @@ async function handleProcessTimeouts(request: NextRequest) {
           }
         } catch {}
       }
+    } else if (!adminClient) {
+      return NextResponse.json({
+        success: true,
+        degraded: true,
+        mode: "cron",
+        timedOut: false,
+        anyTimedOut: false,
+        checkedCount: 0,
+        timedOutCount: 0,
+        timedOutSessions: [],
+      });
     }
 
     const result = await processSessionTimeouts({
-      adminClient,
+      adminClient: adminClient || fallbackClient,
       organizationId,
       employeeId: organizationId || isCron ? undefined : callerUserId,
     });
@@ -67,8 +74,20 @@ async function handleProcessTimeouts(request: NextRequest) {
       ...result,
     });
   } catch (err: any) {
+    const msg = String(err?.message || "");
+    if (/permission denied|does not exist|schema cache|not properly configured/i.test(msg)) {
+      return NextResponse.json({
+        success: true,
+        degraded: true,
+        timedOut: false,
+        anyTimedOut: false,
+        checkedCount: 0,
+        timedOutCount: 0,
+        timedOutSessions: [],
+      });
+    }
     return NextResponse.json(
-      { error: err?.message || "Failed to process attendance timeouts." },
+      { error: msg || "Failed to process attendance timeouts." },
       { status: 500 }
     );
   }
