@@ -4,6 +4,8 @@ import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getVerifiedEmployeeBirthdays } from "@/features/notifications/birthdays";
 import { resolveSessionDateKey } from "@/features/attendance/session-intervals";
+import { DEFAULT_MAX_BREAK_MINUTES, parseNoteBreaks } from "@/features/attendance/break-note";
+import { resolveOrgMaxBreakMinutes } from "@/features/attendance/break-timeout";
 import {
   getStoredAttendanceSessions,
   getStoredAttendanceDays,
@@ -277,6 +279,7 @@ export async function GET(request: NextRequest) {
         sessions.push({
           ...s,
           work_date: resolvedDateKey,
+          breaks: parseNoteBreaks(s.note).breaks,
         });
       }
     }
@@ -299,8 +302,11 @@ export async function GET(request: NextRequest) {
     }
 
     // 10. Fetch birthdays of verified employees for this month (scoped to org)
-    const allBirthdays = await getVerifiedEmployeeBirthdays(orgId);
-    const birthdays = allBirthdays.filter((b) => b.birthMonth === month);
+    const [allBirthdays, maxBreakMinutes] = await Promise.all([
+      getVerifiedEmployeeBirthdays(orgId),
+      resolveOrgMaxBreakMinutes(adminClient, orgId).catch(() => DEFAULT_MAX_BREAK_MINUTES),
+    ]);
+    const birthdays = allBirthdays.filter((b: any) => b.birthMonth === month);
 
     return NextResponse.json({
       targetEmployee: {
@@ -322,6 +328,7 @@ export async function GET(request: NextRequest) {
       policy: {
         targetMinutes: Number((targetEmpRes.data as any)?.work_target_minutes) || 480,
         halfDayMinutes: Number((policyRes.data as any)?.half_day_minutes) || 240,
+        maxBreakMinutes,
       },
     });
   } catch (err: any) {

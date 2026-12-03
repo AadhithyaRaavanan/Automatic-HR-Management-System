@@ -14,8 +14,9 @@ import {
   computeSessionWorkedMinutes,
   resolveSessionDateKey,
 } from "@/features/attendance/session-intervals";
+import { parseNoteBreaks, ParsedBreakItem } from "@/features/attendance/break-note";
 import { createClient } from "@/lib/supabase/client";
-import { formatDurationMinutes, formatTimeInTimezone, getEmployeeWorkDate } from "@/lib/date/timezone";
+import { formatDurationMinutes, formatTimeInTimezone, getEmployeeWorkDate, parseUtcTimestampMs } from "@/lib/date/timezone";
 import { getTamilMonthInfo, resolveTamilHolidayName } from "@/lib/date/holidays-tn";
 import {
   DEFAULT_HALF_DAY_MINUTES,
@@ -33,6 +34,11 @@ import {
   CheckCircle2,
   Calendar,
   CalendarDays,
+  Coffee,
+  Utensils,
+  LogIn,
+  LogOut,
+  Radio,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isDemoModeEnabled } from "@/lib/config/demo";
@@ -58,7 +64,16 @@ interface CalendarDayRow {
     checkOut: string | null;
     duration: number;
     source: SessionSource;
+    breaks?: ParsedBreakItem[];
   }>;
+}
+
+function formatLiveHms(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 const MONTH_NAMES = [
@@ -77,7 +92,7 @@ const MONTH_NAMES = [
 ];
 
 function AttendanceCalendarContent() {
-  const { userId, timezone } = useAppSession();
+  const { userId, userRole, timezone } = useAppSession();
   const attendanceCtx = useOptionalAttendanceContext();
   const supabase = React.useMemo(() => createClient(), []);
   const now = new Date();
@@ -98,7 +113,8 @@ function AttendanceCalendarContent() {
     sessions: any[];
     holidays: any[];
     birthdays: any[];
-    policy?: { targetMinutes?: number; halfDayMinutes?: number };
+    callerRole?: string;
+    policy?: { targetMinutes?: number; halfDayMinutes?: number; maxBreakMinutes?: number };
   }>({ days: [], sessions: [], holidays: [], birthdays: [] });
   const [loading, setLoading] = React.useState(true);
   const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
@@ -108,13 +124,14 @@ function AttendanceCalendarContent() {
   const [requestModalOpen, setRequestModalOpen] = React.useState(false);
   const submitRegularizationMutation = useSubmitRegularization();
 
-  const loadMonthData = React.useCallback(async () => {
-    setLoading(true);
+  const loadMonthData = React.useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     let daysList: any[] = [];
     let sessList: any[] = [];
     let holidayList: any[] = [];
     let birthdayList: any[] = [];
-    let policyInfo: { targetMinutes?: number; halfDayMinutes?: number } | undefined = undefined;
+    let callerRoleInfo: string | undefined = undefined;
+    let policyInfo: { targetMinutes?: number; halfDayMinutes?: number; maxBreakMinutes?: number } | undefined = undefined;
 
     try {
       const qParams = new URLSearchParams({
@@ -140,6 +157,7 @@ function AttendanceCalendarContent() {
         sessList = calData.sessions || [];
         holidayList = calData.holidays || [];
         birthdayList = calData.birthdays || [];
+        if (calData.callerRole) callerRoleInfo = calData.callerRole;
         if (calData.policy) policyInfo = calData.policy;
       }
     } catch {
@@ -151,6 +169,7 @@ function AttendanceCalendarContent() {
       sessions: sessList,
       holidays: holidayList,
       birthdays: birthdayList,
+      callerRole: callerRoleInfo,
       policy: policyInfo,
     });
     setNowMs(Date.now());
@@ -159,12 +178,12 @@ function AttendanceCalendarContent() {
         ? prev
         : `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-01`
     );
-    setLoading(false);
+    if (!silent) setLoading(false);
   }, [selectedYear, selectedMonth, selectedEmployeeId]);
 
   React.useEffect(() => {
     loadMonthData();
-    const handleStorageChange = () => loadMonthData();
+    const handleStorageChange = () => loadMonthData(true);
     window.addEventListener("remotehr_storage_change", handleStorageChange);
     return () => {
       window.removeEventListener("remotehr_storage_change", handleStorageChange);
@@ -176,6 +195,12 @@ function AttendanceCalendarContent() {
     return tz === "UTC" ? "Asia/Kolkata" : tz;
   }, [targetEmployee?.timezone, timezone]);
 
+  const isAdminOrHr =
+    userRole === "admin" ||
+    userRole === "hr" ||
+    rawCalendarPayload.callerRole === "admin" ||
+    rawCalendarPayload.callerRole === "hr";
+  const monitoredEmployeeId = targetEmployee?.id || selectedEmployeeId || userId;
   const isViewingSelf = !selectedEmployeeId || selectedEmployeeId === userId;
   const activeDashboardSession = isViewingSelf ? attendanceCtx?.activeSession || null : null;
 
@@ -185,13 +210,51 @@ function AttendanceCalendarContent() {
   }, [activeDashboardSession, rawCalendarPayload.sessions]);
 
   React.useEffect(() => {
-    if (!hasAnyOpenSession) return;
+    if (!hasAnyOpenSession && !isAdminOrHr) return;
     setNowMs(Date.now());
     const timer = setInterval(() => {
       setNowMs(Date.now());
-    }, 15_000);
+    }, 1_000);
     return () => clearInterval(timer);
-  }, [hasAnyOpenSession]);
+  }, [hasAnyOpenSession, isAdminOrHr]);
+
+  // Live HR/Admin monitoring: silent 10s poll (paused when hidden) + Supabase Realtime
+  React.useEffect(() => {
+    if (!isAdminOrHr || !monitoredEmployeeId) return;
+
+    const refreshQuietly = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      loadMonthData(true);
+    };
+
+    const pollId = setInterval(refreshQuietly, 10_000);
+    const onVisibility = () => {
+      if (!document.hidden) loadMonthData(true);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    const channel = supabase
+      .channel(`attendance-live-${monitoredEmployeeId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "attendance_sessions",
+          filter: `employee_id=eq.${monitoredEmployeeId}`,
+        },
+        () => {
+          loadMonthData(true);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      clearInterval(pollId);
+      document.removeEventListener("visibilitychange", onVisibility);
+      supabase.removeChannel(channel);
+    };
+  }, [isAdminOrHr, monitoredEmployeeId, loadMonthData, supabase]);
 
   const monthDays: CalendarDayRow[] = React.useMemo(() => {
     const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
@@ -263,6 +326,7 @@ function AttendanceCalendarContent() {
         checkOut: s.check_out_at,
         duration: computeSessionWorkedMinutes(s, nowMs),
         source: (s.source || "web") as SessionSource,
+        breaks: Array.isArray(s.breaks) ? s.breaks : parseNoteBreaks(s.note).breaks,
       }));
 
       const computedSessionTotal = daySessions.reduce((acc, s) => acc + (s.duration || 0), 0);
@@ -326,6 +390,176 @@ function AttendanceCalendarContent() {
   const totalHours = Math.round(
     monthDays.reduce((acc, curr) => acc + curr.totalMinutes, 0) / 60
   );
+
+  // Live activity & break timeline for HR/Admin
+  const liveMonitor = React.useMemo(() => {
+    const shiftStart = targetEmployee?.shift_start_time || attendanceCtx?.data?.shiftStartTime;
+    const shiftEnd = targetEmployee?.shift_end_time || attendanceCtx?.data?.shiftEndTime;
+    const todayKey = getEmployeeWorkDate(effectiveTz, new Date(nowMs), shiftStart, shiftEnd);
+
+    const todayRow = monthDays.find((d) => d.dateKey === todayKey);
+    const todaySessions: CalendarDayRow["sessions"] = todayRow?.sessions
+      ? [...todayRow.sessions]
+      : [];
+
+    // Also include any open session from rawCalendarPayload/activeDashboardSession if viewing a different month
+    const knownIds = new Set(todaySessions.map((s) => s.id));
+    const fallbackOpen = [
+      ...rawCalendarPayload.sessions,
+      ...(activeDashboardSession ? [activeDashboardSession] : []),
+    ];
+    for (const s of fallbackOpen) {
+      if (!s?.id || knownIds.has(s.id) || s.check_out_at) continue;
+      knownIds.add(s.id);
+      todaySessions.push({
+        id: s.id,
+        checkIn: s.check_in_at,
+        checkOut: s.check_out_at,
+        duration: computeSessionWorkedMinutes(s, nowMs),
+        source: (s.source || "web") as SessionSource,
+        breaks: Array.isArray(s.breaks) ? s.breaks : parseNoteBreaks(s.note).breaks,
+      });
+    }
+
+    const activeSession = todaySessions.find((s) => !s.checkOut) || null;
+    const activeBreak =
+      activeSession?.breaks?.find((b) => !b.endTime && b.status === "active") || null;
+
+    let liveStatus: "On Lunch Break" | "On Short Break" | "Checked In · Active" | "Checked Out" | "Not Checked In" =
+      "Not Checked In";
+    let statusType: "active" | "half_day" | "closed" = "closed";
+    if (activeBreak) {
+      liveStatus = activeBreak.type === "lunch_break" ? "On Lunch Break" : "On Short Break";
+      statusType = "half_day";
+    } else if (activeSession) {
+      liveStatus = "Checked In · Active";
+      statusType = "active";
+    } else if (todaySessions.length > 0) {
+      liveStatus = "Checked Out";
+      statusType = "closed";
+    }
+
+    let workedSeconds = 0;
+    let totalBreakSeconds = 0;
+    for (const sess of todaySessions) {
+      const startMs = parseUtcTimestampMs(sess.checkIn);
+      if (!Number.isFinite(startMs)) continue;
+      const endMs = sess.checkOut ? parseUtcTimestampMs(sess.checkOut) : nowMs;
+      let sessBreakMs = 0;
+      for (const b of sess.breaks || []) {
+        const bStart = parseUtcTimestampMs(b.startTime);
+        if (!Number.isFinite(bStart)) continue;
+        const bEnd = b.endTime ? parseUtcTimestampMs(b.endTime) : nowMs;
+        if (Number.isFinite(bEnd) && bEnd > bStart) {
+          sessBreakMs += bEnd - bStart;
+        }
+      }
+      totalBreakSeconds += Math.floor(sessBreakMs / 1000);
+      if (Number.isFinite(endMs) && endMs > startMs) {
+        workedSeconds += Math.max(0, Math.floor((endMs - startMs - sessBreakMs) / 1000));
+      }
+    }
+
+    let activeBreakSeconds = 0;
+    if (activeBreak) {
+      const bStart = parseUtcTimestampMs(activeBreak.startTime);
+      if (Number.isFinite(bStart) && nowMs > bStart) {
+        activeBreakSeconds = Math.floor((nowMs - bStart) / 1000);
+      }
+    }
+
+    type TimelineEvent = {
+      id: string;
+      time: string;
+      ms: number;
+      kind: "check_in" | "short_break" | "lunch_break" | "break_end" | "check_out";
+      label: string;
+      detail?: string;
+      isActive?: boolean;
+    };
+
+    const events: TimelineEvent[] = [];
+    for (const sess of todaySessions) {
+      const inMs = parseUtcTimestampMs(sess.checkIn);
+      events.push({
+        id: `${sess.id}-in`,
+        time: sess.checkIn,
+        ms: Number.isFinite(inMs) ? inMs : 0,
+        kind: "check_in",
+        label: "Logged In / Checked In",
+        detail: `Source: ${sess.source}`,
+        isActive: !sess.checkOut && !activeBreak,
+      });
+
+      for (let i = 0; i < (sess.breaks || []).length; i++) {
+        const b = sess.breaks![i];
+        const bStartMs = parseUtcTimestampMs(b.startTime);
+        events.push({
+          id: `${sess.id}-bstart-${b.id || i}`,
+          time: b.startTime,
+          ms: Number.isFinite(bStartMs) ? bStartMs : 0,
+          kind: b.type,
+          label: b.type === "lunch_break" ? "Lunch Break Started" : "Short Break Started",
+          detail: b.endTime ? undefined : "Currently on break",
+          isActive: !b.endTime,
+        });
+        if (b.endTime) {
+          const bEndMs = parseUtcTimestampMs(b.endTime);
+          const mins =
+            b.durationMinutes ??
+            (Number.isFinite(bStartMs) && Number.isFinite(bEndMs)
+              ? Math.max(1, Math.round((bEndMs - bStartMs) / 60_000))
+              : undefined);
+          events.push({
+            id: `${sess.id}-bend-${b.id || i}`,
+            time: b.endTime,
+            ms: Number.isFinite(bEndMs) ? bEndMs : 0,
+            kind: "break_end",
+            label: b.type === "lunch_break" ? "Lunch Break Ended" : "Short Break Ended",
+            detail: mins != null ? `Duration: ${formatDurationMinutes(mins)}` : undefined,
+          });
+        }
+      }
+
+      if (sess.checkOut) {
+        const outMs = parseUtcTimestampMs(sess.checkOut);
+        events.push({
+          id: `${sess.id}-out`,
+          time: sess.checkOut,
+          ms: Number.isFinite(outMs) ? outMs : 0,
+          kind: "check_out",
+          label: "Checked Out",
+          detail: `Worked: ${formatDurationMinutes(sess.duration)}`,
+        });
+      }
+    }
+
+    events.sort((a, b) => a.ms - b.ms);
+
+    const nowIso = new Date(nowMs).toISOString();
+    return {
+      todayKey,
+      liveStatus,
+      statusType,
+      workedHms: formatLiveHms(workedSeconds),
+      totalBreakMinutes: Math.floor(totalBreakSeconds / 60),
+      activeBreak,
+      activeBreakHms: formatLiveHms(activeBreakSeconds),
+      liveClockStr: formatTimeInTimezone(nowIso, effectiveTz, "hh:mm:ss a"),
+      liveDateStr: formatTimeInTimezone(nowIso, effectiveTz, "EEE, MMM d, yyyy"),
+      events,
+    };
+  }, [
+    monthDays,
+    rawCalendarPayload.sessions,
+    activeDashboardSession,
+    effectiveTz,
+    nowMs,
+    targetEmployee?.shift_start_time,
+    targetEmployee?.shift_end_time,
+    attendanceCtx?.data?.shiftStartTime,
+    attendanceCtx?.data?.shiftEndTime,
+  ]);
 
   const firstDayOfWeek = React.useMemo(() => {
     return new Date(selectedYear, selectedMonth - 1, 1).getDay();
@@ -470,6 +704,138 @@ function AttendanceCalendarContent() {
           icon={<AlertCircle className="w-4 h-4" />}
         />
       </div>
+
+      {/* HR / Admin Live Activity & Break Timeline */}
+      {isAdminOrHr && (
+        <BentoCard
+          title="Live Activity & Break Timeline"
+          subtitle={`Monitoring ${targetEmployee?.full_name || "employee"} • ${effectiveTz} (${liveMonitor.liveDateStr})`}
+          action={
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black text-white text-[11px] font-semibold">
+                <Radio className="w-3 h-3 text-[#B7FF00] animate-pulse" />
+                Live
+              </span>
+              <StatusPill status={liveMonitor.statusType} label={liveMonitor.liveStatus} />
+            </div>
+          }
+          className="p-6"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+            <div className="p-3.5 rounded-xl bg-[#F5F5F5] border border-[#E6E6E6]">
+              <span className="text-[11px] font-semibold text-[#808080] uppercase tracking-wider block">
+                Current Clock Time
+              </span>
+              <p className="text-lg font-bold text-black font-mono tabular-nums mt-1">
+                {liveMonitor.liveClockStr}
+              </p>
+              <span className="text-[11px] text-[#808080]">{effectiveTz}</span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#F5F5F5] border border-[#E6E6E6]">
+              <span className="text-[11px] font-semibold text-[#808080] uppercase tracking-wider block">
+                Worked Timer Today
+              </span>
+              <p className="text-lg font-bold text-black font-mono tabular-nums mt-1">
+                {liveMonitor.workedHms}
+              </p>
+              <span className="text-[11px] text-[#808080]">
+                {liveMonitor.activeBreak ? "Paused during break" : "Excludes break time"}
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#F5F5F5] border border-[#E6E6E6]">
+              <span className="text-[11px] font-semibold text-[#808080] uppercase tracking-wider block">
+                {liveMonitor.activeBreak ? "Active Break Timer" : "Total Break Today"}
+              </span>
+              <p className="text-lg font-bold text-black font-mono tabular-nums mt-1">
+                {liveMonitor.activeBreak
+                  ? liveMonitor.activeBreakHms
+                  : formatDurationMinutes(liveMonitor.totalBreakMinutes)}
+              </p>
+              <span className="text-[11px] text-[#808080]">
+                {liveMonitor.activeBreak
+                  ? liveMonitor.activeBreak.type === "lunch_break"
+                    ? "Lunch break in progress"
+                    : "Short break in progress"
+                  : `Limit: ${rawCalendarPayload.policy?.maxBreakMinutes || 60}m`}
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#F5F5F5] border border-[#E6E6E6]">
+              <span className="text-[11px] font-semibold text-[#808080] uppercase tracking-wider block">
+                Shift Window
+              </span>
+              <p className="text-lg font-bold text-black font-mono tabular-nums mt-1">
+                {(targetEmployee?.shift_start_time || "09:00:00").slice(0, 5)} –{" "}
+                {(targetEmployee?.shift_end_time || "17:00:00").slice(0, 5)}
+              </p>
+              <span className="text-[11px] text-[#808080]">Work date: {liveMonitor.todayKey}</span>
+            </div>
+          </div>
+
+          <div className="border-t border-[#E6E6E6] pt-4">
+            <h3 className="text-xs font-semibold text-black uppercase tracking-wider mb-3">
+              Today&apos;s Live Timeline ({liveMonitor.todayKey})
+            </h3>
+            {liveMonitor.events.length > 0 ? (
+              <div className="relative pl-5 space-y-3 before:content-[''] before:absolute before:left-[7px] before:top-2 before:bottom-2 before:w-px before:bg-[#E6E6E6]">
+                {liveMonitor.events.map((ev) => {
+                  const icon =
+                    ev.kind === "check_in" ? (
+                      <LogIn className="w-3.5 h-3.5 text-black" />
+                    ) : ev.kind === "lunch_break" ? (
+                      <Utensils className="w-3.5 h-3.5 text-amber-600" />
+                    ) : ev.kind === "short_break" ? (
+                      <Coffee className="w-3.5 h-3.5 text-amber-600" />
+                    ) : ev.kind === "check_out" ? (
+                      <LogOut className="w-3.5 h-3.5 text-[#808080]" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    );
+                  return (
+                    <div key={ev.id} className="relative flex items-start justify-between gap-3 text-xs">
+                      <span
+                        className={cn(
+                          "absolute -left-5 top-1 w-3.5 h-3.5 rounded-full border flex items-center justify-center bg-white",
+                          ev.isActive ? "border-black ring-2 ring-[#B7FF00]" : "border-[#D4D4D4]"
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "w-1.5 h-1.5 rounded-full",
+                            ev.isActive
+                              ? ev.kind === "short_break" || ev.kind === "lunch_break"
+                                ? "bg-amber-500"
+                                : "bg-[#B7FF00]"
+                              : "bg-[#808080]"
+                          )}
+                        />
+                      </span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        {icon}
+                        <div className="min-w-0">
+                          <span className="font-semibold text-black">{ev.label}</span>
+                          {ev.detail && (
+                            <span className="text-[#808080] ml-2 text-[11px]">{ev.detail}</span>
+                          )}
+                        </div>
+                      </div>
+                      <span className="font-mono font-semibold text-black shrink-0 tabular-nums">
+                        {formatTimeInTimezone(ev.time, effectiveTz, "hh:mm:ss a")}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl bg-[#F5F5F5]/70 border border-dashed border-[#E6E6E6] text-xs text-[#808080]">
+                No login, check-in, or break events recorded yet for {liveMonitor.todayKey}. This panel updates live when they check in or start a break.
+              </div>
+            )}
+          </div>
+        </BentoCard>
+      )}
 
       {/* Calendar Grid + Detailed Day Agenda */}
       <BentoGrid>
@@ -692,33 +1058,70 @@ function AttendanceCalendarContent() {
                     return (
                       <div
                         key={sess.id}
-                        className="p-3 rounded-lg bg-white border border-[#E6E6E6] flex items-center justify-between text-xs gap-2"
+                        className="p-3 rounded-lg bg-white border border-[#E6E6E6] space-y-2 text-xs"
                       >
-                        <div className="min-w-0">
-                          <span className="font-semibold text-black flex items-center gap-1.5 font-mono">
-                            {isActiveSession ? (
-                              <>
-                                <span>In: {checkInStr} → Active</span>
-                                <span className="inline-block w-2 h-2 rounded-full bg-[#B7FF00] border border-black/20 shrink-0" />
-                              </>
-                            ) : (
-                              <>
-                                {checkInStr} -{" "}
-                                {formatTimeInTimezone(
-                                  sess.checkOut as string,
-                                  effectiveTz,
-                                  "hh:mm a"
-                                )}
-                              </>
-                            )}
-                          </span>
-                          <span className="text-[10px] text-[#808080] capitalize">
-                            Source: {sess.source}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-black flex items-center gap-1.5 font-mono">
+                              {isActiveSession ? (
+                                <>
+                                  <span>In: {checkInStr} → Active</span>
+                                  <span className="inline-block w-2 h-2 rounded-full bg-[#B7FF00] border border-black/20 shrink-0" />
+                                </>
+                              ) : (
+                                <>
+                                  {checkInStr} -{" "}
+                                  {formatTimeInTimezone(
+                                    sess.checkOut as string,
+                                    effectiveTz,
+                                    "hh:mm a"
+                                  )}
+                                </>
+                              )}
+                            </span>
+                            <span className="text-[10px] text-[#808080] capitalize">
+                              Source: {sess.source}
+                            </span>
+                          </div>
+                          <span className="font-bold text-black font-mono shrink-0">
+                            {formatDurationMinutes(sess.duration)}
                           </span>
                         </div>
-                        <span className="font-bold text-black font-mono shrink-0">
-                          {formatDurationMinutes(sess.duration)}
-                        </span>
+                        {sess.breaks && sess.breaks.length > 0 && (
+                          <div className="pt-2 border-t border-[#F0F0F0] space-y-1">
+                            {sess.breaks.map((b, idx) => {
+                              const bStartStr = formatTimeInTimezone(b.startTime, effectiveTz, "hh:mm a");
+                              const bEndStr = b.endTime
+                                ? formatTimeInTimezone(b.endTime, effectiveTz, "hh:mm a")
+                                : "Active";
+                              return (
+                                <div
+                                  key={b.id || idx}
+                                  className="flex items-center justify-between text-[11px] text-[#4D4D4D]"
+                                >
+                                  <span className="flex items-center gap-1.5">
+                                    {b.type === "lunch_break" ? (
+                                      <Utensils className="w-3 h-3 text-amber-600" />
+                                    ) : (
+                                      <Coffee className="w-3 h-3 text-amber-600" />
+                                    )}
+                                    <span className="font-medium">
+                                      {b.type === "lunch_break" ? "Lunch" : "Short Break"}:
+                                    </span>
+                                    <span className="font-mono">
+                                      {bStartStr} → {bEndStr}
+                                    </span>
+                                  </span>
+                                  {b.durationMinutes != null && (
+                                    <span className="font-mono text-[#808080]">
+                                      {formatDurationMinutes(b.durationMinutes)}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
