@@ -1,5 +1,9 @@
 # Pulse Release Handoff Status
 
+## Imported holidays in Attendance · 3 December 2026
+
+Attendance counts active workspace holiday dates and links to the first one in the displayed month or the next scheduled date. A read-only comparison across December 2026 and all of 2027 matched all 21 stored holidays. Ten focused tests passed.
+
 ## Attendance selector follow-up · 3 December 2026
 
 Admin and HR selectors use a read-only view of the Employees directory independently of live calendar refreshes. Six focused tests and TypeScript passed. A hosted read with a simulated administrator opened every selection in the then-current nine-profile roster. The regression test covers a seven-person directory with a two-admin calendar response.

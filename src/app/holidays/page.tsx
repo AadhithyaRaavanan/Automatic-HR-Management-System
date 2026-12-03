@@ -95,6 +95,7 @@ function HolidaysPageContent() {
   const [savingPolicy, setSavingPolicy] = React.useState(false);
 
   const loadHolidaysAndTemplates = React.useCallback(async () => {
+    if (!organizationId && !isDemoModeEnabled()) return;
     setLoading(true);
     try {
       const yearStart = `${selectedYear}-01-01`;
@@ -106,12 +107,14 @@ function HolidaysPageContent() {
         (supabase as any)
           .from("holidays")
           .select("id, date, name, local_name, region, holiday_type, is_active")
+          .eq("organization_id", organizationId)
           .gte("date", yearStart)
           .lte("date", yearEnd)
           .order("date", { ascending: true }),
         (supabase as any)
           .from("holidays")
           .select("id", { count: "exact", head: true })
+          .eq("organization_id", organizationId)
           .gte("date", nextYearStart)
           .lte("date", nextYearEnd)
           .eq("is_active", true),
@@ -125,7 +128,7 @@ function HolidaysPageContent() {
           .maybeSingle(),
       ]);
 
-      const storedHols = getStoredHolidays();
+      const storedHols = isDemoModeEnabled() ? getStoredHolidays() : [];
       if (!holRes.error && holRes.data && holRes.data.length > 0) {
         setHolidays(
           holRes.data.map((item: any) => ({
@@ -188,7 +191,7 @@ function HolidaysPageContent() {
     } finally {
       setLoading(false);
     }
-  }, [supabase, selectedYear, nextYear, importTemplateCode]);
+  }, [supabase, organizationId, selectedYear, nextYear, importTemplateCode]);
 
   React.useEffect(() => {
     loadHolidaysAndTemplates();
@@ -386,7 +389,7 @@ function HolidaysPageContent() {
       }
       setImportModalOpen(false);
       setSelectedYear(year);
-      await loadHolidaysAndTemplates();
+      if (selectedYear === year) await loadHolidaysAndTemplates();
     } catch (err: any) {
       toast.error(err?.message || "Failed to import holiday template.");
     } finally {

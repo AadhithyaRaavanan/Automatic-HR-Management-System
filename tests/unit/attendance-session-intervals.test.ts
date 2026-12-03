@@ -122,6 +122,11 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
             eq: () => chain,
             in: () => chain,
             gte: () => chain,
+            order: () => chain,
+            limit: async () => ({ data: [
+              { date: "2026-11-05", name: "Company holiday" },
+              { date: "2027-01-01", name: "New Year" },
+            ], error: null }),
             lte: async () => ({ data: [], error: null }),
           };
           return { select: () => chain };
@@ -184,6 +189,8 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
     const json = await res.json();
 
     expect(res.status).toBe(200);
+    expect(json.holidays).toEqual([{ date: "2026-11-05", name: "Company holiday" }]);
+    expect(json.nextHoliday.date).toBe("2027-01-01");
     expect(json.sessions).toHaveLength(1);
     expect(json.sessions[0]).toMatchObject({
       id: "sess-open-today",

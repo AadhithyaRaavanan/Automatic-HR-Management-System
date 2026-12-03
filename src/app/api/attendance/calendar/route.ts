@@ -173,7 +173,9 @@ export async function GET(request: NextRequest) {
         .eq("organization_id", orgId)
         .eq("is_active", true)
         .gte("date", startDate)
-        .lte("date", endDate),
+        .order("date", { ascending: true })
+        // Unique workspace/date: at most 31 this month plus the next holiday.
+        .limit(32),
       adminClient
         .from("attendance_days")
         .select("work_date, status, total_minutes, is_late, locked")
@@ -445,7 +447,9 @@ export async function GET(request: NextRequest) {
         });
       }
     }
-    const holidays = holRes.data || [];
+    const holidayRows = holRes.data || [];
+    const holidays = holidayRows.filter((h: { date: string }) => h.date <= endDate);
+    const nextHoliday = holidayRows.find((h: { date: string }) => h.date > endDate) ?? null;
 
     if (isDemoModeEnabled()) {
       if (days.length === 0) days = getStoredAttendanceDays().filter(d => targetCandidateIdSet.has(d.employee_id));
@@ -476,6 +480,7 @@ export async function GET(request: NextRequest) {
       serverNowIso: serverNow.toISOString(),
       serverTodayKey,
       holidays,
+      nextHoliday,
       birthdays,
       accessibleEmployees,
       callerRole,

@@ -116,6 +116,7 @@ function AttendanceCalendarContent() {
     serverTodayKey?: string;
     serverNowOffsetMs?: number;
     holidays: any[];
+    nextHoliday?: { date: string; name: string };
     birthdays: any[];
     callerRole?: string;
     policy?: { targetMinutes?: number; halfDayMinutes?: number; maxBreakMinutes?: number };
@@ -148,6 +149,7 @@ function AttendanceCalendarContent() {
     let serverTodayKeyInfo: string | undefined = undefined;
     let serverNowOffsetMsInfo: number = 0;
     let holidayList: any[] = [];
+    let nextHoliday: { date: string; name: string } | undefined;
     let birthdayList: any[] = [];
     let callerRoleInfo: string | undefined = undefined;
     let policyInfo: { targetMinutes?: number; halfDayMinutes?: number; maxBreakMinutes?: number } | undefined = undefined;
@@ -188,6 +190,7 @@ function AttendanceCalendarContent() {
           }
         }
         holidayList = calData.holidays || [];
+        nextHoliday = calData.nextHoliday ?? undefined;
         birthdayList = calData.birthdays || [];
         if (calData.callerRole) callerRoleInfo = calData.callerRole;
         if (calData.policy) policyInfo = calData.policy;
@@ -222,6 +225,7 @@ function AttendanceCalendarContent() {
       serverTodayKey: serverTodayKeyInfo,
       serverNowOffsetMs: serverNowOffsetMsInfo,
       holidays: holidayList,
+      nextHoliday,
       birthdays: birthdayList,
       callerRole: callerRoleInfo,
       policy: policyInfo,
@@ -473,7 +477,8 @@ function AttendanceCalendarContent() {
     monthDays.find((d) => d.dateKey === selectedDayKey) || monthDays[0];
 
   const totalPresent = monthDays.filter((d) => d.status === "present").length;
-  const totalHolidays = monthDays.filter((d) => d.status === "holiday").length;
+  const totalHolidays = rawCalendarPayload.holidays.length;
+  const holidayShortcut = rawCalendarPayload.holidays[0] || rawCalendarPayload.nextHoliday;
   const totalLates = monthDays.filter((d) => d.isLate).length;
   const totalHours = Math.round(
     monthDays.reduce((acc, curr) => acc + curr.totalMinutes, 0) / 60
@@ -806,9 +811,25 @@ function AttendanceCalendarContent() {
           icon={<CheckCircle2 className="w-4 h-4" />}
         />
         <StatCard
-          title="Holidays"
-          value={`${totalHolidays}`}
-          subtitle="Org holidays this month"
+          title="Holidays this month"
+          value={totalHolidays}
+          subtitle={holidayShortcut ? (
+            <button
+              type="button"
+              className="text-left text-black underline underline-offset-2 whitespace-normal"
+              onClick={() => {
+                const [year, month] = holidayShortcut.date.split("-").map(Number);
+                setSelectedYear(year);
+                setSelectedMonth(month);
+                setSelectedDayKey(holidayShortcut.date);
+              }}
+            >
+              {totalHolidays ? "View" : "Next"} {holidayShortcut.name} &middot;{" "}
+              {new Date(holidayShortcut.date + "T00:00:00Z").toLocaleDateString("en-GB", {
+                day: "numeric", month: "short", year: "numeric", timeZone: "UTC",
+              })}
+            </button>
+          ) : "No upcoming holidays"}
           icon={<Calendar className="w-4 h-4" />}
         />
         <StatCard

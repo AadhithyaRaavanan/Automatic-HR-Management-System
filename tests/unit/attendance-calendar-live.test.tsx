@@ -159,6 +159,21 @@ describe("/attendance Details & SESSION INTERVALS live open session sync", () =>
     expect(screen.queryByText("Regularize This Day")).toBeNull();
   });
 
+  it("opens an imported holiday in the next year from an empty month", async () => {
+    const holiday = { date: "2027-01-01", name: "New Year's Day", region: "IN_TN" };
+    vi.mocked(fetch).mockImplementation(async input => {
+      const importedYear = String(input).includes("year=2027");
+      return { ok: true, json: async () => ({
+        holidays: importedYear ? [holiday] : [],
+        nextHoliday: importedYear ? null : holiday,
+      }) } as Response;
+    });
+    render(<AttendanceCalendarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Next New Year's Day/ }));
+    expect(await screen.findByText("Details for 2027-01-01")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /View New Year's Day/ })).toBeTruthy();
+  });
+
   it("keeps all seven directory employees selectable when the calendar only knows two admins", async () => {
     const employees = Array.from({ length: 7 }, (_, index) => ({
       id: `emp-${index + 1}`, full_name: `Person ${index + 1}`, role: index < 2 ? "admin" : "employee",

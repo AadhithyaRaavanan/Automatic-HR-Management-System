@@ -8,7 +8,7 @@ import { TrendingUp, TrendingDown } from "lucide-react";
 interface StatCardProps {
   title: string;
   value: string | number;
-  subtitle?: string;
+  subtitle?: React.ReactNode;
   icon?: React.ReactNode;
   trend?: {
     value: string;
@@ -53,7 +53,7 @@ export function StatCard({
           {value}
         </div>
         {subtitle && (
-          <p className="text-xs text-[#808080] mt-0.5 truncate">{subtitle}</p>
+          <p className={cn("text-xs text-[#808080] mt-0.5", typeof subtitle === "string" && "truncate")}>{subtitle}</p>
         )}
       </div>
 
