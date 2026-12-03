@@ -111,11 +111,18 @@ function AttendanceCalendarContent() {
   const [rawCalendarPayload, setRawCalendarPayload] = React.useState<{
     days: any[];
     sessions: any[];
+    liveSessions: any[];
+    serverTodayKey?: string;
+    serverNowOffsetMs?: number;
     holidays: any[];
     birthdays: any[];
     callerRole?: string;
     policy?: { targetMinutes?: number; halfDayMinutes?: number; maxBreakMinutes?: number };
-  }>({ days: [], sessions: [], holidays: [], birthdays: [] });
+  }>({ days: [], sessions: [], liveSessions: [], holidays: [], birthdays: [] });
+  const hasSyncedServerMonthRef = React.useRef(false);
+  const requestSeqRef = React.useRef(0);
+  const accessibleEmployeesRef = React.useRef(accessibleEmployees);
+  accessibleEmployeesRef.current = accessibleEmployees;
   const [loading, setLoading] = React.useState(true);
   const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
   const [selectedDayKey, setSelectedDayKey] = React.useState<string>(() =>
@@ -125,9 +132,31 @@ function AttendanceCalendarContent() {
   const submitRegularizationMutation = useSubmitRegularization();
 
   const loadMonthData = React.useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    const seq = ++requestSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      if (selectedEmployeeId) {
+        const matched = accessibleEmployeesRef.current.find((e) => e.id === selectedEmployeeId);
+        if (matched) {
+          setTargetEmployee((prev: any) =>
+            prev?.id === matched.id
+              ? prev
+              : {
+                  id: matched.id,
+                  full_name: matched.full_name,
+                  email: matched.email,
+                  department: matched.department || "General",
+                  job_title: matched.job_title || "Employee",
+                }
+          );
+        }
+      }
+    }
     let daysList: any[] = [];
     let sessList: any[] = [];
+    let liveSessList: any[] = [];
+    let serverTodayKeyInfo: string | undefined = undefined;
+    let serverNowOffsetMsInfo: number = 0;
     let holidayList: any[] = [];
     let birthdayList: any[] = [];
     let callerRoleInfo: string | undefined = undefined;
@@ -147,6 +176,7 @@ function AttendanceCalendarContent() {
       });
       if (res.ok) {
         const calData = await res.json();
+        if (seq !== requestSeqRef.current) return;
         if (calData.targetEmployee) {
           setTargetEmployee(calData.targetEmployee);
         }
@@ -155,18 +185,40 @@ function AttendanceCalendarContent() {
         }
         daysList = calData.days || [];
         sessList = calData.sessions || [];
+        liveSessList = calData.liveSessions || [];
+        serverTodayKeyInfo = calData.serverTodayKey;
+        if (calData.serverNowIso) {
+          const srvMs = new Date(calData.serverNowIso).getTime();
+          if (Number.isFinite(srvMs)) {
+            serverNowOffsetMsInfo = srvMs - Date.now();
+          }
+        }
         holidayList = calData.holidays || [];
         birthdayList = calData.birthdays || [];
         if (calData.callerRole) callerRoleInfo = calData.callerRole;
         if (calData.policy) policyInfo = calData.policy;
+
+        if (!hasSyncedServerMonthRef.current && serverTodayKeyInfo) {
+          hasSyncedServerMonthRef.current = true;
+          const [sYear, sMonth] = serverTodayKeyInfo.split("-").map(Number);
+          if (sYear && sMonth && (sYear !== selectedYear || sMonth !== selectedMonth)) {
+            setSelectedYear(sYear);
+            setSelectedMonth(sMonth);
+            setSelectedDayKey(serverTodayKeyInfo);
+          }
+        }
       }
     } catch {
       // fallback
     }
+    if (seq !== requestSeqRef.current) return;
 
     setRawCalendarPayload({
       days: daysList,
       sessions: sessList,
+      liveSessions: liveSessList,
+      serverTodayKey: serverTodayKeyInfo,
+      serverNowOffsetMs: serverNowOffsetMsInfo,
       holidays: holidayList,
       birthdays: birthdayList,
       callerRole: callerRoleInfo,
@@ -206,8 +258,9 @@ function AttendanceCalendarContent() {
 
   const hasAnyOpenSession = React.useMemo(() => {
     if (activeDashboardSession && !activeDashboardSession.check_out_at) return true;
+    if (rawCalendarPayload.liveSessions.some((s: any) => !s.check_out_at)) return true;
     return rawCalendarPayload.sessions.some((s: any) => !s.check_out_at);
-  }, [activeDashboardSession, rawCalendarPayload.sessions]);
+  }, [activeDashboardSession, rawCalendarPayload.liveSessions, rawCalendarPayload.sessions]);
 
   React.useEffect(() => {
     if (!hasAnyOpenSession && !isAdminOrHr) return;
@@ -395,30 +448,37 @@ function AttendanceCalendarContent() {
   const liveMonitor = React.useMemo(() => {
     const shiftStart = targetEmployee?.shift_start_time || attendanceCtx?.data?.shiftStartTime;
     const shiftEnd = targetEmployee?.shift_end_time || attendanceCtx?.data?.shiftEndTime;
-    const todayKey = getEmployeeWorkDate(effectiveTz, new Date(nowMs), shiftStart, shiftEnd);
+    const effectiveNowMs = nowMs + (rawCalendarPayload.serverNowOffsetMs || 0);
+    const todayKey =
+      rawCalendarPayload.serverTodayKey ||
+      getEmployeeWorkDate(effectiveTz, new Date(effectiveNowMs), shiftStart, shiftEnd);
 
     const todayRow = monthDays.find((d) => d.dateKey === todayKey);
-    const todaySessions: CalendarDayRow["sessions"] = todayRow?.sessions
-      ? [...todayRow.sessions]
-      : [];
+    const todaySessions: CalendarDayRow["sessions"] = [];
+    const knownIds = new Set<string>();
 
-    // Also include any open session from rawCalendarPayload/activeDashboardSession if viewing a different month
-    const knownIds = new Set(todaySessions.map((s) => s.id));
-    const fallbackOpen = [
-      ...rawCalendarPayload.sessions,
+    // Prefer authoritative server liveSessions (covers today's sessions + any open session regardless of month)
+    const liveCandidates = [
+      ...rawCalendarPayload.liveSessions,
       ...(activeDashboardSession ? [activeDashboardSession] : []),
     ];
-    for (const s of fallbackOpen) {
-      if (!s?.id || knownIds.has(s.id) || s.check_out_at) continue;
+    for (const s of liveCandidates) {
+      if (!s?.id || knownIds.has(s.id)) continue;
       knownIds.add(s.id);
       todaySessions.push({
         id: s.id,
         checkIn: s.check_in_at,
         checkOut: s.check_out_at,
-        duration: computeSessionWorkedMinutes(s, nowMs),
+        duration: computeSessionWorkedMinutes(s, effectiveNowMs),
         source: (s.source || "web") as SessionSource,
         breaks: Array.isArray(s.breaks) ? s.breaks : parseNoteBreaks(s.note).breaks,
       });
+    }
+
+    for (const s of todayRow?.sessions || []) {
+      if (!s?.id || knownIds.has(s.id)) continue;
+      knownIds.add(s.id);
+      todaySessions.push(s);
     }
 
     const activeSession = todaySessions.find((s) => !s.checkOut) || null;
@@ -444,12 +504,12 @@ function AttendanceCalendarContent() {
     for (const sess of todaySessions) {
       const startMs = parseUtcTimestampMs(sess.checkIn);
       if (!Number.isFinite(startMs)) continue;
-      const endMs = sess.checkOut ? parseUtcTimestampMs(sess.checkOut) : nowMs;
+      const endMs = sess.checkOut ? parseUtcTimestampMs(sess.checkOut) : effectiveNowMs;
       let sessBreakMs = 0;
       for (const b of sess.breaks || []) {
         const bStart = parseUtcTimestampMs(b.startTime);
         if (!Number.isFinite(bStart)) continue;
-        const bEnd = b.endTime ? parseUtcTimestampMs(b.endTime) : nowMs;
+        const bEnd = b.endTime ? parseUtcTimestampMs(b.endTime) : effectiveNowMs;
         if (Number.isFinite(bEnd) && bEnd > bStart) {
           sessBreakMs += bEnd - bStart;
         }
@@ -463,8 +523,8 @@ function AttendanceCalendarContent() {
     let activeBreakSeconds = 0;
     if (activeBreak) {
       const bStart = parseUtcTimestampMs(activeBreak.startTime);
-      if (Number.isFinite(bStart) && nowMs > bStart) {
-        activeBreakSeconds = Math.floor((nowMs - bStart) / 1000);
+      if (Number.isFinite(bStart) && effectiveNowMs > bStart) {
+        activeBreakSeconds = Math.floor((effectiveNowMs - bStart) / 1000);
       }
     }
 
@@ -536,7 +596,7 @@ function AttendanceCalendarContent() {
 
     events.sort((a, b) => a.ms - b.ms);
 
-    const nowIso = new Date(nowMs).toISOString();
+    const nowIso = new Date(effectiveNowMs).toISOString();
     return {
       todayKey,
       liveStatus,
@@ -551,7 +611,9 @@ function AttendanceCalendarContent() {
     };
   }, [
     monthDays,
-    rawCalendarPayload.sessions,
+    rawCalendarPayload.liveSessions,
+    rawCalendarPayload.serverTodayKey,
+    rawCalendarPayload.serverNowOffsetMs,
     activeDashboardSession,
     effectiveTz,
     nowMs,
@@ -1135,8 +1197,8 @@ function AttendanceCalendarContent() {
                     selectedDay.holidayName
                       ? `Attendance is excused for ${selectedDay.holidayName}.`
                       : selectedDay.status === "weekend"
-                      ? `${new Date(selectedDay.dateKey + "T00:00:00").toLocaleDateString("en-US", { weekday: "long" })} is a scheduled non-working weekend day.`
-                      : "No shift punches recorded for this date."
+                        ? `${new Date(selectedDay.dateKey + "T00:00:00").toLocaleDateString("en-US", { weekday: "long" })} is a scheduled non-working weekend day.`
+                        : "No shift punches recorded for this date."
                   }
                 />
               )}
