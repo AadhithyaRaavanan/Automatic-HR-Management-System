@@ -1,6 +1,7 @@
 import * as React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -118,7 +119,14 @@ describe("/attendance Details & SESSION INTERVALS live open session sync", () =>
   });
 
   it("displays open active session in SESSION INTERVALS and non-zero live Logged Duration for 2026-11-30", async () => {
-    render(<AttendanceCalendarPage />);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AttendanceCalendarPage />
+      </QueryClientProvider>
+    );
 
     await waitFor(() => {
       expect(screen.getByText("Details for 2026-11-30")).toBeTruthy();

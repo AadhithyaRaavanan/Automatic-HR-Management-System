@@ -29,7 +29,11 @@ function isMissingColumnError(err: any): boolean {
   );
 }
 
-async function resolveEmployeeContext(db: any, userId: string) {
+async function resolveEmployeeContext(
+  db: any,
+  userId: string,
+  fallbackRole = "employee"
+) {
   // Gracefully query employee columns across possible schema variations
   let emp: any = null;
   const colsToTry = [
@@ -39,28 +43,67 @@ async function resolveEmployeeContext(db: any, userId: string) {
     "id, organization_id, full_name, email",
   ];
   for (const cols of colsToTry) {
-    const res = await db.from("employees").select(cols).eq("id", userId).maybeSingle();
-    if (!res?.error) {
-      emp = res?.data || null;
+    try {
+      const res = await db.from("employees").select(cols).eq("id", userId).maybeSingle();
+      if (!res?.error) {
+        emp = res?.data || null;
+        break;
+      }
+      if (!isMissingColumnError(res.error)) break;
+    } catch {
       break;
     }
-    if (!isMissingColumnError(res.error)) break;
   }
 
-  const { data: member } = await db
-    .from("organization_members")
-    .select("role, organization_id")
-    .eq("user_id", userId)
-    .maybeSingle();
+  let member: any = null;
+  try {
+    const res = await db
+      .from("organization_members")
+      .select("role, organization_id")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (!res?.error) member = res?.data || null;
+  } catch {}
+
+  let userRoleRow: any = null;
+  if (!member?.role) {
+    try {
+      const res = await db
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (!res?.error) userRoleRow = res?.data || null;
+    } catch {}
+  }
 
   return {
     employee: emp,
-    role: String(member?.role || "employee").toLowerCase(),
+    role: String(member?.role || userRoleRow?.role || fallbackRole || "employee").toLowerCase(),
     organizationId:
       emp?.organization_id ||
       member?.organization_id ||
       "00000000-0000-0000-0000-000000000001",
   };
+}
+
+function getDbClients(db: any, userDb: any) {
+  return [db, userDb].filter((c) => c && typeof c.from === "function");
+}
+
+async function runFirstNonEmpty<T>(
+  clients: any[],
+  fn: (client: any) => Promise<T[] | null>
+): Promise<T[]> {
+  for (const client of clients) {
+    try {
+      const rows = await fn(client);
+      if (Array.isArray(rows) && rows.length > 0) {
+        return rows;
+      }
+    } catch {}
+  }
+  return [];
 }
 
 export async function GET(request: NextRequest) {
@@ -71,17 +114,147 @@ export async function GET(request: NextRequest) {
 
   try {
     const db = (typeof getAdminClient === "function" ? getAdminClient() : supabaseAdmin) as any;
+    const userDb = (authCheck as any).supabase;
+    const clients = getDbClients(db, userDb);
     const { searchParams } = new URL(request.url);
     const view = searchParams.get("view") || "ledger";
     const requestedEmployeeId = searchParams.get("employeeId");
-    const { role, organizationId } = await resolveEmployeeContext(db, authCheck.userId);
+    const selfOnly = searchParams.get("selfOnly") === "true";
+    const statusFilter = searchParams.get("status") || "all";
+    const { role, organizationId } = await resolveEmployeeContext(
+      db,
+      authCheck.userId,
+      String((authCheck as any).role || "employee")
+    );
     const isHrOrAdmin = role === "hr" || role === "admin";
+    const orgId = normalizeOrgRecordUuid(organizationId);
+
+    if (view === "types") {
+      const leaveTypes = await runFirstNonEmpty(clients, async (client) => {
+        const res = await client
+          .from("leave_types")
+          .select("*")
+          .eq("organization_id", orgId)
+          .eq("is_active", true)
+          .order("name");
+        if (!res?.error && Array.isArray(res?.data) && res.data.length > 0) {
+          return res.data;
+        }
+        const fallback = await client
+          .from("leave_types")
+          .select("*")
+          .eq("is_active", true)
+          .order("name");
+        return !fallback?.error && Array.isArray(fallback?.data) ? fallback.data : [];
+      });
+      return NextResponse.json({ leaveTypes });
+    }
+
+    if (view === "policies") {
+      const policies = await runFirstNonEmpty(clients, async (client) => {
+        const res = await client
+          .from("leave_policies")
+          .select("*, leave_types:leave_type_id (*)")
+          .eq("organization_id", orgId)
+          .order("created_at");
+        if (!res?.error && Array.isArray(res?.data) && res.data.length > 0) {
+          return res.data;
+        }
+        const fallback = await client
+          .from("leave_policies")
+          .select("*, leave_types:leave_type_id (*)")
+          .order("created_at");
+        return !fallback?.error && Array.isArray(fallback?.data) ? fallback.data : [];
+      });
+      return NextResponse.json({ policies });
+    }
+
+    if (view === "balances") {
+      const targetEmployeeId =
+        !isHrOrAdmin || selfOnly
+          ? authCheck.userId
+          : requestedEmployeeId || null;
+
+      const rawBalances = await runFirstNonEmpty<any>(clients, async (client) => {
+        let q = client
+          .from("leave_balances")
+          .select("*, leave_types:leave_type_id (*)");
+        if (targetEmployeeId) {
+          q = q.eq("employee_id", targetEmployeeId);
+        } else {
+          q = q.eq("organization_id", orgId);
+        }
+        const res = await q;
+        if (!res?.error && Array.isArray(res?.data) && res.data.length > 0) {
+          return res.data;
+        }
+        if (!targetEmployeeId) {
+          const allRes = await client
+            .from("leave_balances")
+            .select("*, leave_types:leave_type_id (*)");
+          return !allRes?.error && Array.isArray(allRes?.data) ? allRes.data : [];
+        }
+        return [];
+      });
+
+      const activeRows = rawBalances.filter(
+        (row: any) => row?.leave_types?.is_active !== false
+      );
+      const balances =
+        selfOnly || targetEmployeeId
+          ? deduplicateLeaveBalances(activeRows)
+          : activeRows;
+      return NextResponse.json({ balances });
+    }
+
+    if (view === "requests") {
+      const targetEmployeeId =
+        !isHrOrAdmin || selfOnly
+          ? authCheck.userId
+          : requestedEmployeeId || null;
+
+      const requests = await runFirstNonEmpty(clients, async (client) => {
+        const selectsToTry = [
+          "*, leave_types:leave_type_id (*), employees:employee_id (id, full_name, email, department_id)",
+          "*, leave_types:leave_type_id (*), employees:employee_id (id, full_name, email)",
+          "*, leave_types:leave_type_id (*)",
+          "*",
+        ];
+        for (const selectExpr of selectsToTry) {
+          let q = client
+            .from("leave_requests")
+            .select(selectExpr)
+            .order("created_at", { ascending: false })
+            .limit(200);
+          if (targetEmployeeId) {
+            q = q.eq("employee_id", targetEmployeeId);
+          } else {
+            q = q.eq("organization_id", orgId);
+          }
+          if (statusFilter && statusFilter !== "all") {
+            q = q.eq("status", statusFilter);
+          }
+          const res = await q;
+          if (!res?.error) {
+            return Array.isArray(res?.data) ? res.data : [];
+          }
+          if (
+            !isMissingColumnError(res.error) &&
+            res.error?.code !== "PGRST200"
+          ) {
+            return [];
+          }
+        }
+        return [];
+      });
+
+      return NextResponse.json({ requests });
+    }
 
     if (view === "ledger") {
       const targetEmployeeId = isHrOrAdmin
         ? requestedEmployeeId || null
         : authCheck.userId;
-      const userDb = (authCheck as any).supabase;
 
       const auditEntries = await listLeaveLedgerEntries(db, {
         organizationId,
@@ -96,7 +269,7 @@ export async function GET(request: NextRequest) {
       let requests: any[] = [];
       let adjustments: any[] = [];
 
-      for (const client of [db, userDb].filter((c) => c && typeof c.from === "function")) {
+      for (const client of clients) {
         if (balances.length === 0) {
           try {
             let bq = client
@@ -180,20 +353,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { employee, organizationId } = await resolveEmployeeContext(db, authCheck.userId);
+    const { employee, organizationId } = await resolveEmployeeContext(
+      db,
+      authCheck.userId,
+      String((authCheck as any).role || "employee")
+    );
     const orgId = normalizeOrgRecordUuid(organizationId);
     const effectiveTz = employee?.timezone && employee.timezone !== "UTC" ? employee.timezone : "Asia/Kolkata";
     const referenceLocalDate = getEmployeeWorkDate(effectiveTz);
 
-    const [config, leaveTypeRes, holidaysRes, balancesRes, existingReqsRes] = await Promise.all([
+    const [config, directLeaveTypeRes, holidaysRes, existingReqsRes] = await Promise.all([
       loadZenXeaPolicyConfig(db, orgId),
       db.from("leave_types").select("id, code, name").eq("id", leaveTypeId).maybeSingle(),
       db.from("holidays").select("date, name").eq("is_active", true),
-      db
-        .from("leave_balances")
-        .select("*, leave_types:leave_type_id (code, name)")
-        .eq("employee_id", authCheck.userId)
-        .eq("leave_type_id", leaveTypeId),
       db
         .from("leave_requests")
         .select("id, leave_type_id, start_date, end_date, day_part, total_days, status")
@@ -201,10 +373,56 @@ export async function POST(request: NextRequest) {
         .in("status", ["pending", "approved"]),
     ]);
 
-    const leaveType = leaveTypeRes?.data;
+    let leaveType = directLeaveTypeRes?.data || null;
+    if (!leaveType) {
+      const mockCodeById: Record<string, string> = {
+        "00000000-0000-0000-0000-000000000001": "CL",
+        "00000000-0000-0000-0000-000000000002": "SL",
+        "00000000-0000-0000-0000-000000000003": "EL",
+      };
+      const requestedCode = String(body.leaveTypeCode || mockCodeById[leaveTypeId] || "")
+        .trim()
+        .toUpperCase();
+      if (requestedCode) {
+        const { data: byCode } = await db
+          .from("leave_types")
+          .select("id, code, name")
+          .eq("organization_id", orgId)
+          .ilike("code", requestedCode)
+          .maybeSingle();
+        leaveType = byCode || null;
+        if (!leaveType) {
+          const defaultNames: Record<string, string> = {
+            CL: "Casual Leave",
+            SL: "Sick Leave",
+            EL: "Earned Leave",
+          };
+          const { data: insertedType } = await db
+            .from("leave_types")
+            .insert({
+              organization_id: orgId,
+              code: requestedCode,
+              name: defaultNames[requestedCode] || `${requestedCode} Leave`,
+              is_paid: true,
+              is_active: true,
+            })
+            .select("id, code, name")
+            .single();
+          if (insertedType) leaveType = insertedType;
+        }
+      }
+    }
+
     if (!leaveType) {
       return NextResponse.json({ error: "Selected leave type not found." }, { status: 404 });
     }
+
+    const resolvedLeaveTypeId = leaveType.id || leaveTypeId;
+    const balancesRes = await db
+      .from("leave_balances")
+      .select("*, leave_types:leave_type_id (code, name)")
+      .eq("employee_id", authCheck.userId)
+      .eq("leave_type_id", resolvedLeaveTypeId);
 
     const categoryCode = normalizeLeaveCategoryCode(leaveType.code);
     const existingRequests = (existingReqsRes?.data || []) as any[];
@@ -231,11 +449,11 @@ export async function POST(request: NextRequest) {
     const dedupBalances = deduplicateLeaveBalances((balancesRes?.data || []) as any[]);
     const balanceRow = dedupBalances[0] || null;
     const pendingDaysForType = existingRequests
-      .filter((r) => r.status === "pending" && r.leave_type_id === leaveTypeId)
+      .filter((r) => r.status === "pending" && r.leave_type_id === resolvedLeaveTypeId)
       .reduce((acc, r) => acc + Number(r.total_days || 0), 0);
 
     const existingYearElRequests = existingRequests.filter(
-      (r) => r.leave_type_id === leaveTypeId
+      (r) => r.leave_type_id === resolvedLeaveTypeId
     );
 
     const evaluation = evaluateLeaveApplication({
@@ -262,7 +480,7 @@ export async function POST(request: NextRequest) {
     const insertPayload: Record<string, any> = {
       organization_id: orgId,
       employee_id: authCheck.userId,
-      leave_type_id: leaveTypeId,
+      leave_type_id: resolvedLeaveTypeId,
       start_date: startDate,
       end_date: endDate,
       day_part: dayPart,

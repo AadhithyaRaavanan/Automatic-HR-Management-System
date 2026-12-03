@@ -2,8 +2,11 @@ import * as React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 
-import { deduplicateLeaveBalances } from "@/features/leave/leave-balances";
-import type { LeaveBalance } from "@/features/leave/types";
+import {
+  deduplicateLeaveBalances,
+  deduplicateLeaveTypes,
+} from "@/features/leave/leave-balances";
+import type { LeaveBalance, LeaveType } from "@/features/leave/types";
 
 const mockRouterRefresh = vi.fn();
 const mockRouterPrefetch = vi.fn();
@@ -48,10 +51,15 @@ const mockRefetchBalances = vi.fn().mockResolvedValue({ data: [], isError: false
 const mockRefetchRequests = vi.fn().mockResolvedValue({ data: [], isError: false });
 const mockUseLeaveBalances = vi.fn();
 const mockUseLeaveRequests = vi.fn();
+const mockUseLeaveTypes = vi.fn(() => ({ data: [] }));
+const mockUseLeavePolicies = vi.fn(() => ({ data: [] }));
 
 vi.mock("@/features/leave/hooks/use-leave", () => ({
   useLeaveBalances: (...args: any[]) => mockUseLeaveBalances(...args),
   useLeaveRequests: (...args: any[]) => mockUseLeaveRequests(...args),
+  useLeaveTypes: () => mockUseLeaveTypes(),
+  useLeavePolicies: () => mockUseLeavePolicies(),
+  useRequestLeave: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useZenXeaPolicyConfig: () => ({ data: undefined }),
   useLeaveLedger: () => ({ data: [] }),
 }));
@@ -261,5 +269,56 @@ describe("CurvedSidebar layout containment", () => {
     await waitFor(() => {
       expect(screen.getByText(/Press (Ctrl\+B|⌘B) to collapse/i)).toBeTruthy();
     });
+  });
+});
+
+describe("ApplyLeaveModal Leave Category deduplication", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("deduplicates CL, SL, and Privilege/Earned Leave (EL) aliases and omits unconfigured Unpaid Leave", async () => {
+    const rawTypes: LeaveType[] = [
+      { id: "cl-1", organization_id: "org-1", code: "CL", name: "Casual Leave", is_paid: true, is_active: true },
+      { id: "cl-2", organization_id: "org-2", code: "CL", name: "Casual Leave", is_paid: true, is_active: true },
+      { id: "el-1", organization_id: "org-1", code: "EL", name: "Earned Leave", is_paid: true, is_active: true },
+      { id: "pl-1", organization_id: "org-2", code: "PL", name: "Privilege Leave", is_paid: true, is_active: true },
+      { id: "sl-1", organization_id: "org-1", code: "SL", name: "Sick Leave", is_paid: true, is_active: true },
+      { id: "sl-2", organization_id: "org-2", code: "SL", name: "Sick Leave", is_paid: true, is_active: true },
+      { id: "ul-1", organization_id: "org-1", code: "UNPAID", name: "Unpaid Leave", is_paid: false, is_active: true },
+    ];
+
+    const deduped = deduplicateLeaveTypes(rawTypes, { organizationId: "org-1" });
+    expect(deduped.map((t) => `${t.name} (${t.code})`)).toEqual([
+      "Casual Leave (CL)",
+      "Earned Leave (EL)",
+      "Sick Leave (SL)",
+    ]);
+    expect(deduped.find((t) => t.code === "EL")?.id).toBe("el-1");
+
+    // Also normalizes Privilege Leave when it is the only EL row present
+    const onlyPrivilege = deduplicateLeaveTypes([
+      { id: "pl-only", organization_id: "org-1", code: "EL", name: "Privilege Leave", is_paid: true, is_active: true },
+    ]);
+    expect(onlyPrivilege.map((t) => `${t.name} (${t.code})`)).toEqual(["Earned Leave (EL)"]);
+
+    mockUseLeaveTypes.mockReturnValue({ data: rawTypes } as any);
+    mockUseLeaveBalances.mockReturnValue({ data: [], isLoading: false, refetch: mockRefetchBalances });
+    mockUseLeaveRequests.mockReturnValue({ data: [], isLoading: false, refetch: mockRefetchRequests });
+    mockUseLeavePolicies.mockReturnValue({ data: [] } as any);
+
+    const { ApplyLeaveModal: RealApplyLeaveModal } = await vi.importActual<
+      typeof import("@/features/leave/components/apply-leave-modal")
+    >("@/features/leave/components/apply-leave-modal");
+
+    render(<RealApplyLeaveModal open={true} onOpenChange={vi.fn()} />);
+
+    const selectEl = screen.getByRole("combobox") as HTMLSelectElement;
+    const optionTexts = Array.from(selectEl.options).map((o) => o.textContent);
+    expect(optionTexts).toEqual([
+      "Casual Leave (CL)",
+      "Earned Leave (EL)",
+      "Sick Leave (SL)",
+    ]);
   });
 });
