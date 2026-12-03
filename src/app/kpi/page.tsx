@@ -561,10 +561,22 @@ function KpiContent() {
     kpiData?.employee?.email ||
     scopedEmployees.find((e: any) => e.id === effectiveEmpId)?.email ||
     "";
+  const targetEmployeeRole = String(
+    scopedEmployees.find((e: any) => e.id === effectiveEmpId)?.role ||
+      kpiData?.employee?.role ||
+      "employee"
+  ).toLowerCase();
+
+  const canWriteReviewForSelected =
+    !isSelfView &&
+    (userRole === "admin" ||
+      (userRole === "hr" && targetEmployeeRole !== "admin") ||
+      (userRole === "manager" &&
+        (targetEmployeeRole === "employee" || targetEmployeeRole === "team_lead")));
 
   const nextActions = getNextActionSuggestions({
     isSelfView,
-    isManagerOrAdmin,
+    isManagerOrAdmin: canWriteReviewForSelected,
     employeeName: targetEmployeeName,
     unloggedCount,
     missingDates: missingCheckInDates,
@@ -965,7 +977,7 @@ function KpiContent() {
                   </button>
                 )}
 
-                {isManagerOrAdmin && !isSelfView && (
+                {canWriteReviewForSelected && (
                   <button
                     type="button"
                     data-tour="kpi-add-review"

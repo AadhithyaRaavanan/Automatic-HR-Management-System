@@ -3,7 +3,11 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
+import {
+  getKpiCallerContext,
+  normalizeKpiRole,
+  verifyEmployeeAccess,
+} from "@/features/kpi/auth-helper";
 import { computeKpi, KpiComputeResult } from "@/features/kpi/compute";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getKolkataPresetDates, pad2 } from "@/features/kpi/date-helper";
@@ -96,7 +100,22 @@ export async function GET(request: NextRequest) {
     }
 
     const { data: empList } = await empQuery.order("full_name");
-    scopedEmployees = empList || [];
+    const roleMap = new Map<string, string>();
+    if (caller.organizationId) {
+      try {
+        const { data: members } = await (supabaseAdmin.from("organization_members") as any)
+          .select("user_id, role")
+          .eq("organization_id", caller.organizationId)
+          .eq("status", "active");
+        for (const m of members || []) {
+          if (m?.user_id && m?.role) roleMap.set(m.user_id, normalizeKpiRole(m.role));
+        }
+      } catch {}
+    }
+    scopedEmployees = (empList || []).map((e: any) => ({
+      ...e,
+      role: roleMap.get(e.id) || normalizeKpiRole(e.role),
+    }));
 
     // Compute team average for up to 10 sample peers to avoid heavy load
     const samplePeers = scopedEmployees.slice(0, 10);

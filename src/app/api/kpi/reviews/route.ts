@@ -4,7 +4,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { notify } from "@/features/notifications/notify";
-import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
+import {
+  canWriteReviewForTarget,
+  getKpiCallerContext,
+  verifyEmployeeAccess,
+} from "@/features/kpi/auth-helper";
 import { getKolkataToday } from "@/features/kpi/date-helper";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
@@ -90,15 +94,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "employee_id is required" }, { status: 400 });
     }
 
-    // Nobody can review themselves
-    if (caller.userId === employee_id) {
-      return NextResponse.json({ error: "Self-review is not permitted. Only managers/HR can review others." }, { status: 400 });
-    }
-
-    // Check scope
-    const isAllowed = await verifyEmployeeAccess(caller, employee_id);
-    if (!isAllowed) {
-      return NextResponse.json({ error: "Forbidden: Employee is outside your review scope" }, { status: 403 });
+    // Enforce role hierarchy & scope for writing reviews
+    const reviewPerm = await canWriteReviewForTarget(caller, employee_id);
+    if (!reviewPerm.allowed) {
+      const status = caller.userId === employee_id ? 400 : 403;
+      return NextResponse.json(
+        { error: reviewPerm.reason || "Forbidden: Cannot write review for this user." },
+        { status }
+      );
     }
 
     // Note is strictly REQUIRED and must be at least 5 characters

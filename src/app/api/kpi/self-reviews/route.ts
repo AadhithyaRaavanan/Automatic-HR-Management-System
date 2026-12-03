@@ -3,7 +3,11 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
+import {
+  canViewSelfReviewOfTarget,
+  getKpiCallerContext,
+  verifyEmployeeAccess,
+} from "@/features/kpi/auth-helper";
 import { getAdminClient, getSupabaseAdminConfigError, supabaseAdmin } from "@/lib/supabase/admin";
 import { notify } from "@/features/notifications/notify";
 import { getManagersOf } from "@/features/notifications/recipients";
@@ -260,6 +264,18 @@ export async function GET(request: NextRequest) {
       { error: "Forbidden: You do not have access to view this employee's self-review" },
       { status: 403 }
     );
+  }
+
+  const canViewSelfReview = await canViewSelfReviewOfTarget(caller, employeeId);
+  if (!canViewSelfReview) {
+    const admin = resolveAdminClient();
+    const hasManagerReview = await checkHasManagerReview(admin, employeeId, periodStart, periodEnd);
+    return NextResponse.json({
+      selfReview: null,
+      canEdit: false,
+      hasManagerReview,
+      hiddenByPolicy: true,
+    });
   }
 
   try {
