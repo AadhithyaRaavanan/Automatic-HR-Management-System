@@ -101,6 +101,7 @@ function AttendanceCalendarContent() {
   const [selectedEmployeeId, setSelectedEmployeeId] = React.useState<string>("");
   const [accessibleEmployees, setAccessibleEmployees] = React.useState<Array<{
     id: string;
+    user_id?: string;
     full_name: string;
     email: string;
     role?: string;
@@ -667,7 +668,7 @@ function AttendanceCalendarContent() {
               >
                 <option value="">My attendance</option>
                 {accessibleEmployees
-                  .filter((emp) => emp.id !== userId)
+                  .filter((emp) => emp.id !== userId && emp.user_id !== userId)
                   .map((emp) => (
                     <option key={emp.id} value={emp.id}>
                       {emp.full_name} ({emp.role ? emp.role.toUpperCase() : emp.department || "Employee"})

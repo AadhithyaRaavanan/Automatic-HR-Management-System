@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
     // Verify target employee belongs to caller's organization
     const { data: targetEmp } = await adminClient
       .from("employees")
-      .select("id, organization_id, department_id, manager_id")
+      .select("id, email, organization_id, department_id, manager_id")
       .eq("id", requestedEmpId)
       .eq("organization_id", orgId)
       .maybeSingle();
@@ -87,6 +87,77 @@ export async function GET(request: NextRequest) {
 
     const targetEmpId = requestedEmpId;
 
+    // 4b. Resolve auth users & active organization members to link employees.id <-> auth.users.id (user_id)
+    let { data: allOrgMembers, error: orgMembersErr } = await adminClient
+      .from("organization_members")
+      .select("user_id, role, status")
+      .eq("organization_id", orgId);
+
+    if (orgMembersErr) {
+      const fallbackRoles = await adminClient
+        .from("organization_members")
+        .select("user_id, role")
+        .eq("organization_id", orgId);
+      allOrgMembers = fallbackRoles.data;
+    }
+
+    const emailToAuthId = new Map<string, string>();
+    const authIdToEmail = new Map<string, string>();
+    try {
+      const { data: authUsersData } = await adminClient.auth.admin.listUsers({
+        page: 1,
+        perPage: 1000,
+      });
+      for (const au of authUsersData?.users || []) {
+        if (au?.id && au?.email) {
+          const em = String(au.email).trim().toLowerCase();
+          emailToAuthId.set(em, au.id);
+          authIdToEmail.set(au.id, em);
+        }
+      }
+    } catch {
+      // non-fatal if auth admin list is unavailable
+    }
+
+    const roleLookup = new Map<string, string>();
+    const activeMemberById = new Map<string, { user_id: string; role: string }>();
+    const activeMemberByEmail = new Map<string, { user_id: string; role: string }>();
+    const excludedMemberIds = new Set<string>();
+
+    for (const m of allOrgMembers || []) {
+      if (!m?.user_id) continue;
+      const roleStr = String(m.role || "employee").toLowerCase();
+      const st = String(m.status || "").toLowerCase();
+      roleLookup.set(m.user_id, roleStr);
+      if (st === "inactive" || st === "suspended" || st === "removed" || st === "terminated") {
+        excludedMemberIds.add(m.user_id);
+        continue;
+      }
+      activeMemberById.set(m.user_id, { user_id: m.user_id, role: roleStr });
+      const em = authIdToEmail.get(m.user_id);
+      if (em) {
+        activeMemberByEmail.set(em, { user_id: m.user_id, role: roleStr });
+      }
+    }
+
+    // Resolve all possible employee_id values (employees.id and linked auth user_id) for targetEmpId
+    const targetCandidateIdSet = new Set<string>([targetEmpId]);
+    const targetEmailFromRow = String((targetEmp as any).email || "").trim().toLowerCase();
+    if (targetEmailFromRow && emailToAuthId.has(targetEmailFromRow)) {
+      targetCandidateIdSet.add(emailToAuthId.get(targetEmailFromRow)!);
+    }
+    const targetAuthEmail = authIdToEmail.get(targetEmpId);
+    if (targetAuthEmail) {
+      const { data: empByEmail } = await adminClient
+        .from("employees")
+        .select("id")
+        .eq("organization_id", orgId)
+        .ilike("email", targetAuthEmail)
+        .maybeSingle();
+      if (empByEmail?.id) targetCandidateIdSet.add(empByEmail.id);
+    }
+    const targetCandidateIds = Array.from(targetCandidateIdSet);
+
     // 6. Build date range for the month (pad +/- 1 day on raw work_date query to avoid UTC boundary misses)
     const daysInMonth = new Date(year, month, 0).getDate();
     const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
@@ -107,20 +178,20 @@ export async function GET(request: NextRequest) {
         .from("attendance_days")
         .select("work_date, status, total_minutes, is_late, locked")
         .eq("organization_id", orgId)
-        .eq("employee_id", targetEmpId)
+        .in("employee_id", targetCandidateIds)
         .gte("work_date", startDate)
         .lte("work_date", endDate),
       adminClient
         .from("attendance_sessions")
         .select("id, employee_id, work_date, check_in_at, check_out_at, source, note")
-        .eq("employee_id", targetEmpId)
+        .in("employee_id", targetCandidateIds)
         .gte("work_date", paddedStart)
         .lte("work_date", paddedEnd)
         .order("check_in_at", { ascending: true }),
       adminClient
         .from("attendance_sessions")
         .select("id, employee_id, work_date, check_in_at, check_out_at, source, note")
-        .eq("employee_id", targetEmpId)
+        .in("employee_id", targetCandidateIds)
         .is("check_out_at", null)
         .order("check_in_at", { ascending: true }),
       (async () => {
@@ -186,6 +257,7 @@ export async function GET(request: NextRequest) {
     // 8. Fetch list of accessible employees for the selector dropdown
     let accessibleEmployees: Array<{
       id: string;
+      user_id?: string;
       full_name: string;
       email: string;
       role: string;
@@ -209,39 +281,30 @@ export async function GET(request: NextRequest) {
         .eq("status", "active")
         .order("full_name", { ascending: true });
 
-      let { data: allRoles, error: rolesErr } = await adminClient
-        .from("organization_members")
-        .select("user_id, role, status")
-        .eq("organization_id", orgId);
-
-      if (rolesErr) {
-        const fallbackRoles = await adminClient
-          .from("organization_members")
-          .select("user_id, role")
-          .eq("organization_id", orgId);
-        allRoles = fallbackRoles.data;
-      }
-
-      const roleLookup = new Map<string, string>();
-      const excludedMemberIds = new Set<string>();
-      for (const r of allRoles || []) {
-        if (r.user_id && r.role) roleLookup.set(r.user_id, String(r.role).toLowerCase());
-        const st = String(r.status || "").toLowerCase();
-        if (r.user_id && (st === "inactive" || st === "suspended" || st === "removed" || st === "terminated")) {
-          excludedMemberIds.add(r.user_id);
-        }
-      }
-
+      const hasOrgMembers = activeMemberById.size > 0;
       accessibleEmployees = (allEmps || [])
-        .filter((e: any) => !excludedMemberIds.has(e.id))
-        .map((e: any) => ({
-        id: e.id,
-        full_name: e.full_name || e.email,
-        email: e.email,
-        role: roleLookup.get(e.id) || "employee",
-        department: e.departments?.name || "General",
-        job_title: e.job_titles?.title_name || "Employee",
-      }));
+        .filter((e: any) => {
+          const em = String(e.email || "").trim().toLowerCase();
+          if (excludedMemberIds.has(e.id)) return false;
+          const linkedByEmail = em ? activeMemberByEmail.get(em) : undefined;
+          if (linkedByEmail && excludedMemberIds.has(linkedByEmail.user_id)) return false;
+          if (!hasOrgMembers) return true;
+          return activeMemberById.has(e.id) || Boolean(linkedByEmail);
+        })
+        .map((e: any) => {
+          const em = String(e.email || "").trim().toLowerCase();
+          const memberMatch =
+            activeMemberById.get(e.id) || (em ? activeMemberByEmail.get(em) : undefined);
+          return {
+            id: e.id,
+            user_id: memberMatch?.user_id || (em ? emailToAuthId.get(em) : undefined) || e.id,
+            full_name: e.full_name || e.email,
+            email: e.email,
+            role: memberMatch?.role || roleLookup.get(e.id) || "employee",
+            department: e.departments?.name || "General",
+            job_title: e.job_titles?.title_name || "Employee",
+          };
+        });
     } else if (callerRole === "manager") {
       // Manager can see their team members (reports / department) + themselves within org
       let managerQuery = adminClient
@@ -319,7 +382,7 @@ export async function GET(request: NextRequest) {
       const { data: todaySessData } = await adminClient
         .from("attendance_sessions")
         .select("id, employee_id, work_date, check_in_at, check_out_at, source, note")
-        .eq("employee_id", targetEmpId)
+        .in("employee_id", targetCandidateIds)
         .gte("work_date", todayPaddedStart)
         .lte("work_date", todayPaddedEnd)
         .order("check_in_at", { ascending: true });
