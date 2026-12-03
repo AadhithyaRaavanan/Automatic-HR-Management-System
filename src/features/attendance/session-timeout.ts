@@ -42,6 +42,21 @@ function isMissingColumnErr(error: any): boolean {
   );
 }
 
+function isTableOrPermissionErr(error: any): boolean {
+  if (!error) return false;
+  const code = String(error.code || "");
+  const msg = String(error.message || "");
+  return (
+    code === "42501" ||
+    code === "PGRST205" ||
+    code === "42P01" ||
+    code === "SUPABASE_ADMIN_NOT_CONFIGURED" ||
+    /permission denied|does not exist|could not find the table|schema cache|not properly configured/i.test(
+      msg
+    )
+  );
+}
+
 export interface TimedOutSessionSummary {
   sessionId: string;
   employeeId: string;
@@ -67,35 +82,53 @@ export interface ProcessTimeoutsResult {
 
 async function fetchOpenSessions(
   adminClient: any,
-  options: { employeeId?: string; organizationId?: string }
-): Promise<any[]> {
-  let query = adminClient
-    .from("attendance_sessions")
-    .select(
-      "id, employee_id, organization_id, work_date, check_in_at, check_out_at, note, last_seen_at, break_started_at, break_duration_minutes, auto_logged_out, auto_logout_notified, break_timeout_notified"
-    )
-    .is("check_out_at", null);
+  options: { employeeId?: string; organizationId?: string; fallbackClient?: any }
+): Promise<{ sessions: any[]; activeClient: any }> {
+  const clients = [adminClient, options.fallbackClient].filter(
+    (c) => c && typeof c.from === "function"
+  );
 
-  if (options.employeeId) query = query.eq("employee_id", options.employeeId);
-  if (options.organizationId) query = query.eq("organization_id", options.organizationId);
+  for (const client of clients) {
+    try {
+      let query = client
+        .from("attendance_sessions")
+        .select(
+          "id, employee_id, organization_id, work_date, check_in_at, check_out_at, note, last_seen_at, break_started_at, break_duration_minutes, auto_logged_out, auto_logout_notified, break_timeout_notified"
+        )
+        .is("check_out_at", null);
 
-  let { data, error } = await query;
+      if (options.employeeId) query = query.eq("employee_id", options.employeeId);
+      if (options.organizationId) query = query.eq("organization_id", options.organizationId);
 
-  if (error && isMissingColumnErr(error)) {
-    let fallbackQuery = adminClient
-      .from("attendance_sessions")
-      .select("id, employee_id, work_date, check_in_at, check_out_at, note")
-      .is("check_out_at", null);
-    if (options.employeeId) fallbackQuery = fallbackQuery.eq("employee_id", options.employeeId);
-    const fallback = await fallbackQuery;
-    data = fallback.data;
-    error = fallback.error;
+      let { data, error } = await query;
+
+      if (error && isMissingColumnErr(error)) {
+        let fallbackQuery = client
+          .from("attendance_sessions")
+          .select("id, employee_id, work_date, check_in_at, check_out_at, note")
+          .is("check_out_at", null);
+        if (options.employeeId) fallbackQuery = fallbackQuery.eq("employee_id", options.employeeId);
+        const fallback = await fallbackQuery;
+        data = fallback.data;
+        error = fallback.error;
+      }
+
+      if (!error) {
+        return { sessions: Array.isArray(data) ? data : [], activeClient: client };
+      }
+
+      if (isTableOrPermissionErr(error)) {
+        continue;
+      }
+
+      throw new Error(error.message || "Failed to fetch open attendance sessions.");
+    } catch (e: any) {
+      if (isTableOrPermissionErr(e)) continue;
+      throw e;
+    }
   }
 
-  if (error) {
-    throw new Error(error.message || "Failed to fetch open attendance sessions.");
-  }
-  return Array.isArray(data) ? data : [];
+  return { sessions: [], activeClient: adminClient || options.fallbackClient };
 }
 
 async function insertAutoLogoutNotification(
@@ -159,11 +192,12 @@ async function insertAutoLogoutNotification(
  */
 export async function processSessionTimeouts(options: {
   adminClient: any;
+  fallbackClient?: any;
   employeeId?: string;
   organizationId?: string;
   now?: Date;
 }): Promise<ProcessTimeoutsResult> {
-  const { adminClient, employeeId, organizationId } = options;
+  const { adminClient, fallbackClient, employeeId, organizationId } = options;
   const now = options.now ?? new Date();
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
@@ -171,10 +205,12 @@ export async function processSessionTimeouts(options: {
   const inactivityTimeoutMinutes = resolveInactivityTimeoutMinutes();
   const breakGraceMinutes = resolveBreakOverstayGraceMinutes();
 
-  const openSessions = await fetchOpenSessions(adminClient, {
+  const { sessions: openSessions, activeClient } = await fetchOpenSessions(adminClient, {
     employeeId,
     organizationId,
+    fallbackClient,
   });
+  const dbClient = activeClient || adminClient;
 
   const orgMaxBreakCache = new Map<string, number>();
   const timedOutSessions: TimedOutSessionSummary[] = [];
@@ -194,13 +230,13 @@ export async function processSessionTimeouts(options: {
     // Load employee profile for org scoping, email, timezone, and employee.last_seen_at fallback
     let employeeRow: any = null;
     try {
-      let empRes = await adminClient
+      let empRes = await dbClient
         .from("employees")
         .select("id, organization_id, full_name, email, timezone, last_seen_at")
         .eq("id", sess.employee_id)
         .maybeSingle();
       if (empRes.error && isMissingColumnErr(empRes.error)) {
-        empRes = await adminClient
+        empRes = await dbClient
           .from("employees")
           .select("id, organization_id, full_name, email, timezone")
           .eq("id", sess.employee_id)
@@ -235,7 +271,7 @@ export async function processSessionTimeouts(options: {
         const cacheKey = empOrgId || "__default__";
         let orgMaxBreakMins = orgMaxBreakCache.get(cacheKey);
         if (orgMaxBreakMins === undefined) {
-          orgMaxBreakMins = await resolveOrgMaxBreakMinutes(adminClient, empOrgId);
+          orgMaxBreakMins = await resolveOrgMaxBreakMinutes(dbClient, empOrgId);
           orgMaxBreakCache.set(cacheKey, orgMaxBreakMins);
         }
 
@@ -326,7 +362,7 @@ export async function processSessionTimeouts(options: {
       note: updatedNote,
     };
 
-    let updateRes = await adminClient
+    let updateRes = await dbClient
       .from("attendance_sessions")
       .update(fullUpdate)
       .eq("id", sess.id)
@@ -334,7 +370,7 @@ export async function processSessionTimeouts(options: {
       .select("id");
 
     if (updateRes.error && isMissingColumnErr(updateRes.error)) {
-      updateRes = await adminClient
+      updateRes = await dbClient
         .from("attendance_sessions")
         .update({
           check_out_at: checkoutAtIso,
@@ -350,14 +386,14 @@ export async function processSessionTimeouts(options: {
     }
 
     try {
-      await adminClient.rpc("recalculate_day", {
+      await dbClient.rpc("recalculate_day", {
         p_employee_id: sess.employee_id,
         p_work_date: sess.work_date,
       });
     } catch {}
 
     try {
-      await adminClient.from("audit_logs").insert({
+      await dbClient.from("audit_logs").insert({
         actor_id: sess.employee_id,
         action:
           timeoutType === "break_timeout"
@@ -386,7 +422,7 @@ export async function processSessionTimeouts(options: {
     const notifBody =
       "You were automatically logged out after being offline / past your break window for 20 minutes. Please remember to check out properly next time.";
 
-    const notificationInserted = await insertAutoLogoutNotification(adminClient, {
+    const notificationInserted = await insertAutoLogoutNotification(dbClient, {
       userId: sess.employee_id,
       organizationId: empOrgId,
       sessionId: sess.id,

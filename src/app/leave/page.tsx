@@ -8,7 +8,12 @@ import { LeaveBalanceCard } from "@/features/leave/components/leave-balance-card
 import { LeaveHistoryTable } from "@/features/leave/components/leave-history-table";
 import { ApplyLeaveModal } from "@/features/leave/components/apply-leave-modal";
 import { EmptyState } from "@/components/shared/empty-state";
-import { useLeaveBalances, useLeaveRequests } from "@/features/leave/hooks/use-leave";
+import {
+  useLeaveBalances,
+  useLeaveRequests,
+  useLeaveLedger,
+  useZenXeaPolicyConfig,
+} from "@/features/leave/hooks/use-leave";
 import { deduplicateLeaveBalances } from "@/features/leave/leave-balances";
 import { Plus, RefreshCw, Calendar, Filter, CalendarDays } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -25,6 +30,7 @@ function LeavePageContent() {
   const {
     data: rawBalances = [],
     isLoading: balancesLoading,
+    isFetching: balancesFetching = false,
     refetch: refetchBalances,
   } = useLeaveBalances(userId || undefined, {
     selfOnly: true,
@@ -39,11 +45,30 @@ function LeavePageContent() {
   const {
     data: requests = [],
     isLoading: requestsLoading,
+    isFetching: requestsFetching = false,
     refetch: refetchRequests,
   } = useLeaveRequests(statusFilter, {
     selfOnly: true,
     employeeId: userId,
   });
+
+  const {
+    data: policyConfig,
+    isFetching: policyFetching = false,
+    refetch: refetchPolicyConfig,
+  } = useZenXeaPolicyConfig();
+  const {
+    data: ledgerEntries = [],
+    isFetching: ledgerFetching = false,
+    refetch: refetchLedger,
+  } = useLeaveLedger(userId);
+
+  const isSpinning =
+    isRefreshing ||
+    balancesFetching ||
+    requestsFetching ||
+    policyFetching ||
+    ledgerFetching;
 
   const handleRefresh = React.useCallback(async () => {
     if (isRefreshing) return;
@@ -52,10 +77,19 @@ function LeavePageContent() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["leave-balances"] }),
         queryClient.invalidateQueries({ queryKey: ["leave-requests"] }),
+        queryClient.invalidateQueries({ queryKey: ["leave-ledger"] }),
+        queryClient.invalidateQueries({ queryKey: ["zenxea-policy-config"] }),
+        queryClient.invalidateQueries({ queryKey: ["leave-types"] }),
+        queryClient.invalidateQueries({ queryKey: ["leave-policies"] }),
+        queryClient.invalidateQueries({ queryKey: ["holidays"] }),
+        queryClient.invalidateQueries({ queryKey: ["company-days-off"] }),
       ]);
       const [balRes, reqRes] = await Promise.all([
         refetchBalances({ throwOnError: true }),
         refetchRequests({ throwOnError: true }),
+        refetchLedger ? refetchLedger() : Promise.resolve(null),
+        refetchPolicyConfig ? refetchPolicyConfig() : Promise.resolve(null),
+        new Promise((resolve) => setTimeout(resolve, 250)),
       ]);
       if (balRes?.isError || balRes?.error) {
         throw new Error(
@@ -68,12 +102,21 @@ function LeavePageContent() {
         );
       }
       router.refresh();
+      toast.success("Leave data refreshed.");
     } catch (err: any) {
       toast.error(err?.message || "Failed to refresh leave data.");
     } finally {
       setIsRefreshing(false);
     }
-  }, [isRefreshing, queryClient, refetchBalances, refetchRequests, router]);
+  }, [
+    isRefreshing,
+    queryClient,
+    refetchBalances,
+    refetchRequests,
+    refetchLedger,
+    refetchPolicyConfig,
+    router,
+  ]);
 
   const pendingCount = requests.filter((r) => r.status === "pending").length;
 
@@ -90,20 +133,20 @@ function LeavePageContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0 relative z-10">
           <button
             type="button"
             disabled={isRefreshing}
-            aria-busy={isRefreshing}
+            aria-busy={isSpinning}
             onClick={() => void handleRefresh()}
-            className="p-2 rounded-lg bg-card border border-border-light text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            title="Refresh balances"
+            className="relative z-10 inline-flex items-center justify-center shrink-0 p-2 rounded-lg bg-card border border-border-light text-text-tertiary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            title={isSpinning ? "Refreshing leave data..." : "Refresh balances"}
             aria-label="Refresh leave balances"
           >
             <RefreshCw
               className={cn(
-                "w-4 h-4 text-text-secondary",
-                isRefreshing && "animate-spin text-black"
+                "w-4 h-4 text-text-secondary transition-transform",
+                isSpinning && "animate-spin text-text-primary"
               )}
             />
           </button>
@@ -145,6 +188,7 @@ function LeavePageContent() {
                   key={b.leave_type_id || b.id}
                   balance={b}
                   pendingDays={pendingDaysForType}
+                  policyConfig={policyConfig}
                 />
               );
             })}
@@ -196,6 +240,90 @@ function LeavePageContent() {
         </div>
 
         <LeaveHistoryTable requests={requests} isLoading={requestsLoading} />
+      </section>
+
+      {/* Immutable Auditable Leave Balance Ledger */}
+      <section className="space-y-3 min-w-0">
+        <div className="flex items-center justify-between border-b border-border-light/60 pb-2.5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isRefreshing}
+              aria-busy={isSpinning}
+              onClick={() => void handleRefresh()}
+              className="relative z-10 inline-flex items-center justify-center shrink-0 p-1.5 -ml-1.5 rounded-lg bg-card/60 border border-border-light/80 text-text-secondary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              title={isSpinning ? "Refreshing ledger..." : "Refresh ledger & balances"}
+              aria-label="Refresh auditable balance ledger"
+            >
+              <RefreshCw
+                className={cn(
+                  "w-3.5 h-3.5 text-text-secondary transition-transform",
+                  isSpinning && "animate-spin text-text-primary"
+                )}
+              />
+            </button>
+            <h2 className="text-sm font-semibold text-text-primary">Auditable Balance Ledger</h2>
+          </div>
+          <span className="text-[11px] text-text-tertiary">
+            Immutable credits, adjustments, approved deductions &amp; reversals
+          </span>
+        </div>
+
+        <div className="bg-card border border-border-light rounded-2xl overflow-hidden shadow-sm">
+          {ledgerEntries.length === 0 ? (
+            <div className="p-5 text-xs text-text-tertiary text-center">
+              No ledger movements recorded yet. Monthly accruals, approvals, and cancellations appear here chronologically.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-border-light/60 bg-card-subtle text-[10px] font-bold uppercase text-text-tertiary">
+                    <th className="py-2.5 px-4">Timestamp</th>
+                    <th className="py-2.5 px-4">Category</th>
+                    <th className="py-2.5 px-4">Entry Type</th>
+                    <th className="py-2.5 px-4">Delta</th>
+                    <th className="py-2.5 px-4">Balance Shift</th>
+                    <th className="py-2.5 px-4">Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-light/40">
+                  {ledgerEntries.slice(0, 20).map((entry) => (
+                    <tr key={entry.id}>
+                      <td className="py-2.5 px-4 font-mono text-[11px] text-text-tertiary">
+                        {entry.recordedAt.slice(0, 16).replace("T", " ")}
+                      </td>
+                      <td className="py-2.5 px-4 font-bold text-text-primary">
+                        {entry.leaveTypeCode}
+                      </td>
+                      <td className="py-2.5 px-4 capitalize text-text-secondary">
+                        {entry.entryType.replace(/_/g, " ")}
+                      </td>
+                      <td
+                        className={cn(
+                          "py-2.5 px-4 font-bold",
+                          entry.delta > 0
+                            ? "text-emerald-600"
+                            : entry.delta < 0
+                            ? "text-rose-600"
+                            : "text-text-tertiary"
+                        )}
+                      >
+                        {entry.delta > 0 ? `+${entry.delta}d` : `${entry.delta}d`}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-text-secondary">
+                        {entry.balanceBefore}d → {entry.balanceAfter}d
+                      </td>
+                      <td className="py-2.5 px-4 text-text-secondary max-w-sm truncate">
+                        {entry.reason}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Apply Leave Modal */}

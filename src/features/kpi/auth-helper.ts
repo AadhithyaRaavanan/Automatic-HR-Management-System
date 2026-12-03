@@ -15,6 +15,16 @@ export interface CallerContext {
   organizationId: string;
 }
 
+function normalizeKpiRole(raw?: unknown): CallerContext["role"] | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (cleaned === "superadmin" || cleaned === "admin") return "admin";
+  if (cleaned === "hr") return "hr";
+  if (cleaned === "manager" || cleaned === "teamlead") return "manager";
+  if (cleaned === "employee") return "employee";
+  return null;
+}
+
 export async function getKpiCallerContext(
   request: NextRequest
 ): Promise<{ caller: CallerContext | null; errorResponse: NextResponse | null }> {
@@ -61,36 +71,82 @@ export async function getKpiCallerContext(
       };
     }
 
-    // Fetch caller employee & organization member details
-    const [empRes, memberRes] = await Promise.all([
-      (supabaseAdmin.from("employees") as any)
-        .select("id, email, department_id, organization_id")
-        .eq("id", user.id)
-        .maybeSingle(),
-      (supabaseAdmin.from("organization_members") as any)
+    // Fetch caller employee & organization/role details safely (ignoring missing optional columns/tables)
+    let empData: any = null;
+    for (const client of [supabaseAdmin as any, supabase as any]) {
+      try {
+        const res = await client
+          .from("employees")
+          .select("*")
+          .eq("id", user.id)
+          .maybeSingle();
+        if (!res?.error && res?.data) {
+          empData = res.data;
+          break;
+        }
+      } catch {}
+    }
+
+    let memberRole: CallerContext["role"] | null = null;
+    let memberOrgId = "";
+    try {
+      const memberRes = await (supabaseAdmin.from("organization_members") as any)
         .select("role, organization_id, status")
         .eq("user_id", user.id)
         .eq("status", "active")
-        .maybeSingle(),
-    ]);
+        .maybeSingle();
+      if (!memberRes?.error && memberRes?.data) {
+        memberRole = normalizeKpiRole(memberRes.data.role);
+        memberOrgId = memberRes.data.organization_id || "";
+      }
+    } catch {}
 
-    const role = (memberRes.data?.role || "employee").toLowerCase() as CallerContext["role"];
-    const orgId = memberRes.data?.organization_id || empRes.data?.organization_id || "";
+    if (!memberRole) {
+      try {
+        const userRoleRes = await (supabaseAdmin.from("user_roles") as any)
+          .select("role")
+          .eq("user_id", user.id)
+          .maybeSingle();
+        if (!userRoleRes?.error && userRoleRes?.data?.role) {
+          memberRole = normalizeKpiRole(userRoleRes.data.role);
+        }
+      } catch {}
+    }
 
-    // Onboarding Gate: Non-admin/HR users must have approved onboarding
+    const metaRole =
+      normalizeKpiRole(user.app_metadata?.user_role) ||
+      normalizeKpiRole(user.app_metadata?.role) ||
+      normalizeKpiRole(user.user_metadata?.user_role) ||
+      normalizeKpiRole(user.user_metadata?.role) ||
+      normalizeKpiRole(empData?.role);
+
+    const role: CallerContext["role"] = memberRole || metaRole || "employee";
+    const orgId = memberOrgId || empData?.organization_id || "";
+
+    // Onboarding Gate: Admin and HR retain access; active employees are permitted cleanly
     if (role !== "admin" && role !== "hr") {
       const isClaimApproved = user.app_metadata?.onboarding_approved === true;
-      if (!isClaimApproved) {
-        const { data: onbProf } = await (supabaseAdmin as any)
+      const isActiveEmployee = String(empData?.status || "").toLowerCase() === "active";
+      if (!isClaimApproved && !isActiveEmployee) {
+        const { data: onbProf, error: onbErr } = await (supabaseAdmin as any)
           .from("onboarding_profiles")
           .select("status")
           .eq("user_id", user.id)
           .maybeSingle();
 
-        const isDbApproved =
-          onbProf?.status === "approved" && empRes.data?.status === "active";
+        const onbMissingOrRestricted = Boolean(
+          onbErr &&
+            (onbErr.code === "PGRST205" ||
+              onbErr.code === "42P01" ||
+              onbErr.code === "42501" ||
+              /permission denied|does not exist|schema cache|could not find the table/i.test(
+                onbErr.message || ""
+              ))
+        );
 
-        if (!isDbApproved) {
+        const isDbApproved = onbProf?.status === "approved";
+
+        if (!isDbApproved && !onbMissingOrRestricted) {
           return {
             caller: null,
             errorResponse: NextResponse.json(
@@ -109,7 +165,7 @@ export async function getKpiCallerContext(
       userId: user.id,
       email: user.email || "",
       role,
-      departmentId: empRes.data?.department_id || null,
+      departmentId: empData?.department_id || null,
       organizationId: orgId,
     };
 

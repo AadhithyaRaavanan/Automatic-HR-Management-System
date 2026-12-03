@@ -8,7 +8,16 @@ import {
   useLeaveTypes,
   useApproveLeave,
   useRejectLeave,
+  useLeaveLedger,
+  useZenXeaPolicyConfig,
 } from "@/features/leave/hooks/use-leave";
+import { deduplicateLeaveBalances } from "@/features/leave/leave-balances";
+import {
+  computeLeaveBalanceBreakdown,
+  normalizeLeaveCategoryCode,
+} from "@/features/leave/zenxea-leave-engine";
+import { getStoredUsers } from "@/lib/storage/demo-store";
+import { isDemoModeEnabled } from "@/lib/config/demo";
 import { HRAssignLeaveModal } from "@/features/leave/components/hr-assign-leave-modal";
 import { HRAdjustBalanceModal } from "@/features/leave/components/hr-adjust-balance-modal";
 import { CompanyDayOffModal } from "@/features/leave/components/company-day-off-modal";
@@ -42,11 +51,13 @@ export default function HRLeavePage() {
   const { data: requests = [], isLoading: reqLoading, refetch: refetchReqs } = useLeaveRequests("all");
   const { data: allBalances = [], isLoading: balLoading, refetch: refetchBals } = useLeaveBalances();
   const { data: leaveTypes = [] } = useLeaveTypes();
+  const { data: ledgerEntries = [] } = useLeaveLedger();
+  const { data: policyConfig } = useZenXeaPolicyConfig();
 
   const approveMutation = useApproveLeave();
   const rejectMutation = useRejectLeave();
 
-  const [activeTab, setActiveTab] = React.useState<"queue" | "summary" | "history">("queue");
+  const [activeTab, setActiveTab] = React.useState<"queue" | "summary" | "history" | "ledger">("queue");
   const [searchQuery, setSearchQuery] = React.useState("");
 
   // Modals
@@ -61,33 +72,10 @@ export default function HRLeavePage() {
 
   const pendingRequests = requests.filter((r) => r.status === "pending");
 
-  // Per-employee balances map supporting EL, CL, SL
-  const balancesByEmp = React.useMemo(() => {
-    const map = new Map<string, { elLeft: number; elUsed: number; clLeft: number; clUsed: number; slLeft: number; slUsed: number }>();
-    allBalances.forEach((b) => {
-      const current = map.get(b.employee_id) || { elLeft: 0, elUsed: 0, clLeft: 0, clUsed: 0, slLeft: 0, slUsed: 0 };
-      const code = b.leave_types?.code;
-      const left = Math.max(0, Number(b.allocated) + Number(b.carried_forward) + Number(b.adjusted) - Number(b.used));
-      const used = Number(b.used);
-
-      if (code === "EL" || code === "PL") {
-        current.elLeft = left;
-        current.elUsed = used;
-      } else if (code === "CL" || code === "CASUAL") {
-        current.clLeft = left;
-        current.clUsed = used;
-      } else if (code === "SL" || code === "SICK") {
-        current.slLeft = left;
-        current.slUsed = used;
-      }
-      map.set(b.employee_id, current);
-    });
-    return map;
-  }, [allBalances]);
-
   // Employee summary list & current user (for separation of duties UI state)
-  const [employees, setEmployees] = React.useState<Array<{ id: string; full_name: string; email: string }>>([]);
+  const [dbEmployees, setDbEmployees] = React.useState<Array<{ id: string; full_name: string; email: string }>>([]);
   const [currentUserId, setCurrentUserId] = React.useState<string | null>(null);
+  const [currentUserEmail, setCurrentUserEmail] = React.useState<string | null>(null);
   React.useEffect(() => {
     async function loadEmps() {
       const {
@@ -95,16 +83,120 @@ export default function HRLeavePage() {
       } = await supabase.auth.getSession();
       if (session?.user) {
         setCurrentUserId(session.user.id);
+        setCurrentUserEmail(session.user.email || null);
       }
       const { data } = await supabase
         .from("employees")
         .select("id, full_name, email")
         .eq("status", "active")
         .order("full_name");
-      if (data) setEmployees(data);
+      if (Array.isArray(data) && data.length > 0) {
+        setDbEmployees(data);
+      } else if (isDemoModeEnabled()) {
+        setDbEmployees(
+          getStoredUsers().map((u) => ({
+            id: u.id,
+            full_name: u.name,
+            email: u.email,
+          }))
+        );
+      }
     }
     loadEmps();
   }, [supabase]);
+
+  // Merge active workforce employees with any requesters (e.g. demo Active User) so balances never mismatch
+  const employees = React.useMemo(() => {
+    const map = new Map<string, { id: string; full_name: string; email: string }>();
+    for (const e of dbEmployees) {
+      if (e?.id) map.set(e.id, e);
+    }
+    for (const req of requests) {
+      if (req.employee_id && !map.has(req.employee_id)) {
+        const emailMatch = req.employees?.email
+          ? Array.from(map.values()).find((e) => e.email === req.employees?.email)
+          : null;
+        if (!emailMatch) {
+          map.set(req.employee_id, {
+            id: req.employee_id,
+            full_name: req.employees?.full_name || "Active User",
+            email: req.employees?.email || "",
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.full_name.localeCompare(b.full_name));
+  }, [dbEmployees, requests]);
+
+  // Per-employee balances map supporting strictly separate EL, CL, SL using shared breakdown formula
+  const balancesByEmp = React.useMemo(() => {
+    const pendingByEmpCat = new Map<string, number>();
+    for (const r of pendingRequests) {
+      const cat = normalizeLeaveCategoryCode(r.leave_types?.code);
+      const key = `${r.employee_id}:${cat}`;
+      pendingByEmpCat.set(key, (pendingByEmpCat.get(key) || 0) + Number(r.total_days || 0));
+    }
+
+    // Group and deduplicate balances per employee so historical periods do not overwrite active year
+    const byEmpRaw = new Map<string, typeof allBalances>();
+    for (const b of allBalances) {
+      const list = byEmpRaw.get(b.employee_id) || [];
+      list.push(b);
+      byEmpRaw.set(b.employee_id, list);
+    }
+
+    const map = new Map<string, { elLeft: number; elUsed: number; clLeft: number; clUsed: number; slLeft: number; slUsed: number }>();
+    byEmpRaw.forEach((empRows, empId) => {
+      const deduped = deduplicateLeaveBalances(empRows);
+      const current = { elLeft: 0, elUsed: 0, clLeft: 0, clUsed: 0, slLeft: 0, slUsed: 0 };
+
+      for (const b of deduped) {
+        const cat = normalizeLeaveCategoryCode(b.leave_types?.code);
+        const pendingDays = pendingByEmpCat.get(`${empId}:${cat}`) || 0;
+        const breakdown = computeLeaveBalanceBreakdown(b, pendingDays, policyConfig);
+
+        if (cat === "EL") {
+          current.elLeft = breakdown.availableBalance;
+          current.elUsed = breakdown.approvedDeductions;
+        } else if (cat === "CL") {
+          current.clLeft = breakdown.availableBalance;
+          current.clUsed = breakdown.approvedDeductions;
+        } else if (cat === "SL") {
+          current.slLeft = breakdown.availableBalance;
+          current.slUsed = breakdown.approvedDeductions;
+        }
+      }
+      map.set(empId, current);
+    });
+
+    // Bridge email/session aliases so cards & workforce rows always stay aligned
+    for (const emp of employees) {
+      if (!map.has(emp.id)) {
+        const aliasReq = requests.find(
+          (r) =>
+            (emp.email && r.employees?.email === emp.email) ||
+            (currentUserEmail && r.employees?.email === currentUserEmail && emp.id === currentUserId)
+        );
+        if (aliasReq && map.has(aliasReq.employee_id)) {
+          map.set(emp.id, map.get(aliasReq.employee_id)!);
+        } else if (currentUserId && map.has(currentUserId) && emp.email === currentUserEmail) {
+          map.set(emp.id, map.get(currentUserId)!);
+        }
+      }
+    }
+    for (const req of pendingRequests) {
+      if (!map.has(req.employee_id) && currentUserId && map.has(currentUserId)) {
+        const matchesUser =
+          req.employee_id.startsWith("emp-") &&
+          (!req.employees?.email || req.employees.email === currentUserEmail);
+        if (matchesUser) {
+          map.set(req.employee_id, map.get(currentUserId)!);
+        }
+      }
+    }
+
+    return map;
+  }, [allBalances, pendingRequests, policyConfig, employees, requests, currentUserId, currentUserEmail]);
 
   const filteredEmployees = React.useMemo(
     () =>
@@ -209,11 +301,12 @@ export default function HRLeavePage() {
         </section>
 
         {/* Tab Selector */}
-        <div className="flex items-center gap-2 border-b border-border-light/60 pb-3">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border-light/60 pb-3">
           {[
             { id: "queue", label: "Approval Queue", count: pendingRequests.length },
             { id: "summary", label: "Workforce Balances & Usage" },
             { id: "history", label: "Complete History", count: requests.length },
+            { id: "ledger", label: "Balance Ledger", count: ledgerEntries.length },
           ].map((t) => (
             <button
               key={t.id}
@@ -255,7 +348,9 @@ export default function HRLeavePage() {
             ) : (
               <div className="grid grid-cols-1 gap-3">
                 {pendingRequests.map((req) => {
-                  const isSelfRequest = Boolean(currentUserId && req.employee_id === currentUserId);
+                  const isSelfRequest =
+                    !isDemoModeEnabled() &&
+                    Boolean(currentUserId && req.employee_id === currentUserId);
                   const empBal = balancesByEmp.get(req.employee_id) || {
                     elLeft: 0,
                     elUsed: 0,
@@ -515,6 +610,89 @@ export default function HRLeavePage() {
                         </td>
                       </tr>
                     ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: Auditable Balance Ledger */}
+        {activeTab === "ledger" && (
+          <div className="bg-card border border-border-light rounded-2xl overflow-hidden shadow-sm">
+            <div className="p-4 border-b border-border-light/60 flex items-center justify-between">
+              <div>
+                <h3 className="text-xs font-extrabold text-text-primary">
+                  Immutable Organization Leave Ledger
+                </h3>
+                <p className="text-[11px] text-text-tertiary">
+                  Append-only record of monthly accruals, HR adjustments, approved deductions, and cancellation reversals.
+                </p>
+              </div>
+              <span className="text-xs text-text-tertiary font-medium">
+                {ledgerEntries.length} Entries
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-border-light/60 bg-card-subtle text-[11px] font-bold text-text-tertiary uppercase tracking-wider">
+                    <th className="py-3 px-4">Recorded At</th>
+                    <th className="py-3 px-4">Employee</th>
+                    <th className="py-3 px-4">Category</th>
+                    <th className="py-3 px-4">Event</th>
+                    <th className="py-3 px-4">Delta</th>
+                    <th className="py-3 px-4">Before → After</th>
+                    <th className="py-3 px-4">Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-light/40">
+                  {ledgerEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center text-xs text-text-tertiary">
+                        No ledger transactions recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    ledgerEntries.map((entry) => {
+                      const empName =
+                        employees.find((e) => e.id === entry.employeeId)?.full_name ||
+                        requests.find((r) => r.employee_id === entry.employeeId)?.employees
+                          ?.full_name ||
+                        (entry.employeeId.startsWith("emp-") ? "Active User" : entry.employeeId);
+                      return (
+                        <tr key={entry.id} className="hover:bg-card-subtle/50 transition-colors">
+                          <td className="py-2.5 px-4 font-mono text-[11px] text-text-tertiary">
+                            {entry.recordedAt.slice(0, 16).replace("T", " ")}
+                          </td>
+                          <td className="py-2.5 px-4 font-bold text-text-primary">{empName}</td>
+                          <td className="py-2.5 px-4 font-bold text-brand-purple">
+                            {entry.leaveTypeCode}
+                          </td>
+                          <td className="py-2.5 px-4 capitalize text-text-secondary">
+                            {entry.entryType.replace(/_/g, " ")}
+                          </td>
+                          <td
+                            className={cn(
+                              "py-2.5 px-4 font-bold",
+                              entry.delta > 0
+                                ? "text-emerald-600"
+                                : entry.delta < 0
+                                ? "text-rose-600"
+                                : "text-text-tertiary"
+                            )}
+                          >
+                            {entry.delta > 0 ? `+${entry.delta}d` : `${entry.delta}d`}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-text-secondary">
+                            {entry.balanceBefore}d → {entry.balanceAfter}d
+                          </td>
+                          <td className="py-2.5 px-4 text-text-secondary max-w-xs truncate">
+                            {entry.reason}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

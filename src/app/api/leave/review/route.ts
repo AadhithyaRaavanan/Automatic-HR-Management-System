@@ -15,19 +15,22 @@ export async function POST(request: NextRequest) {
     return approvedCheck.response;
   }
   try {
+    const adminDb = supabaseAdmin as any;
+
     let response = NextResponse.next();
     const authHeader = request.headers.get("authorization");
     let user: any = approvedCheck.user || null;
+    let userSupabase: any = approvedCheck.supabase || null;
 
     if (!user && authHeader && authHeader.toLowerCase().startsWith("bearer ")) {
       const token = authHeader.slice(7).trim();
-      const { data: authData, error: tokenErr } = await supabaseAdmin.auth.getUser(token);
+      const { data: authData, error: tokenErr } = await adminDb.auth.getUser(token);
       if (!tokenErr && authData?.user) {
         user = authData.user;
       }
     }
 
-    if (!user) {
+    if (!user || !userSupabase) {
       const supabase = createServerClient<Database>(
         process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dummy-project.supabase.co",
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "dummy-anon-key",
@@ -47,8 +50,13 @@ export async function POST(request: NextRequest) {
         }
       );
 
-      const { data: authData } = await supabase.auth.getUser();
-      user = authData?.user;
+      if (!user) {
+        const { data: authData } = await supabase.auth.getUser();
+        user = authData?.user;
+      }
+      if (!userSupabase) {
+        userSupabase = supabase;
+      }
     }
 
     if (!user) {
@@ -72,7 +80,8 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await executeDirectLeaveReview({
-      db: supabaseAdmin as any,
+      db: adminDb,
+      fallbackDb: userSupabase,
       actorId: user.id,
       actorRoleFallback: approvedCheck.role,
       requestId,

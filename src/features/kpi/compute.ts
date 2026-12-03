@@ -99,15 +99,33 @@ export async function computeKpi(
       .eq("employee_id", employeeId)
       .gte("work_date", from)
       .lte("work_date", to),
-    ((supabaseAdmin as any).from("leave_applications"))
-      .select("start_date, end_date, status")
-      .eq("employee_id", employeeId)
-      .eq("status", "approved")
-      .or(`start_date.lte.${to},end_date.gte.${from}`),
-    ((supabaseAdmin as any).from("holidays"))
-      .select("holiday_date")
-      .gte("holiday_date", from)
-      .lte("holiday_date", to),
+    (async () => {
+      try {
+        const laRes = await (supabaseAdmin as any)
+          .from("leave_applications")
+          .select("start_date, end_date, status")
+          .eq("employee_id", employeeId)
+          .eq("status", "approved")
+          .or(`start_date.lte.${to},end_date.gte.${from}`);
+        if (!laRes?.error) return laRes;
+        return await (supabaseAdmin as any)
+          .from("leave_requests")
+          .select("start_date, end_date, status")
+          .eq("employee_id", employeeId)
+          .eq("status", "approved")
+          .or(`start_date.lte.${to},end_date.gte.${from}`);
+      } catch {
+        return { data: [], error: null };
+      }
+    })(),
+    (async () => {
+      try {
+        const res = await (supabaseAdmin as any).from("holidays").select("*");
+        return res?.error ? { data: [], error: res.error } : res;
+      } catch {
+        return { data: [], error: null };
+      }
+    })(),
     ((supabaseAdmin as any).from("tasks"))
       .select("id, status, due_date, created_at, started_at, completed_at")
       .eq("assignee_id", employeeId)
@@ -166,10 +184,11 @@ export async function computeKpi(
   const todayIso = getKolkataToday();
   const effectiveEnd = to > todayIso ? todayIso : to;
 
-  // Build exact set of holiday local dates
+  // Build exact set of holiday local dates (handles both holiday_date and date schemas)
   const holidaySet = new Set<string>();
   for (const h of holidays) {
-    if (h.holiday_date) holidaySet.add(h.holiday_date);
+    const hd = String(h.holiday_date || h.date || "").slice(0, 10);
+    if (hd && hd >= from && hd <= to) holidaySet.add(hd);
   }
 
   // Build exact set of approved leave local dates

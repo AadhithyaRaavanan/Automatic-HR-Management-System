@@ -12,12 +12,26 @@ import {
 } from "../types";
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
+import { getStoredUsers } from "@/lib/storage/demo-store";
 import { deduplicateLeaveBalances } from "../leave-balances";
+import {
+  DEFAULT_ZENXEA_POLICY_CONFIG,
+  mergeZenXeaPolicyConfig,
+  ZenXeaPolicyConfig,
+} from "../policy-config";
+import {
+  computeLeaveBalanceBreakdown,
+  countPolicyLeaveDays,
+  deriveLeaveLedgerFromState,
+  normalizeLeaveCategoryCode,
+  type LeaveLedgerRecord,
+} from "../zenxea-leave-engine";
+import type { LateArrivalEventRecord } from "@/features/attendance/late-arrival";
 
 const mockLeaveTypes: LeaveType[] = [
-  { id: "00000000-0000-0000-0000-000000000001", organization_id: "00000000-0000-0000-0000-000000000001", name: "Casual Leave", code: "CL", is_paid: true, is_active: true },
-  { id: "00000000-0000-0000-0000-000000000002", organization_id: "00000000-0000-0000-0000-000000000001", name: "Sick Leave", code: "SL", is_paid: true, is_active: true },
-  { id: "00000000-0000-0000-0000-000000000003", organization_id: "00000000-0000-0000-0000-000000000001", name: "Privilege Leave", code: "PL", is_paid: true, is_active: true },
+  { id: "00000000-0000-0000-0000-000000000001", organization_id: "00000000-0000-0000-0000-000000000001", name: "Casual Leave", code: "CL", description: "1 day/month (12 days/year), 1-day advance notice for foreseeable absences", is_paid: true, is_active: true },
+  { id: "00000000-0000-0000-0000-000000000002", organization_id: "00000000-0000-0000-0000-000000000001", name: "Sick Leave", code: "SL", description: "1 day/month (12 days/year), urgent & retrospective illness supported", is_paid: true, is_active: true },
+  { id: "00000000-0000-0000-0000-000000000003", organization_id: "00000000-0000-0000-0000-000000000001", name: "Earned Leave", code: "EL", description: "1 day/month (12 days/year), 45-day max accumulation cap", is_paid: true, is_active: true },
 ];
 
 export function useLeaveTypes() {
@@ -25,24 +39,50 @@ export function useLeaveTypes() {
   return useQuery<LeaveType[]>({
     queryKey: ["leave-types"],
     queryFn: async () => {
+      if (isDemoModeEnabled()) return mockLeaveTypes;
       const { data, error } = await supabase
         .from("leave_types")
         .select("*")
         .eq("is_active", true)
         .order("name");
-      if (error && isDemoModeEnabled()) return mockLeaveTypes;
-      if (error) throw error;
+      if (error) {
+        if (
+          error.code === "PGRST205" ||
+          error.code === "42P01" ||
+          error.code === "42501" ||
+          /does not exist|schema cache|permission denied/i.test(error.message || "")
+        ) {
+          return mockLeaveTypes;
+        }
+        throw error;
+      }
       const list = (data || []) as LeaveType[];
-      return list.length > 0 ? list : (isDemoModeEnabled() ? mockLeaveTypes : []);
+      return list.length > 0 ? list : mockLeaveTypes;
     },
   });
 }
 
 export function useLeavePolicies() {
   const supabase = createClient();
+  const buildDefaultPolicies = () => {
+    const curYear = new Date().getFullYear();
+    return mockLeaveTypes.map((lt) => ({
+      id: `pol-${lt.id}`,
+      organization_id: lt.organization_id,
+      leave_type_id: lt.id,
+      yearly_quota: 12,
+      monthly_cap: 1,
+      carry_forward_max: lt.code === "EL" ? 45 : 0,
+      probation_allowed: true,
+      effective_from: `${curYear}-01-01`,
+      leave_types: lt,
+    }));
+  };
+
   return useQuery<LeavePolicy[]>({
     queryKey: ["leave-policies"],
     queryFn: async () => {
+      if (isDemoModeEnabled()) return buildDefaultPolicies();
       const { data, error } = await supabase
         .from("leave_policies")
         .select(`
@@ -50,21 +90,17 @@ export function useLeavePolicies() {
           leave_types:leave_type_id (*)
         `)
         .order("created_at");
-      if (error && isDemoModeEnabled()) {
-        const curYear = new Date().getFullYear();
-        return mockLeaveTypes.map((lt) => ({
-          id: `pol-${lt.id}`,
-          organization_id: lt.organization_id,
-          leave_type_id: lt.id,
-          yearly_quota: 15,
-          monthly_cap: 3,
-          carry_forward_max: 5,
-          probation_allowed: true,
-          effective_from: `${curYear}-01-01`,
-          leave_types: lt,
-        }));
+      if (error) {
+        if (
+          error.code === "PGRST205" ||
+          error.code === "42P01" ||
+          error.code === "42501" ||
+          /does not exist|schema cache|permission denied/i.test(error.message || "")
+        ) {
+          return buildDefaultPolicies();
+        }
+        throw error;
       }
-      if (error) throw error;
       return (data || []) as LeavePolicy[];
     },
   });
@@ -84,7 +120,101 @@ export function useLeaveBalances(
       let targetEmployeeId = employeeId;
       let targetOrgId = organizationId;
 
-      if (selfOnly && !targetEmployeeId && !isDemoModeEnabled()) {
+      if (isDemoModeEnabled()) {
+        const curYear = new Date().getFullYear();
+        const storedRequests = getDemoRequests();
+        const storedAdjustments = getDemoAdjustments();
+        const identity = await resolveDemoSessionIdentity(supabase);
+
+        const buildForEmployee = (empId: string, empEmail?: string | null): LeaveBalance[] => {
+          const matchesEmp = (recordEmpId?: string | null, recordEmail?: string | null) => {
+            if (recordEmpId === empId) return true;
+            if (
+              empId === identity.userId &&
+              recordEmpId &&
+              recordEmpId.startsWith("emp-") &&
+              (!recordEmail || !identity.email || recordEmail === identity.email)
+            ) {
+              return true;
+            }
+            if (empEmail && recordEmail && empEmail === recordEmail) return true;
+            return false;
+          };
+
+          const usedByCat = new Map<string, number>();
+          for (const req of storedRequests) {
+            if (req.status === "approved" && matchesEmp(req.employee_id, req.employees?.email)) {
+              const cat = normalizeLeaveCategoryCode(req.leave_types?.code || (req.leave_type_id === mockLeaveTypes[0].id ? "CL" : req.leave_type_id === mockLeaveTypes[1].id ? "SL" : "EL"));
+              usedByCat.set(cat, (usedByCat.get(cat) || 0) + Number(req.total_days || 0));
+            }
+          }
+
+          const adjByCat = new Map<string, number>();
+          for (const adj of storedAdjustments) {
+            if (matchesEmp(adj.employee_id, null)) {
+              const cat = normalizeLeaveCategoryCode(adj.leave_type_code || (adj.leave_type_id === mockLeaveTypes[0].id ? "CL" : adj.leave_type_id === mockLeaveTypes[1].id ? "SL" : "EL"));
+              adjByCat.set(cat, (adjByCat.get(cat) || 0) + Number(adj.amount || 0));
+            }
+          }
+
+          return mockLeaveTypes.map((lt, idx) => {
+            const cat = normalizeLeaveCategoryCode(lt.code);
+            return {
+              id: `bal-${empId}-${idx + 1}`,
+              organization_id: "00000000-0000-0000-0000-000000000001",
+              employee_id: empId,
+              leave_type_id: lt.id,
+              allocated: 12,
+              used: usedByCat.get(cat) || 0,
+              carried_forward: 0,
+              adjusted: adjByCat.get(cat) || 0,
+              period_start: `${curYear}-01-01`,
+              period_end: `${curYear}-12-31`,
+              leave_types: lt,
+            } as LeaveBalance;
+          });
+        };
+
+        if (targetEmployeeId) {
+          return buildForEmployee(targetEmployeeId, identity.email);
+        }
+
+        // Organization-wide workforce balances: cover all DB employees, stored users, session user, & request authors
+        const employeeMap = new Map<string, string | null>();
+        employeeMap.set(identity.userId, identity.email);
+        try {
+          const { data: dbEmps } = await supabase
+            .from("employees")
+            .select("id, email")
+            .eq("status", "active");
+          for (const e of (dbEmps || []) as any[]) {
+            if (e?.id) employeeMap.set(e.id, e.email || null);
+          }
+        } catch {}
+        for (const u of getStoredUsers()) {
+          if (u?.id && !employeeMap.has(u.id)) {
+            employeeMap.set(u.id, u.email || null);
+          }
+        }
+        for (const req of storedRequests) {
+          if (req.employee_id && !employeeMap.has(req.employee_id)) {
+            employeeMap.set(req.employee_id, req.employees?.email || null);
+          }
+        }
+        for (const adj of storedAdjustments) {
+          if (adj.employee_id && !employeeMap.has(adj.employee_id)) {
+            employeeMap.set(adj.employee_id, null);
+          }
+        }
+
+        const allRows: LeaveBalance[] = [];
+        employeeMap.forEach((empEmail, empId) => {
+          allRows.push(...buildForEmployee(empId, empEmail));
+        });
+        return allRows;
+      }
+
+      if (selfOnly && !targetEmployeeId) {
         const {
           data: { session },
         } = await supabase.auth.getSession();
@@ -111,60 +241,18 @@ export function useLeaveBalances(
         query = query.eq("organization_id", targetOrgId);
       }
 
-      if (isDemoModeEnabled()) {
-        const curYear = new Date().getFullYear();
-        const storedRequests = getDemoRequests();
-        const usedByType = new Map<string, number>();
-        for (const req of storedRequests) {
-          if (req.status === "approved") {
-            usedByType.set(req.leave_type_id, (usedByType.get(req.leave_type_id) || 0) + req.total_days);
-          }
-        }
-        return [
-          {
-            id: "bal-1",
-            organization_id: "00000000-0000-0000-0000-000000000001",
-            employee_id: targetEmployeeId || "demo-emp",
-            leave_type_id: mockLeaveTypes[0].id,
-            allocated: 12,
-            used: usedByType.get(mockLeaveTypes[0].id) || 0,
-            carried_forward: 0,
-            adjusted: 0,
-            period_start: `${curYear}-01-01`,
-            period_end: `${curYear}-12-31`,
-            leave_types: mockLeaveTypes[0],
-          },
-          {
-            id: "bal-2",
-            organization_id: "00000000-0000-0000-0000-000000000001",
-            employee_id: targetEmployeeId || "demo-emp",
-            leave_type_id: mockLeaveTypes[1].id,
-            allocated: 10,
-            used: usedByType.get(mockLeaveTypes[1].id) || 0,
-            carried_forward: 0,
-            adjusted: 0,
-            period_start: `${curYear}-01-01`,
-            period_end: `${curYear}-12-31`,
-            leave_types: mockLeaveTypes[1],
-          },
-          {
-            id: "bal-3",
-            organization_id: "00000000-0000-0000-0000-000000000001",
-            employee_id: targetEmployeeId || "demo-emp",
-            leave_type_id: mockLeaveTypes[2].id,
-            allocated: 15,
-            used: usedByType.get(mockLeaveTypes[2].id) || 0,
-            carried_forward: 0,
-            adjusted: 0,
-            period_start: `${curYear}-01-01`,
-            period_end: `${curYear}-12-31`,
-            leave_types: mockLeaveTypes[2],
-          },
-        ] as LeaveBalance[];
-      }
-
       const { data, error } = await query;
-      if (error) throw error;
+      if (error) {
+        if (
+          error.code === "PGRST205" ||
+          error.code === "42P01" ||
+          error.code === "42501" ||
+          /does not exist|schema cache|permission denied/i.test(error.message || "")
+        ) {
+          return [];
+        }
+        throw error;
+      }
       const rows = ((data || []) as LeaveBalance[]).filter(
         (row) => row.leave_types?.is_active !== false
       );
@@ -207,6 +295,103 @@ function saveDemoRequests(requests: LeaveRequest[]) {
   } catch {}
 }
 
+interface DemoAdjustmentItem {
+  id: string;
+  organization_id: string;
+  employee_id: string;
+  leave_type_id: string;
+  leave_type_code: string;
+  amount: number;
+  reason: string;
+  adjusted_by: string;
+  idempotency_key: string;
+  created_at: string;
+}
+
+function getDemoAdjustments(): DemoAdjustmentItem[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem("remotehr_demo_leave_adjustments");
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDemoAdjustments(items: DemoAdjustmentItem[]) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem("remotehr_demo_leave_adjustments", JSON.stringify(items));
+  } catch {}
+}
+
+function getDemoLedger(): LeaveLedgerRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem("remotehr_demo_leave_ledger");
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendDemoLedgerEntry(entry: Omit<LeaveLedgerRecord, "id" | "recordedAt"> & { recordedAt?: string }) {
+  if (typeof window === "undefined") return;
+  try {
+    const current = getDemoLedger();
+    if (current.some((e) => e.dedupeKey === entry.dedupeKey)) {
+      return; // Prevent duplicate deductions/reversals on retry
+    }
+    const next: LeaveLedgerRecord = {
+      id: entry.dedupeKey,
+      recordedAt: entry.recordedAt || new Date().toISOString(),
+      ...entry,
+    };
+    localStorage.setItem("remotehr_demo_leave_ledger", JSON.stringify([next, ...current]));
+  } catch {}
+}
+
+async function resolveDemoSessionIdentity(supabase: any): Promise<{
+  userId: string;
+  role: string;
+  name: string;
+  email: string;
+}> {
+  const currentRole =
+    typeof window !== "undefined"
+      ? localStorage.getItem("remotehr_cached_role") || "employee"
+      : "employee";
+  const currentName =
+    typeof window !== "undefined"
+      ? localStorage.getItem("remotehr_cached_name") || "Active User"
+      : "Active User";
+  const currentEmail =
+    typeof window !== "undefined"
+      ? localStorage.getItem("remotehr_cached_email") || `${currentRole}@remotehr.io`
+      : `${currentRole}@remotehr.io`;
+
+  let sessionUserId: string | null = null;
+  let sessionEmail: string | null = null;
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.user?.id) {
+      sessionUserId = session.user.id;
+      sessionEmail = session.user.email || null;
+    }
+  } catch {}
+
+  return {
+    userId: sessionUserId || `emp-${currentRole}`,
+    role: currentRole,
+    name: currentName,
+    email: sessionEmail || currentEmail,
+  };
+}
+
 export function useLeaveRequests(
   status?: string,
   options?: { selfOnly?: boolean; employeeId?: string | null }
@@ -218,8 +403,16 @@ export function useLeaveRequests(
   return useQuery<LeaveRequest[]>({
     queryKey: ["leave-requests", status, selfOnly ? "self" : "all", employeeId || null],
     queryFn: async () => {
+      if (isDemoModeEnabled()) {
+        const stored = getDemoRequests();
+        if (status && status !== "all") {
+          return stored.filter((r) => r.status === status);
+        }
+        return stored;
+      }
+
       let targetEmployeeId = employeeId;
-      if (selfOnly && !targetEmployeeId && !isDemoModeEnabled()) {
+      if (selfOnly && !targetEmployeeId) {
         const {
           data: { session },
         } = await supabase.auth.getSession();
@@ -249,16 +442,18 @@ export function useLeaveRequests(
         query = query.eq("status", status);
       }
 
-      if (isDemoModeEnabled()) {
-        const stored = getDemoRequests();
-        if (status && status !== "all") {
-          return stored.filter((r) => r.status === status);
-        }
-        return stored;
-      }
-
       const { data, error } = await query;
-      if (error) throw error;
+      if (error) {
+        if (
+          error.code === "PGRST205" ||
+          error.code === "42P01" ||
+          error.code === "42501" ||
+          /does not exist|schema cache|permission denied/i.test(error.message || "")
+        ) {
+          return [];
+        }
+        throw error;
+      }
       return (data || []) as LeaveRequest[];
     },
   });
@@ -269,6 +464,7 @@ export function useCompanyDaysOff() {
   return useQuery<CompanyDayOff[]>({
     queryKey: ["company-days-off"],
     queryFn: async () => {
+      if (isDemoModeEnabled()) return [];
       const { data, error } = await supabase
         .from("company_days_off")
         .select(`
@@ -276,7 +472,17 @@ export function useCompanyDaysOff() {
           departments:department_id (name)
         `)
         .order("date", { ascending: false });
-      if (error) throw error;
+      if (error) {
+        if (
+          error.code === "PGRST205" ||
+          error.code === "42P01" ||
+          error.code === "42501" ||
+          /does not exist|schema cache|permission denied/i.test(error.message || "")
+        ) {
+          return [];
+        }
+        throw error;
+      }
       return (data || []) as CompanyDayOff[];
     },
   });
@@ -292,53 +498,56 @@ export function useRequestLeave() {
       startDate,
       endDate,
       dayPart = "full",
+      totalDays,
       reason,
     }: {
       leaveTypeId: string;
       startDate: string;
       endDate: string;
       dayPart?: "full" | "first_half" | "second_half";
+      totalDays?: number;
       reason: string;
     }) => {
-      let rpcResult: any = null;
-      let rpcError: any = null;
-      try {
-        const res = await (supabase.rpc as any)("request_leave", {
-          p_leave_type_id: leaveTypeId,
-          p_start_date: startDate,
-          p_end_date: endDate,
-          p_day_part: dayPart,
-          p_reason: reason,
-        });
-        rpcResult = res.data;
-        rpcError = res.error;
-      } catch (e: any) {
-        rpcError = e;
-      }
-
       if (isDemoModeEnabled()) {
         const currentList = getDemoRequests();
-        const selectedType = mockLeaveTypes.find((lt) => lt.id === leaveTypeId) || mockLeaveTypes[0];
-        const currentRole = typeof window !== "undefined" ? localStorage.getItem("remotehr_cached_role") || "employee" : "employee";
-        const currentName = typeof window !== "undefined" ? localStorage.getItem("remotehr_cached_name") || "Active User" : "Active User";
-        const currentEmail = typeof window !== "undefined" ? localStorage.getItem("remotehr_cached_email") || `${currentRole}@remotehr.io` : `${currentRole}@remotehr.io`;
+        const cachedTypes = (queryClient.getQueryData(["leave-types"]) as LeaveType[] | undefined) || [];
+        const selectedType =
+          cachedTypes.find((lt) => lt.id === leaveTypeId) ||
+          mockLeaveTypes.find((lt) => lt.id === leaveTypeId) ||
+          mockLeaveTypes[0];
+        const calculated = countPolicyLeaveDays({
+          startDate,
+          endDate,
+          dayPart,
+          categoryCode: selectedType?.code || "EL",
+        });
+        const resolvedTotalDays =
+          typeof totalDays === "number" && Number.isFinite(totalDays) && totalDays > 0
+            ? totalDays
+            : calculated.deductibleDays > 0
+            ? calculated.deductibleDays
+            : dayPart === "full"
+            ? 1
+            : 0.5;
+
+        const identity = await resolveDemoSessionIdentity(supabase);
         const newReq: LeaveRequest = {
-          id: rpcResult?.request_id || `lr-${Date.now()}`,
+          id: `lr-${Date.now()}`,
           organization_id: "00000000-0000-0000-0000-000000000001",
-          employee_id: `emp-${currentRole}`,
+          employee_id: identity.userId,
           leave_type_id: leaveTypeId,
           start_date: startDate,
           end_date: endDate,
-          total_days: dayPart === "full" ? 1 : 0.5,
+          total_days: resolvedTotalDays,
           day_part: dayPart,
           reason,
           status: "pending",
           created_at: new Date().toISOString(),
           leave_types: selectedType,
           employees: {
-            id: `emp-${currentRole}`,
-            full_name: currentName,
-            email: currentEmail,
+            id: identity.userId,
+            full_name: identity.name,
+            email: identity.email,
             department_id: "general",
           },
         };
@@ -347,29 +556,49 @@ export function useRequestLeave() {
         return { success: true, request: newReq };
       }
 
-      if (rpcError) throw rpcError;
-      return rpcResult;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+
+      const res = await fetch("/api/leave/requests", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          leaveTypeId,
+          startDate,
+          endDate,
+          dayPart,
+          totalDays,
+          reason,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || "Failed to submit leave request");
+      }
+      return json;
     },
-    onSuccess: (data: any, vars: any) => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
       queryClient.invalidateQueries({ queryKey: ["leave-balances"] });
+      queryClient.invalidateQueries({ queryKey: ["leave-ledger"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["attendance"] });
       queryClient.invalidateQueries({ queryKey: ["regularizations"] });
-      toast.success("Leave request submitted successfully");
-
-      // Non-blocking server-side notification trigger
-      fetch("/api/leave/notify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event: "submitted",
-          requestId: data?.request_id || data?.id || data?.request?.id,
-          startDate: vars.startDate,
-          endDate: vars.endDate,
-          reason: vars.reason,
-        }),
-      }).catch(() => {});
+      const warningFlag = data?.evaluation?.flags?.find((f: any) => f.severity === "warning");
+      if (warningFlag?.message) {
+        toast.success("Leave request submitted (flagged for HR review)", {
+          description: warningFlag.message,
+        });
+      } else {
+        toast.success("Leave request submitted successfully");
+      }
     },
     onError: (err: any) => {
       toast.error(err.message || "Failed to submit leave request");
@@ -389,10 +618,59 @@ export function useApproveLeave() {
       requestId: string;
       reviewNote: string;
     }) => {
+      const cleanId = String(requestId || "").trim();
+      const trimmedNote = String(reviewNote || "").trim();
+      if (trimmedNote.length < 5) {
+        throw new Error("A decision note of at least 5 characters is strictly required.");
+      }
+
+      if (isDemoModeEnabled()) {
+        const list = getDemoRequests();
+        const targetReq = list.find((r) => r.id === cleanId);
+        if (targetReq || cleanId.startsWith("lr-")) {
+          if (targetReq && targetReq.status !== "pending") {
+            throw new Error(`Conflict: Leave request has already been ${targetReq.status}.`);
+          }
+          const nowIso = new Date().toISOString();
+          const updated = list.map((r) =>
+            r.id === cleanId
+              ? {
+                  ...r,
+                  status: "approved" as const,
+                  review_note: trimmedNote,
+                  reviewed_at: nowIso,
+                }
+              : r
+          );
+          saveDemoRequests(updated);
+
+          if (targetReq) {
+            const cat = normalizeLeaveCategoryCode(targetReq.leave_types?.code);
+            const days = Number(targetReq.total_days || 0);
+            appendDemoLedgerEntry({
+              dedupeKey: `leave_approve:${cleanId}`,
+              organizationId: targetReq.organization_id,
+              employeeId: targetReq.employee_id,
+              leaveTypeId: targetReq.leave_type_id,
+              leaveTypeCode: cat,
+              entryType: "approved_deduction",
+              delta: -days,
+              balanceBefore: 0,
+              balanceAfter: 0,
+              requestId: cleanId,
+              reason: `Approved ${cat} (${targetReq.start_date} to ${targetReq.end_date}): ${trimmedNote}`,
+              recordedAt: nowIso,
+            });
+          }
+
+          return { success: true, status: "approved", review_note: trimmedNote };
+        }
+      }
+
       const idempotencyKey =
         typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
-          : `${requestId}-approve-${Date.now()}`;
+          : `${cleanId}-approve-${Date.now()}`;
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         "Idempotency-Key": idempotencyKey,
@@ -411,9 +689,9 @@ export function useApproveLeave() {
         cache: "no-store",
         headers,
         body: JSON.stringify({
-          requestId,
+          requestId: cleanId,
           action: "approve",
-          reviewNote,
+          reviewNote: trimmedNote,
           idempotencyKey,
         }),
       });
@@ -426,7 +704,14 @@ export function useApproveLeave() {
       if (isDemoModeEnabled()) {
         const list = getDemoRequests();
         const updated = list.map((r) =>
-          r.id === requestId ? { ...r, status: "approved" as const, review_note: reviewNote } : r
+          r.id === cleanId
+            ? {
+                ...r,
+                status: "approved" as const,
+                review_note: trimmedNote,
+                reviewed_at: new Date().toISOString(),
+              }
+            : r
         );
         saveDemoRequests(updated);
       }
@@ -435,6 +720,7 @@ export function useApproveLeave() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
       queryClient.invalidateQueries({ queryKey: ["leave-balances"] });
+      queryClient.invalidateQueries({ queryKey: ["leave-ledger"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["attendance"] });
       toast.success("Leave approved successfully");
@@ -457,10 +743,35 @@ export function useRejectLeave() {
       requestId: string;
       reviewNote: string;
     }) => {
+      const cleanId = String(requestId || "").trim();
+      const trimmedNote = String(reviewNote || "").trim();
+      if (trimmedNote.length < 5) {
+        throw new Error("A decision note of at least 5 characters is strictly required.");
+      }
+
+      if (isDemoModeEnabled()) {
+        const list = getDemoRequests();
+        const existsInDemo = list.some((r) => r.id === cleanId);
+        if (existsInDemo || cleanId.startsWith("lr-")) {
+          const updated = list.map((r) =>
+            r.id === cleanId
+              ? {
+                  ...r,
+                  status: "rejected" as const,
+                  review_note: trimmedNote,
+                  reviewed_at: new Date().toISOString(),
+                }
+              : r
+          );
+          saveDemoRequests(updated);
+          return { success: true, status: "rejected", review_note: trimmedNote };
+        }
+      }
+
       const idempotencyKey =
         typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
-          : `${requestId}-reject-${Date.now()}`;
+          : `${cleanId}-reject-${Date.now()}`;
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         "Idempotency-Key": idempotencyKey,
@@ -479,9 +790,9 @@ export function useRejectLeave() {
         cache: "no-store",
         headers,
         body: JSON.stringify({
-          requestId,
+          requestId: cleanId,
           action: "reject",
-          reviewNote,
+          reviewNote: trimmedNote,
           idempotencyKey,
         }),
       });
@@ -494,7 +805,14 @@ export function useRejectLeave() {
       if (isDemoModeEnabled()) {
         const list = getDemoRequests();
         const updated = list.map((r) =>
-          r.id === requestId ? { ...r, status: "rejected" as const, review_note: reviewNote } : r
+          r.id === cleanId
+            ? {
+                ...r,
+                status: "rejected" as const,
+                review_note: trimmedNote,
+                reviewed_at: new Date().toISOString(),
+              }
+            : r
         );
         saveDemoRequests(updated);
       }
@@ -503,6 +821,7 @@ export function useRejectLeave() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
       queryClient.invalidateQueries({ queryKey: ["leave-balances"] });
+      queryClient.invalidateQueries({ queryKey: ["leave-ledger"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       toast.info("Leave request rejected");
     },
@@ -524,29 +843,95 @@ export function useCancelLeave() {
       requestId: string;
       reason?: string;
     }) => {
-      try {
-        await (supabase.rpc as any)("cancel_leave", {
-          p_request_id: requestId,
-          p_reason: reason,
-        });
-      } catch {}
-
       if (isDemoModeEnabled()) {
         const list = getDemoRequests();
-        const updated = list.map((r) => (r.id === requestId ? { ...r, status: "cancelled" as const } : r));
+        const targetReq = list.find((r) => r.id === requestId);
+        const nowIso = new Date().toISOString();
+        const wasApproved = targetReq?.status === "approved";
+
+        if (targetReq && !["pending", "approved"].includes(targetReq.status)) {
+          throw new Error(`Cannot cancel a leave request that is already ${targetReq.status}.`);
+        }
+
+        const updated = list.map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status: "cancelled" as const,
+                cancelled_at: nowIso,
+                review_note:
+                  wasApproved
+                    ? `${r.review_note ? `${r.review_note} | ` : ""}Approved earlier | Cancelled: ${
+                        reason || "Cancelled by employee"
+                      }`
+                    : reason || r.review_note,
+              }
+            : r
+        );
         saveDemoRequests(updated);
-        return { success: true, message: "Leave cancelled successfully" };
+
+        let reversedDays = 0;
+        if (wasApproved && targetReq) {
+          const cat = normalizeLeaveCategoryCode(targetReq.leave_types?.code);
+          reversedDays = Number(targetReq.total_days || 0);
+          appendDemoLedgerEntry({
+            dedupeKey: `leave_cancel_reversal:${requestId}`,
+            organizationId: targetReq.organization_id,
+            employeeId: targetReq.employee_id,
+            leaveTypeId: targetReq.leave_type_id,
+            leaveTypeCode: cat,
+            entryType: "cancellation_reversal",
+            delta: reversedDays,
+            balanceBefore: 0,
+            balanceAfter: 0,
+            requestId,
+            reason: `Cancelled ${cat} reversal (${targetReq.start_date} to ${targetReq.end_date}): ${
+              reason || "Cancelled by employee"
+            }`,
+            recordedAt: nowIso,
+          });
+        }
+
+        return {
+          success: true,
+          reversed_days: reversedDays,
+          message: "Leave cancelled successfully",
+        };
       }
-      return { success: true };
+
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+
+      const res = await fetch("/api/leave/requests", {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ requestId, reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to cancel leave request");
+      }
+      return data;
     },
-    onSuccess: (_data: any, vars: any) => {
+    onSuccess: (data: any, vars: any) => {
       queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
       queryClient.invalidateQueries({ queryKey: ["leave-balances"] });
+      queryClient.invalidateQueries({ queryKey: ["leave-ledger"] });
       queryClient.invalidateQueries({ queryKey: ["attendance"] });
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
-      toast.success("Leave cancelled successfully");
+      if (Number(data?.reversed_days || 0) > 0) {
+        toast.success(`Leave cancelled & ${data.reversed_days}d restored to balance`);
+      } else {
+        toast.success("Leave cancelled successfully");
+      }
 
-      // Non-blocking server-side notification trigger
       fetch("/api/leave/notify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -603,6 +988,7 @@ export function useHRAssignLeave() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["leave-requests"] });
       queryClient.invalidateQueries({ queryKey: ["leave-balances"] });
+      queryClient.invalidateQueries({ queryKey: ["leave-ledger"] });
       toast.success("Leave assigned successfully");
     },
     onError: (err: any) => {
@@ -627,20 +1013,55 @@ export function useHRAdjustBalance() {
       amount: number;
       reason: string;
     }) => {
+      if (isDemoModeEnabled()) {
+        const cachedTypes = (queryClient.getQueryData(["leave-types"]) as LeaveType[] | undefined) || [];
+        const lt =
+          cachedTypes.find((t) => t.id === leaveTypeId) ||
+          mockLeaveTypes.find((t) => t.id === leaveTypeId);
+        const cat = normalizeLeaveCategoryCode(lt?.code || "EL");
+        const nowIso = new Date().toISOString();
+        const key = `hr_adj_${employeeId}_${cat}_${Date.now()}`;
+        const item: DemoAdjustmentItem = {
+          id: key,
+          organization_id: "00000000-0000-0000-0000-000000000001",
+          employee_id: employeeId,
+          leave_type_id: leaveTypeId,
+          leave_type_code: cat,
+          amount: Number(amount),
+          reason,
+          adjusted_by: "hr-admin",
+          idempotency_key: key,
+          created_at: nowIso,
+        };
+        saveDemoAdjustments([item, ...getDemoAdjustments()]);
+        appendDemoLedgerEntry({
+          dedupeKey: key,
+          organizationId: item.organization_id,
+          employeeId,
+          leaveTypeId,
+          leaveTypeCode: cat,
+          entryType: "adjustment",
+          delta: Number(amount),
+          balanceBefore: 0,
+          balanceAfter: 0,
+          reason: `HR ${cat} adjustment: ${reason}`,
+          recordedAt: nowIso,
+        });
+        return { success: true };
+      }
+
       const { data, error } = await (supabase.rpc as any)("hr_adjust_balance", {
         p_employee_id: employeeId,
         p_leave_type_id: leaveTypeId,
         p_amount: amount,
         p_reason: reason,
       });
-      if (error && isDemoModeEnabled()) {
-        return { success: true };
-      }
       if (error) throw error;
       return data;
     },
     onSuccess: (_data: any, vars: any) => {
       queryClient.invalidateQueries({ queryKey: ["leave-balances"] });
+      queryClient.invalidateQueries({ queryKey: ["leave-ledger"] });
       toast.success("Leave balance adjusted successfully");
 
       fetch("/api/leave/notify", {
@@ -692,6 +1113,314 @@ export function useDeclareCompanyDayOff() {
     },
     onError: (err: any) => {
       toast.error(err.message || "Failed to declare company day off");
+    },
+  });
+}
+
+const POLICY_STORAGE_KEY = "remotehr_zenxea_policy_config";
+
+function readClientPolicyCache(): ZenXeaPolicyConfig | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(POLICY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    return mergeZenXeaPolicyConfig(DEFAULT_ZENXEA_POLICY_CONFIG, parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeClientPolicyCache(config: ZenXeaPolicyConfig) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(POLICY_STORAGE_KEY, JSON.stringify(config));
+  } catch {}
+}
+
+export function useZenXeaPolicyConfig() {
+  const supabase = createClient();
+  return useQuery<ZenXeaPolicyConfig>({
+    queryKey: ["zenxea-policy-config"],
+    queryFn: async () => {
+      const localCached = readClientPolicyCache();
+      if (isDemoModeEnabled()) {
+        return localCached || DEFAULT_ZENXEA_POLICY_CONFIG;
+      }
+
+      const headers: Record<string, string> = {};
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+      const res = await fetch("/api/leave/policy-settings", { headers, cache: "no-store" });
+      if (!res.ok) return localCached || DEFAULT_ZENXEA_POLICY_CONFIG;
+      const json = await res.json().catch(() => ({}));
+      const serverConfig = (json.config || DEFAULT_ZENXEA_POLICY_CONFIG) as ZenXeaPolicyConfig;
+
+      if (
+        localCached?.updatedAt &&
+        (!serverConfig.updatedAt || localCached.updatedAt > serverConfig.updatedAt)
+      ) {
+        return localCached;
+      }
+      return serverConfig;
+    },
+  });
+}
+
+export function useUpdateZenXeaPolicyConfig() {
+  const supabase = createClient();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (patch: Partial<ZenXeaPolicyConfig>) => {
+      const nextLocal = mergeZenXeaPolicyConfig(
+        readClientPolicyCache() || DEFAULT_ZENXEA_POLICY_CONFIG,
+        {
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        }
+      );
+
+      if (isDemoModeEnabled()) {
+        writeClientPolicyCache(nextLocal);
+        return nextLocal;
+      }
+
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+      const res = await fetch("/api/leave/policy-settings", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(patch),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = String(json.error || "");
+        if (/permission denied|audit_logs|schema cache|does not exist/i.test(errMsg)) {
+          writeClientPolicyCache(nextLocal);
+          return nextLocal;
+        }
+        throw new Error(json.error || "Failed to update Zen Xea policy rules");
+      }
+      const savedConfig = (json.config || nextLocal) as ZenXeaPolicyConfig;
+      writeClientPolicyCache(savedConfig);
+      return savedConfig;
+    },
+    onSuccess: (savedConfig) => {
+      queryClient.setQueryData(["zenxea-policy-config"], savedConfig);
+      queryClient.invalidateQueries({ queryKey: ["zenxea-policy-config"] });
+      queryClient.invalidateQueries({ queryKey: ["leave-balances"] });
+      queryClient.invalidateQueries({ queryKey: ["late-arrivals"] });
+    },
+    onError: (err: any) => {
+      toast.error(err.message || "Failed to update policy settings");
+    },
+  });
+}
+
+export function useLeaveLedger(employeeId?: string | null) {
+  const supabase = createClient();
+  const queryClient = useQueryClient();
+  return useQuery<LeaveLedgerRecord[]>({
+    queryKey: ["leave-ledger", employeeId || "self"],
+    queryFn: async () => {
+      if (isDemoModeEnabled()) {
+        const identity = await resolveDemoSessionIdentity(supabase);
+        const curYear = new Date().getFullYear();
+        const storedReqs = getDemoRequests();
+        const storedAdjs = getDemoAdjustments();
+        const storedLedger = getDemoLedger();
+
+        const targetEmpIds = new Set<string>();
+        if (employeeId) {
+          targetEmpIds.add(employeeId);
+        } else {
+          targetEmpIds.add(identity.userId);
+          for (const u of getStoredUsers()) {
+            if (u?.id) targetEmpIds.add(u.id);
+          }
+          for (const r of storedReqs) {
+            if (r.employee_id) targetEmpIds.add(r.employee_id);
+          }
+          for (const a of storedAdjs) {
+            if (a.employee_id) targetEmpIds.add(a.employee_id);
+          }
+        }
+
+        // Normalize legacy emp-* demo records to target employeeId when viewing self ledger
+        const normalizedReqs = storedReqs.map((r) =>
+          employeeId &&
+          employeeId === identity.userId &&
+          r.employee_id?.startsWith("emp-")
+            ? { ...r, employee_id: employeeId }
+            : r
+        );
+        const normalizedAdjs = storedAdjs.map((a) =>
+          employeeId &&
+          employeeId === identity.userId &&
+          a.employee_id?.startsWith("emp-")
+            ? { ...a, employee_id: employeeId }
+            : a
+        );
+        const normalizedExisting = storedLedger.map((e) =>
+          employeeId &&
+          employeeId === identity.userId &&
+          e.employeeId?.startsWith("emp-")
+            ? { ...e, employeeId }
+            : e
+        );
+
+        const baseBalances = Array.from(targetEmpIds).flatMap((empId) =>
+          mockLeaveTypes.map((lt) => ({
+            id: `bal-${empId}-${lt.code}`,
+            organization_id: "00000000-0000-0000-0000-000000000001",
+            employee_id: empId,
+            leave_type_id: lt.id,
+            allocated: 12,
+            carried_forward: 0,
+            adjusted: 0,
+            used: 0,
+            period_start: `${curYear}-01-01`,
+            leave_types: lt,
+          }))
+        );
+
+        return deriveLeaveLedgerFromState({
+          balances: baseBalances,
+          requests: normalizedReqs,
+          adjustments: normalizedAdjs,
+          existingEntries: normalizedExisting,
+          employeeId: employeeId || null,
+        });
+      }
+
+      const headers: Record<string, string> = {};
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+      const qs = employeeId ? `&employeeId=${encodeURIComponent(employeeId)}` : "";
+      const res = await fetch(`/api/leave/requests?view=ledger${qs}`, {
+        headers,
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => ({}));
+        if (Array.isArray(json.entries) && json.entries.length > 0) {
+          return json.entries as LeaveLedgerRecord[];
+        }
+      }
+
+      // Final client-side fallback using cached balances & requests if server ledger was restricted
+      const cachedBals =
+        (queryClient.getQueryData(["leave-balances", employeeId || null, employeeId ? "self" : "all", null]) as LeaveBalance[] | undefined) ||
+        (queryClient.getQueryData(["leave-balances", null, "all", null]) as LeaveBalance[] | undefined) ||
+        [];
+      const cachedReqs =
+        (queryClient.getQueryData(["leave-requests", "all", "all", null]) as LeaveRequest[] | undefined) ||
+        [];
+      if (cachedBals.length > 0 || cachedReqs.length > 0) {
+        return deriveLeaveLedgerFromState({
+          balances: cachedBals,
+          requests: cachedReqs,
+          employeeId: employeeId || null,
+        });
+      }
+      return [];
+    },
+  });
+}
+
+export interface LateArrivalsPayload {
+  local_month: string;
+  timezone: string;
+  grace_threshold_minutes: number;
+  monthly_grace_allowance: number;
+  grace_used_count: number;
+  grace_remaining: number;
+  auto_leave_deduction_enabled: boolean;
+  events: LateArrivalEventRecord[];
+}
+
+export function useLateArrivals(scope: "self" | "organization" = "self") {
+  const supabase = createClient();
+  return useQuery<LateArrivalsPayload | null>({
+    queryKey: ["late-arrivals", scope],
+    queryFn: async () => {
+      if (isDemoModeEnabled()) return null;
+      const headers: Record<string, string> = {};
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+      const res = await fetch(`/api/attendance/late-arrivals?scope=${scope}`, {
+        headers,
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as LateArrivalsPayload;
+    },
+  });
+}
+
+export function useReviewLateArrival() {
+  const supabase = createClient();
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (input: {
+      eventId: string;
+      hrReviewStatus: "pending" | "approved" | "excused" | "flagged";
+      hrReviewNotes: string;
+    }) => {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+      const res = await fetch("/api/attendance/late-arrivals", {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify(input),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || "Failed to save HR review");
+      }
+      return json;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["late-arrivals"] });
+      toast.success("HR review saved for late-arrival event");
+    },
+    onError: (err: any) => {
+      toast.error(err.message || "Failed to save HR review");
     },
   });
 }

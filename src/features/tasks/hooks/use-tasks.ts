@@ -229,16 +229,15 @@ export function useTasksData(enabled = true) {
             ? { Authorization: `Bearer ${session.access_token}` }
             : undefined;
 
-          const tasksResPromise = supabase
-            .from("tasks")
-            .select(
-              "id, organization_id, project_id, parent_task_id, title, description, creator_id, assignee_id, status, priority, due_date, estimated_minutes, started_at, completed_at, cancelled_at, created_at, updated_at, task_type_id, recurrence_id, auto_due_suggested, project:projects(id, name, code)"
-            )
-            .order("created_at", { ascending: false });
+          const tasksResPromise = isDemoModeEnabled()
+            ? Promise.resolve({ data: [], error: null } as any)
+            : supabase
+                .from("tasks")
+                .select("*")
+                .order("created_at", { ascending: false });
 
           const [
             tasksResAttempt,
-            projectsResAttempt,
             projectsApiRes,
             assigneesApiRes,
             departmentsRes,
@@ -246,10 +245,6 @@ export function useTasksData(enabled = true) {
             recurrencesRes,
           ] = await Promise.all([
             tasksResPromise,
-            supabase
-              .from("projects")
-              .select("id, organization_id, department_id, name, code, description, status, created_by, created_at")
-              .order("name", { ascending: true }),
             fetch("/api/tasks/projects", {
               cache: "no-store",
               headers: authHeaders,
@@ -262,43 +257,26 @@ export function useTasksData(enabled = true) {
             })
               .then(async (r) => (r.ok ? await r.json() : null))
               .catch(() => null),
-            supabase
-              .from("departments")
-              .select("id, name, code")
-              .order("name", { ascending: true }),
+            isDemoModeEnabled()
+              ? Promise.resolve({ data: [], error: null } as any)
+              : (async () => {
+                  try {
+                    return await supabase
+                      .from("departments")
+                      .select("id, name, code")
+                      .order("name", { ascending: true });
+                  } catch {
+                    return { data: [], error: null };
+                  }
+                })(),
             fetch("/api/tasks/types").then((r) => (r.ok ? r.json() : { types: [] })).catch(() => ({ types: [] })),
             fetch("/api/tasks/recurrences").then((r) => (r.ok ? r.json() : { recurrences: [] })).catch(() => ({ recurrences: [] })),
           ]);
 
-          let finalTasksRes = tasksResAttempt;
-          if (tasksResAttempt?.error) {
-            finalTasksRes = await supabase
-              .from("tasks")
-              .select(
-                "id, organization_id, project_id, parent_task_id, title, description, creator_id, assignee_id, status, priority, due_date, estimated_minutes, started_at, completed_at, cancelled_at, created_at, updated_at"
-              )
-              .order("created_at", { ascending: false });
-            if (finalTasksRes?.error) {
-              finalTasksRes = await supabase
-                .from("tasks")
-                .select("*")
-                .order("created_at", { ascending: false });
-            }
-          }
-
-          let projectsRes = projectsResAttempt;
-          if (projectsResAttempt?.error) {
-            projectsRes = await supabase
-              .from("projects")
-              .select("*")
-              .order("name", { ascending: true });
-            if (projectsRes?.error) {
-              projectsRes = await supabase
-                .from("projects")
-                .select("id, name, code, status, created_at")
-                .order("name", { ascending: true });
-            }
-          }
+          const finalTasksRes = tasksResAttempt;
+          const projectsRes = Array.isArray(projectsApiRes?.projects)
+            ? { data: projectsApiRes.projects, error: null }
+            : { data: [], error: null };
 
           if (Array.isArray(assigneesApiRes?.assignees)) {
             employeesData = sanitizeAndDedupeAssignees(assigneesApiRes.assignees, {
@@ -307,44 +285,35 @@ export function useTasksData(enabled = true) {
               fullName: currentUserMetaName,
             });
           } else {
-            // Direct org-scoped browser fallback when /api/tasks/assignees is unavailable (never demo-store mocks)
-            const selfMemberRes = currentUser?.id
-              ? await supabase
-                  .from("organization_members")
-                  .select("organization_id, role")
-                  .eq("user_id", currentUser.id)
-                  .eq("status", "active")
-                  .maybeSingle()
-              : { data: null, error: null };
-
+            // Direct org-scoped browser fallback when /api/tasks/assignees is unavailable
             const callerOrgId: string | null =
-              (selfMemberRes?.data as any)?.organization_id ||
               (currentUser?.app_metadata?.organization_id as string | undefined) ||
               (currentUser?.user_metadata?.organization_id as string | undefined) ||
               null;
 
             let empQuery = supabase
               .from("employees")
-              .select("id, full_name, email, manager_id, status")
+              .select("*")
               .eq("status", "active")
               .order("full_name", { ascending: true });
             if (callerOrgId) {
               empQuery = empQuery.eq("organization_id", callerOrgId);
             }
 
-            let membersQuery = supabase
-              .from("organization_members")
-              .select("user_id, role")
-              .eq("status", "active");
-            if (callerOrgId) {
-              membersQuery = membersQuery.eq("organization_id", callerOrgId);
-            }
-
-            const [employeesRes, membersRes] = await Promise.all([empQuery, membersQuery]);
+            const [employeesRes, rolesRes] = await Promise.all([
+              empQuery,
+              (async () => {
+                try {
+                  return await supabase.from("user_roles").select("user_id, role");
+                } catch {
+                  return { data: null };
+                }
+              })(),
+            ]);
 
             const roleMap = new Map<string, string>();
-            if (membersRes?.data) {
-              for (const m of membersRes.data as any[]) {
+            if (rolesRes?.data) {
+              for (const m of rolesRes.data as any[]) {
                 if (m?.user_id && m?.role) {
                   roleMap.set(m.user_id, String(m.role).toLowerCase());
                 }

@@ -72,8 +72,8 @@ export async function requireApprovedUser(
     "employee"
   ).toLowerCase() as EmployeeRole;
 
-  // 1. Super Admin is exempt. HR, Manager, and Employee must be approved.
-  if (role === "admin") {
+  // 1. Admin and HR are exempt from onboarding blocking.
+  if (role === "admin" || role === "hr") {
     return { user, role, userId: user.id, supabase };
   }
 
@@ -86,25 +86,38 @@ export async function requireApprovedUser(
   try {
     const dbClient: any = isSupabaseAdminConfigured() ? supabaseAdmin : supabase;
     const [onbRes, empRes] = await Promise.all([
-      dbClient
-        .from("onboarding_profiles")
-        .select("status")
-        .eq("user_id", user.id)
-        .maybeSingle(),
-      dbClient
-        .from("employees")
-        .select("status, onboarding_completed")
-        .eq("id", user.id)
-        .maybeSingle(),
+      (async () => {
+        try {
+          return await dbClient
+            .from("onboarding_profiles")
+            .select("status")
+            .eq("user_id", user.id)
+            .maybeSingle();
+        } catch (e: any) {
+          return { data: null, error: e };
+        }
+      })(),
+      (async () => {
+        try {
+          return await dbClient
+            .from("employees")
+            .select("*")
+            .eq("id", user.id)
+            .maybeSingle();
+        } catch (e: any) {
+          return { data: null, error: e };
+        }
+      })(),
     ]);
 
-    const profStatus = (onbRes.data?.status || "").toLowerCase();
-    const empStatus = (empRes.data?.status || "").toLowerCase();
+    const profStatus = (onbRes?.data?.status || "").toLowerCase();
+    const empStatus = (empRes?.data?.status || "").toLowerCase();
     const onbTableMissing = Boolean(
-      onbRes.error &&
+      onbRes?.error &&
         (onbRes.error.code === "PGRST205" ||
           onbRes.error.code === "42P01" ||
-          /could not find the table|does not exist/i.test(onbRes.error.message || ""))
+          onbRes.error.code === "42501" ||
+          /could not find the table|does not exist|permission denied/i.test(onbRes.error.message || ""))
     );
 
     if ((profStatus === "approved" || onbTableMissing) && empStatus === "active") {

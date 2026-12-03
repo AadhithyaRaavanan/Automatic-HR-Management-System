@@ -83,7 +83,7 @@ export async function getOnboardingGate(
         .maybeSingle(),
       (supabaseAdmin as any)
         .from("employees")
-        .select("status, onboarding_completed")
+        .select("*")
         .eq("id", userId)
         .maybeSingle(),
     ]);

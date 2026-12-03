@@ -42,12 +42,24 @@ export function useCheckIn() {
       return data;
     },
     onSuccess: (data: any) => {
+      const late = data?.late_arrival;
+      let extraDesc = `Punch recorded authoritatively at ${new Date(
+        data?.check_in_at || Date.now()
+      ).toLocaleTimeString()}`;
+
+      if (late?.result === "grace_used") {
+        extraDesc += ` • Late ${late.minutes_late}m — Grace Used (${late.grace_occurrence_number}/${late.monthly_grace_allowance} in ${late.local_month})`;
+      } else if (late?.result === "hr_review") {
+        extraDesc += ` • Late ${late.minutes_late}m — HR Review flagged (#${late.grace_occurrence_number} this month; no leave auto-deducted)`;
+      } else if (late?.result === "immediate_exception") {
+        extraDesc += ` • Late ${late.minutes_late}m — Immediate Late-Arrival Exception (no leave auto-deducted)`;
+      }
+
       toast.success("Checked in successfully!", {
-        description: `Punch recorded authoritatively at ${new Date(
-          data?.check_in_at || Date.now()
-        ).toLocaleTimeString()}`,
+        description: extraDesc,
       });
       queryClient.invalidateQueries({ queryKey: ["attendance"] });
+      queryClient.invalidateQueries({ queryKey: ["late-arrivals"] });
     },
     onError: (err: Error) => {
       toast.error(err.message || "Failed to check in");
