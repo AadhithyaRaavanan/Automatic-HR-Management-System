@@ -13,7 +13,7 @@ import {
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getStoredUsers } from "@/lib/storage/demo-store";
-import { deduplicateLeaveBalances } from "../leave-balances";
+import { deduplicateLeaveBalances, deduplicateLeaveTypes } from "../leave-balances";
 import {
   DEFAULT_ZENXEA_POLICY_CONFIG,
   mergeZenXeaPolicyConfig,
@@ -72,14 +72,18 @@ export function useLeaveTypes() {
         .eq("is_active", true)
         .order("name");
       if (!error && Array.isArray(data) && data.length > 0) {
-        return data as LeaveType[];
+        return deduplicateLeaveTypes(data as LeaveType[], {
+          filterUnconfiguredUnpaid: false,
+        });
       }
       const apiRes = await fetchLeaveView<{ leaveTypes?: LeaveType[] }>(
         supabase,
         "view=types"
       );
       if (Array.isArray(apiRes?.leaveTypes) && apiRes.leaveTypes.length > 0) {
-        return apiRes.leaveTypes;
+        return deduplicateLeaveTypes(apiRes.leaveTypes, {
+          filterUnconfiguredUnpaid: false,
+        });
       }
       if (error) {
         if (

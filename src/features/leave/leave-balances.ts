@@ -1,4 +1,5 @@
-import type { LeaveBalance } from "./types";
+import type { LeaveBalance, LeavePolicy, LeaveType } from "./types";
+import { normalizeLeaveCategoryCode } from "./zenxea-leave-engine";
 
 function getTodayIsoInKolkata(referenceDate?: string): string {
   if (referenceDate) return referenceDate;
@@ -91,4 +92,162 @@ export function deduplicateLeaveBalances(
   }
 
   return Array.from(chosenByType.values());
+}
+
+const CANONICAL_LEAVE_NAMES: Record<"CL" | "EL" | "SL", string> = {
+  CL: "Casual Leave",
+  EL: "Earned Leave",
+  SL: "Sick Leave",
+};
+
+/**
+ * Resolves a leave type's code and display name to a canonical category key
+ * (`CL`, `EL`, `SL`, `UNPAID`, or normalized code).
+ * Aliases such as `"Privilege Leave"` / `"PL"` normalize to `"EL"`.
+ */
+export function resolveCanonicalLeaveCategory(
+  code?: string | null,
+  name?: string | null
+): string {
+  const byCode = normalizeLeaveCategoryCode(code);
+  if (byCode === "EL" || byCode === "CL" || byCode === "SL") {
+    return byCode;
+  }
+  const cleanName = String(name || "").trim().toUpperCase();
+  if (
+    cleanName.includes("EARNED") ||
+    cleanName.includes("PRIVILEGE") ||
+    cleanName === "EL" ||
+    cleanName === "PL"
+  ) {
+    return "EL";
+  }
+  if (cleanName.includes("CASUAL") || cleanName === "CL") {
+    return "CL";
+  }
+  if (
+    cleanName.includes("SICK") ||
+    cleanName.includes("MEDICAL") ||
+    cleanName === "SL"
+  ) {
+    return "SL";
+  }
+  if (
+    byCode === "UNPAID" ||
+    byCode === "LWP" ||
+    byCode === "UL" ||
+    cleanName.includes("UNPAID") ||
+    cleanName.includes("LOSS OF PAY") ||
+    cleanName.includes("WITHOUT PAY")
+  ) {
+    return "UNPAID";
+  }
+  return byCode;
+}
+
+export interface DeduplicateLeaveTypesOptions {
+  balances?: LeaveBalance[];
+  policies?: LeavePolicy[];
+  organizationId?: string | null;
+  unpaidLeaveEnabled?: boolean;
+  filterUnconfiguredUnpaid?: boolean;
+}
+
+/**
+ * Deduplicates leave types by canonical category (`CL`, `EL`, `SL`, ...),
+ * normalizes aliases like `"Privilege Leave"` -> `"Earned Leave (EL)"`,
+ * prefers records linked to an employee's existing balance or org, and omits
+ * unconfigured `"Unpaid Leave"` unless explicitly enabled by policy.
+ */
+export function deduplicateLeaveTypes(
+  leaveTypes: LeaveType[],
+  options: DeduplicateLeaveTypesOptions = {}
+): LeaveType[] {
+  if (!Array.isArray(leaveTypes) || leaveTypes.length === 0) return [];
+
+  const {
+    balances = [],
+    policies = [],
+    organizationId = null,
+    unpaidLeaveEnabled = false,
+    filterUnconfiguredUnpaid = true,
+  } = options;
+
+  const balanceTypeIds = new Set(balances.map((b) => b.leave_type_id).filter(Boolean));
+  const enabledPolicyTypeIds = new Set(
+    policies
+      .filter((p) => Number(p.yearly_quota || 0) > 0)
+      .map((p) => p.leave_type_id)
+      .filter(Boolean)
+  );
+  const allPolicyTypeIds = new Set(policies.map((p) => p.leave_type_id).filter(Boolean));
+
+  const scoreCandidate = (lt: LeaveType, canonical: string): number => {
+    let score = 0;
+    if (balanceTypeIds.has(lt.id)) score += 1000;
+    if (organizationId && lt.organization_id === organizationId) score += 200;
+    if (allPolicyTypeIds.has(lt.id)) score += 50;
+    if (String(lt.code || "").trim().toUpperCase() === canonical) score += 20;
+    if (
+      canonical === "EL" &&
+      String(lt.name || "").trim().toLowerCase().includes("earned")
+    ) {
+      score += 10;
+    }
+    if (lt.is_paid !== false) score += 2;
+    return score;
+  };
+
+  const chosen = new Map<string, { item: LeaveType; score: number }>();
+
+  for (const lt of leaveTypes) {
+    if (!lt || lt.is_active === false) continue;
+
+    const canonical = resolveCanonicalLeaveCategory(lt.code, lt.name);
+    const isUnpaidCategory =
+      canonical === "UNPAID" ||
+      (lt.is_paid === false && !["EL", "CL", "SL"].includes(canonical));
+
+    if (
+      filterUnconfiguredUnpaid &&
+      isUnpaidCategory &&
+      !unpaidLeaveEnabled &&
+      !enabledPolicyTypeIds.has(lt.id)
+    ) {
+      continue;
+    }
+
+    const normalizedName =
+      canonical === "CL" || canonical === "EL" || canonical === "SL"
+        ? CANONICAL_LEAVE_NAMES[canonical]
+        : String(lt.name || canonical).trim();
+
+    const normalizedItem: LeaveType = {
+      ...lt,
+      code: canonical,
+      name: normalizedName,
+    };
+
+    const score = scoreCandidate(lt, canonical);
+    const prev = chosen.get(canonical);
+    if (!prev || score > prev.score) {
+      chosen.set(canonical, { item: normalizedItem, score });
+    }
+  }
+
+  const orderRank = (code: string) => {
+    if (code === "CL") return 0;
+    if (code === "EL") return 1;
+    if (code === "SL") return 2;
+    return 3;
+  };
+
+  return Array.from(chosen.values())
+    .map((v) => v.item)
+    .sort((a, b) => {
+      const ra = orderRank(a.code);
+      const rb = orderRank(b.code);
+      if (ra !== rb) return ra - rb;
+      return a.name.localeCompare(b.name);
+    });
 }

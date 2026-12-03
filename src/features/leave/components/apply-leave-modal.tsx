@@ -22,6 +22,7 @@ import {
   evaluateLeaveApplication,
   normalizeLeaveCategoryCode,
 } from "../zenxea-leave-engine";
+import { deduplicateLeaveTypes } from "../leave-balances";
 
 interface ApplyLeaveModalProps {
   open: boolean;
@@ -31,7 +32,7 @@ interface ApplyLeaveModalProps {
 export function ApplyLeaveModal({ open, onOpenChange }: ApplyLeaveModalProps) {
   const supabase = React.useMemo(() => createClient(), []);
   const { userId, organizationId, timezone } = useAppSession();
-  const { data: leaveTypes = [] } = useLeaveTypes();
+  const { data: rawLeaveTypes = [] } = useLeaveTypes();
   const { data: balances = [] } = useLeaveBalances(userId || undefined, {
     selfOnly: true,
     organizationId,
@@ -43,6 +44,17 @@ export function ApplyLeaveModal({ open, onOpenChange }: ApplyLeaveModalProps) {
   });
   const { data: policyConfig = DEFAULT_ZENXEA_POLICY_CONFIG } = useZenXeaPolicyConfig();
   const requestLeaveMutation = useRequestLeave();
+
+  const leaveTypes = React.useMemo(
+    () =>
+      deduplicateLeaveTypes(rawLeaveTypes, {
+        balances,
+        policies,
+        organizationId,
+        unpaidLeaveEnabled: Boolean((policyConfig as any)?.unpaidLeaveEnabled),
+      }),
+    [rawLeaveTypes, balances, policies, organizationId, policyConfig]
+  );
 
   const [leaveTypeId, setLeaveTypeId] = React.useState<string>("");
   const [startDate, setStartDate] = React.useState<string>(format(new Date(), "yyyy-MM-dd"));
@@ -87,9 +99,12 @@ export function ApplyLeaveModal({ open, onOpenChange }: ApplyLeaveModalProps) {
     }
   }, [supabase, userId, open]);
 
-  // Select first leave type by default (prefer EL, CL, SL)
+  // Select first leave type by default (prefer EL, CL, SL) and keep selection valid after deduplication
   React.useEffect(() => {
-    if (leaveTypes.length > 0 && !leaveTypeId) {
+    if (
+      leaveTypes.length > 0 &&
+      (!leaveTypeId || !leaveTypes.some((t) => t.id === leaveTypeId))
+    ) {
       const preferred =
         leaveTypes.find((t) => ["EL", "CL", "SL", "PL"].includes(t.code)) || leaveTypes[0];
       setLeaveTypeId(preferred.id);
