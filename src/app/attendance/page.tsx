@@ -125,6 +125,7 @@ function AttendanceCalendarContent() {
   const accessibleEmployeesRef = React.useRef(accessibleEmployees);
   accessibleEmployeesRef.current = accessibleEmployees;
   const [loading, setLoading] = React.useState(true);
+  const [calendarError, setCalendarError] = React.useState<string | null>(null);
   const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
   const [selectedDayKey, setSelectedDayKey] = React.useState<string>(() =>
     getEmployeeWorkDate(timezone || "Asia/Kolkata")
@@ -136,6 +137,7 @@ function AttendanceCalendarContent() {
     const seq = ++requestSeqRef.current;
     if (!silent) {
       setLoading(true);
+      setCalendarError(null);
       if (selectedEmployeeId) {
         const matched = accessibleEmployeesRef.current.find((e) => e.id === selectedEmployeeId);
         if (matched) {
@@ -176,6 +178,7 @@ function AttendanceCalendarContent() {
         cache: "no-store",
       });
       if (res.ok) {
+        setCalendarError(null);
         const calData = await res.json();
         if (seq !== requestSeqRef.current) return;
         if (calData.targetEmployee) {
@@ -208,9 +211,17 @@ function AttendanceCalendarContent() {
             setSelectedDayKey(serverTodayKeyInfo);
           }
         }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        if (seq !== requestSeqRef.current) return;
+        setCalendarError(
+          `Attendance API error (${res.status}): ${errBody?.error || res.statusText || "Request failed"}`
+        );
       }
-    } catch {
-      // fallback
+    } catch (err: any) {
+      if (seq === requestSeqRef.current) {
+        setCalendarError(`Attendance fetch error: ${err?.message || "Network error"}`);
+      }
     }
     if (seq !== requestSeqRef.current) return;
 
@@ -721,6 +732,14 @@ function AttendanceCalendarContent() {
           </div>
         </div>
       </section>
+
+      {/* API Error Banner (if any) */}
+      {calendarError && (
+        <div className="p-3 rounded-[14px] bg-red-50 border border-red-200 text-xs text-red-700 font-medium flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{calendarError}</span>
+        </div>
+      )}
 
       {/* Target Employee Banner if viewing someone else */}
       {targetEmployee && selectedEmployeeId && selectedEmployeeId !== userId && (
