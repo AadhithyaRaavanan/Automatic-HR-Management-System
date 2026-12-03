@@ -293,6 +293,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
       job_title_id: emp.job_title_id || "",
       work_mode: emp.work_mode || "remote",
       manager_id: emp.manager_id || "",
+      role: emp.role || "employee",
       timezone: emp.timezone || "Asia/Kolkata",
       work_target_minutes: emp.work_target_minutes || 480,
       status: emp.status || "active",
@@ -1290,6 +1291,23 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                     required
                   />
                 </div>
+
+                {isAdmin && (
+                  <div>
+                    <label className="block font-semibold text-text-secondary mb-1">System Role</label>
+                    <select
+                      value={formData.role || "employee"}
+                      onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-card-subtle border border-border-light text-text-primary"
+                    >
+                      <option value="employee">Employee</option>
+                      <option value="team_lead">Team Lead</option>
+                      <option value="manager">Manager</option>
+                      <option value="hr">HR</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </div>
+                )}
 
                 <div>
                   <label className="block font-semibold text-text-secondary mb-1">Employment Category</label>

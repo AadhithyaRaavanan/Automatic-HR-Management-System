@@ -443,6 +443,33 @@ export async function PATCH(
     const effectiveJobTitleInput =
       body.job_title_id !== undefined ? body.job_title_id : body.jobTitleId;
 
+    const ALLOWED_ROLES = new Set(["employee", "team_lead", "manager", "hr", "admin"]);
+    let resolvedNextRole: string | null = null;
+    if (body.role !== undefined) {
+      const normalizedRole = String(body.role || "").trim().toLowerCase();
+      if (!ALLOWED_ROLES.has(normalizedRole)) {
+        return NextResponse.json({ error: "Invalid role value." }, { status: 400 });
+      }
+      if (normalizedRole !== String(emp.role || "employee").toLowerCase()) {
+        if (authResult.context.role !== "admin") {
+          return NextResponse.json(
+            { error: "Forbidden: Only Admins can change employee roles." },
+            { status: 403 }
+          );
+        }
+        if (targetUserId === authResult.context.userId && normalizedRole !== "admin") {
+          return NextResponse.json(
+            { error: "You cannot demote your own Admin role." },
+            { status: 400 }
+          );
+        }
+        empUpdates.role = normalizedRole;
+        memberUpdates.role = normalizedRole;
+        shouldSyncMembership = true;
+        resolvedNextRole = normalizedRole;
+      }
+    }
+
     if (body.full_name !== undefined) empUpdates.full_name = body.full_name.trim();
     if (effectiveDeptInput !== undefined) {
       empUpdates.department_id = effectiveDeptInput || null;
@@ -509,6 +536,28 @@ export async function PATCH(
       }
     }
 
+    if (resolvedNextRole) {
+      try {
+        const { data: authUserRes } = await adminClient.auth.admin.getUserById(targetUserId);
+        const existingAppMeta = authUserRes?.user?.app_metadata || {};
+        const existingUserMeta = authUserRes?.user?.user_metadata || {};
+        await adminClient.auth.admin.updateUserById(targetUserId, {
+          app_metadata: {
+            ...existingAppMeta,
+            role: resolvedNextRole,
+            user_role: resolvedNextRole,
+          },
+          user_metadata: {
+            ...existingUserMeta,
+            role: resolvedNextRole,
+            user_role: resolvedNextRole,
+          },
+        });
+      } catch (metaErr) {
+        console.warn("[PATCH /api/employees/[id]] Auth metadata role sync warning:", metaErr);
+      }
+    }
+
     if (effectiveDeptInput !== undefined) {
       await clearStaleDepartmentHeadReferences({
         adminClient,
@@ -548,6 +597,7 @@ export async function PATCH(
 
     // Check for designation or department change to automatically append to Career Timeline
     if (
+      resolvedNextRole ||
       (body.job_title_id && body.job_title_id !== emp.job_title_id) ||
       (body.department_id && body.department_id !== emp.department_id)
     ) {
@@ -555,8 +605,10 @@ export async function PATCH(
       timeline.unshift({
         id: `car-${Date.now()}`,
         effective_date: new Date().toISOString().slice(0, 10),
-        event_type: "Role / Department Updated",
-        notes: `Parameters adjusted by HR Admin (${authResult.context.email || "Admin"}).`,
+        event_type: resolvedNextRole ? "System Role Updated" : "Role / Department Updated",
+        notes: resolvedNextRole
+          ? `Role changed from ${emp.role || "employee"} to ${resolvedNextRole} by ${authResult.context.email || "Admin"}.`
+          : `Parameters adjusted by HR Admin (${authResult.context.email || "Admin"}).`,
         created_at: new Date().toISOString(),
       });
       edu.career_timeline = timeline;
