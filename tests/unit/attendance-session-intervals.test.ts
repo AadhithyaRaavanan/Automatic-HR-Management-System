@@ -113,9 +113,14 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
             }),
           };
         }
+        if (table === "attendance_policies") {
+          const chain: any = { eq: () => chain, order: () => chain, limit: () => chain, maybeSingle: async () => ({ data: null }) };
+          return { select: () => chain };
+        }
         if (table === "holidays" || table === "attendance_days") {
           const chain: any = {
             eq: () => chain,
+            in: () => chain,
             gte: () => chain,
             lte: async () => ({ data: [], error: null }),
           };
@@ -127,6 +132,7 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
               const state: any = { isOpenQuery: false };
               const chain: any = {
                 eq: () => chain,
+                in: () => chain,
                 gte: () => chain,
                 lte: () => chain,
                 is: (_col: string, val: any) => {

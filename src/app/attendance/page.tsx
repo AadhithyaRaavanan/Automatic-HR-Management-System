@@ -92,7 +92,7 @@ const MONTH_NAMES = [
 ];
 
 function AttendanceCalendarContent() {
-  const { userId, userRole, timezone } = useAppSession();
+  const { userId, userRole, timezone, organizationId } = useAppSession();
   const attendanceCtx = useOptionalAttendanceContext();
   const supabase = React.useMemo(() => createClient(), []);
   const now = new Date();
@@ -122,8 +122,9 @@ function AttendanceCalendarContent() {
   }>({ days: [], sessions: [], liveSessions: [], holidays: [], birthdays: [] });
   const hasSyncedServerMonthRef = React.useRef(false);
   const requestSeqRef = React.useRef(0);
-  const accessibleEmployeesRef = React.useRef(accessibleEmployees);
-  accessibleEmployeesRef.current = accessibleEmployees;
+  const inFlightRef = React.useRef(false);
+  const selectionKey = JSON.stringify([organizationId, selectedEmployeeId, selectedYear, selectedMonth]);
+  const [loadedSelection, setLoadedSelection] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [calendarError, setCalendarError] = React.useState<string | null>(null);
   const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
@@ -134,26 +135,12 @@ function AttendanceCalendarContent() {
   const submitRegularizationMutation = useSubmitRegularization();
 
   const loadMonthData = React.useCallback(async (silent = false) => {
+    if (silent && inFlightRef.current) return;
+    inFlightRef.current = true;
     const seq = ++requestSeqRef.current;
     if (!silent) {
       setLoading(true);
       setCalendarError(null);
-      if (selectedEmployeeId) {
-        const matched = accessibleEmployeesRef.current.find((e) => e.id === selectedEmployeeId);
-        if (matched) {
-          setTargetEmployee((prev: any) =>
-            prev?.id === matched.id
-              ? prev
-              : {
-                  id: matched.id,
-                  full_name: matched.full_name,
-                  email: matched.email,
-                  department: matched.department || "General",
-                  job_title: matched.job_title || "Employee",
-                }
-          );
-        }
-      }
     }
     let daysList: any[] = [];
     let sessList: any[] = [];
@@ -176,11 +163,13 @@ function AttendanceCalendarContent() {
 
       const res = await fetch(`/api/attendance/calendar?${qParams.toString()}`, {
         cache: "no-store",
+        headers: organizationId ? { "x-organization-id": organizationId } : undefined,
       });
       if (res.ok) {
-        setCalendarError(null);
         const calData = await res.json();
         if (seq !== requestSeqRef.current) return;
+        setCalendarError(null);
+        setLoadedSelection(selectionKey);
         if (calData.targetEmployee) {
           setTargetEmployee(calData.targetEmployee);
         }
@@ -242,14 +231,17 @@ function AttendanceCalendarContent() {
         ? prev
         : `${selectedYear}-${String(selectedMonth).padStart(2, "0")}-01`
     );
-    if (!silent) setLoading(false);
-  }, [selectedYear, selectedMonth, selectedEmployeeId]);
+    inFlightRef.current = false;
+    setLoading(false);
+  }, [selectedYear, selectedMonth, selectedEmployeeId, organizationId, selectionKey]);
 
   React.useEffect(() => {
     loadMonthData();
     const handleStorageChange = () => loadMonthData(true);
     window.addEventListener("remotehr_storage_change", handleStorageChange);
     return () => {
+      requestSeqRef.current++;
+      inFlightRef.current = false;
       window.removeEventListener("remotehr_storage_change", handleStorageChange);
     };
   }, [loadMonthData]);
@@ -264,8 +256,9 @@ function AttendanceCalendarContent() {
     userRole === "hr" ||
     rawCalendarPayload.callerRole === "admin" ||
     rawCalendarPayload.callerRole === "hr";
-  const monitoredEmployeeId = targetEmployee?.id || selectedEmployeeId || userId;
+  const monitoredEmployeeId = selectedEmployeeId || userId;
   const isViewingSelf = !selectedEmployeeId || selectedEmployeeId === userId;
+  const canMonitor = isViewingSelf || isAdminOrHr || userRole === "manager" || rawCalendarPayload.callerRole === "manager";
   const activeDashboardSession = isViewingSelf ? attendanceCtx?.activeSession || null : null;
 
   const hasAnyOpenSession = React.useMemo(() => {
@@ -275,17 +268,17 @@ function AttendanceCalendarContent() {
   }, [activeDashboardSession, rawCalendarPayload.liveSessions, rawCalendarPayload.sessions]);
 
   React.useEffect(() => {
-    if (!hasAnyOpenSession && !isAdminOrHr) return;
+    if (!hasAnyOpenSession && !canMonitor) return;
     setNowMs(Date.now());
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 1_000);
     return () => clearInterval(timer);
-  }, [hasAnyOpenSession, isAdminOrHr]);
+  }, [hasAnyOpenSession, canMonitor]);
 
-  // Live HR/Admin monitoring: silent 10s poll (paused when hidden) + Supabase Realtime
+  // Live attendance: silent 10s poll (paused when hidden) + Supabase Realtime
   React.useEffect(() => {
-    if (!isAdminOrHr || !monitoredEmployeeId) return;
+    if (!canMonitor || !monitoredEmployeeId) return;
 
     const refreshQuietly = () => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -319,7 +312,7 @@ function AttendanceCalendarContent() {
       document.removeEventListener("visibilitychange", onVisibility);
       supabase.removeChannel(channel);
     };
-  }, [isAdminOrHr, monitoredEmployeeId, loadMonthData, supabase]);
+  }, [canMonitor, monitoredEmployeeId, loadMonthData, supabase]);
 
   const monthDays: CalendarDayRow[] = React.useMemo(() => {
     const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
@@ -365,9 +358,11 @@ function AttendanceCalendarContent() {
 
     if (isDemoModeEnabled()) {
       for (const d of getStoredAttendanceDays()) {
+        if (d.employee_id !== monitoredEmployeeId) continue;
         if (!daysMap.has(d.work_date)) daysMap.set(d.work_date, d);
       }
       for (const s of getStoredAttendanceSessions()) {
+        if (s.employee_id !== monitoredEmployeeId) continue;
         const dateKey = resolveSessionDateKey(s, effectiveTz, shiftStart, shiftEnd);
         const list = sessByDate.get(dateKey) || [];
         if (!list.some((existing) => existing.id === s.id)) {
@@ -434,6 +429,7 @@ function AttendanceCalendarContent() {
   }, [
     selectedYear,
     selectedMonth,
+    monitoredEmployeeId,
     rawCalendarPayload,
     activeDashboardSession,
     attendanceCtx?.data?.sessions,
@@ -558,7 +554,7 @@ function AttendanceCalendarContent() {
         time: sess.checkIn,
         ms: Number.isFinite(inMs) ? inMs : 0,
         kind: "check_in",
-        label: "Logged In / Checked In",
+        label: "Checked In",
         detail: `Source: ${sess.source}`,
         isActive: !sess.checkOut && !activeBreak,
       });
@@ -737,10 +733,13 @@ function AttendanceCalendarContent() {
       {calendarError && (
         <div className="p-3 rounded-[14px] bg-red-50 border border-red-200 text-xs text-red-700 font-medium flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{calendarError}</span>
+          <span role="alert">{calendarError}</span>
+          <button type="button" className="underline" onClick={() => loadMonthData()}>Retry</button>
         </div>
       )}
 
+      {loading && <p role="status">Loading attendance...</p>}
+      {!loading && !calendarError && loadedSelection === selectionKey && <>
       {/* Target Employee Banner if viewing someone else */}
       {targetEmployee && selectedEmployeeId && selectedEmployeeId !== userId && (
         <div className="p-3 rounded-[14px] bg-white border border-[#E6E6E6] flex items-center justify-between text-xs">
@@ -787,8 +786,8 @@ function AttendanceCalendarContent() {
         />
       </div>
 
-      {/* HR / Admin Live Activity & Break Timeline */}
-      {isAdminOrHr && (
+      {/* Live Activity & Break Timeline */}
+      {canMonitor && (
         <BentoCard
           title="Live Activity & Break Timeline"
           subtitle={`Monitoring ${targetEmployee?.full_name || "employee"} • ${effectiveTz} (${liveMonitor.liveDateStr})`}
@@ -912,7 +911,7 @@ function AttendanceCalendarContent() {
               </div>
             ) : (
               <div className="p-4 rounded-xl bg-[#F5F5F5]/70 border border-dashed border-[#E6E6E6] text-xs text-[#808080]">
-                No login, check-in, or break events recorded yet for {liveMonitor.todayKey}. This panel updates live when they check in or start a break.
+                No check-in or break events recorded yet for {liveMonitor.todayKey}. This panel updates live when they check in or start a break.
               </div>
             )}
           </div>
@@ -1225,7 +1224,7 @@ function AttendanceCalendarContent() {
             </div>
           ) : null}
 
-          <div className="pt-3 border-t border-[#E6E6E6]">
+          {isViewingSelf && <div className="pt-3 border-t border-[#E6E6E6]">
             <button
               type="button"
               disabled={selectedDay?.locked}
@@ -1235,11 +1234,11 @@ function AttendanceCalendarContent() {
               <PlusCircle className="w-3.5 h-3.5" />
               <span>{selectedDay?.locked ? "Month Locked" : "Regularize This Day"}</span>
             </button>
-          </div>
+          </div>}
         </BentoCard>
       </BentoGrid>
 
-      {selectedDay && (
+      {isViewingSelf && selectedDay && (
         <RequestModal
           open={requestModalOpen}
           onOpenChange={setRequestModalOpen}
@@ -1249,14 +1248,20 @@ function AttendanceCalendarContent() {
           }}
         />
       )}
+      </>}
     </div>
   );
+}
+
+function WorkspaceAttendance() {
+  const { organizationId, userId } = useAppSession();
+  return <AttendanceCalendarContent key={JSON.stringify([organizationId, userId])} />;
 }
 
 export default function AttendanceCalendarPage() {
   return (
     <AppShell>
-      <AttendanceCalendarContent />
+      <WorkspaceAttendance />
     </AppShell>
   );
 }

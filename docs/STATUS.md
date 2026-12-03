@@ -1,5 +1,9 @@
 # Pulse Release Handoff Status
 
+## Employee attendance monitoring · 3 December 2026
+
+Attendance now carries the selected workspace through calendar requests and scopes punches, profile lookups and day summaries to that workspace. A failed read offers Retry and suppresses totals and live status. The employee timeline supports self, permitted manager, HR and admin views. Five focused tests and TypeScript passed. A read-only run of the route against the hosted database with a simulated caller returned all seven selector entries, checked the December employee session and current timeline while browsing November, and confirmed denial for an ordinary coworker and an unrelated workspace. The signed-in production browser flow was not exercised.
+
 ## Intern provisioning · 2 December 2026
 
 The live candidate_type_enum accepts STUDENT_INTERN, GRADUATE_FRESHER and EXPERIENCED. Provisioning now writes STUDENT_INTERN on the first attempt, draft saves preserve intern status, and the employee directory recognizes the canonical value. Four focused invitation tests passed, including the intern payload assertion. The live enum cast succeeded without creating an account.

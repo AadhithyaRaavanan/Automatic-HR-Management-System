@@ -1,6 +1,6 @@
 import * as React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -8,7 +8,10 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/supabase/client", () => ({
-  createClient: () => ({}),
+  createClient: () => ({
+    channel: () => ({ on: () => ({ subscribe: () => ({}) }) }),
+    removeChannel: vi.fn(),
+  }),
 }));
 
 vi.mock("@/features/requests/hooks/use-regularizations", () => ({
@@ -126,4 +129,34 @@ describe("/attendance Details & SESSION INTERVALS live open session sync", () =>
     // Both Logged Duration card and session interval row show 00h 02m instead of 00h 00m
     expect(screen.getAllByText("00h 02m").length).toBeGreaterThanOrEqual(2);
   });
+  it("loads a manager's selected employee in the current workspace and retries a failed read", async () => {
+    const employee = { id: "report-2", full_name: "Selected employee", timezone: "Asia/Kolkata" };
+    let failSelected = true;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      expect(options?.headers).toEqual({ "x-organization-id": "org-1" });
+      const selected = String(url).includes("employeeId=report-2");
+      if (selected && failSelected) {
+        return { ok: false, status: 503, json: async () => ({ error: "Attendance unavailable" }) } as Response;
+      }
+      return { ok: true, json: async () => ({
+        callerRole: "manager", accessibleEmployees: [employee],
+        targetEmployee: selected ? employee : { id: "emp-1", full_name: "Manager" },
+        liveSessions: selected ? [{
+          id: "selected-session", work_date: "2026-11-30", check_in_at: activeCheckInIso,
+          check_out_at: null, breaks: [{ id: "break-1", type: "lunch_break", status: "active", startTime: activeCheckInIso }],
+        }] : [],
+      }) } as Response;
+    });
+    render(<AttendanceCalendarPage />);
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: employee.id } });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByText("Not Checked In")).toBeNull();
+    expect(screen.queryByText("Total hours")).toBeNull();
+    failSelected = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("On Lunch Break")).toBeTruthy();
+    expect(screen.getByText("Lunch Break Started")).toBeTruthy();
+    expect(screen.queryByText("Regularize This Day")).toBeNull();
+  });
+
 });
