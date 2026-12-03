@@ -657,7 +657,7 @@ function AttendanceCalendarContent() {
 
         {/* Controls: Employee selector (if allowed) + Month Switcher */}
         <div className="flex flex-wrap items-center gap-2">
-          {accessibleEmployees.length > 1 && (
+          {(isAdminOrHr || accessibleEmployees.some((emp) => emp.id !== userId)) && (
             <div className="flex items-center gap-1.5">
               <select
                 value={selectedEmployeeId}

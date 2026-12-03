@@ -209,22 +209,31 @@ export async function GET(request: NextRequest) {
         .eq("status", "active")
         .order("full_name", { ascending: true });
 
-      const { data: allRoles } = await adminClient
+      let { data: allRoles, error: rolesErr } = await adminClient
         .from("organization_members")
         .select("user_id, role, status")
         .eq("organization_id", orgId);
 
+      if (rolesErr) {
+        const fallbackRoles = await adminClient
+          .from("organization_members")
+          .select("user_id, role")
+          .eq("organization_id", orgId);
+        allRoles = fallbackRoles.data;
+      }
+
       const roleLookup = new Map<string, string>();
-      const activeMemberIds = new Set<string>();
+      const excludedMemberIds = new Set<string>();
       for (const r of allRoles || []) {
         if (r.user_id && r.role) roleLookup.set(r.user_id, String(r.role).toLowerCase());
-        if (r.user_id && (!r.status || r.status === "active")) {
-          activeMemberIds.add(r.user_id);
+        const st = String(r.status || "").toLowerCase();
+        if (r.user_id && (st === "inactive" || st === "suspended" || st === "removed" || st === "terminated")) {
+          excludedMemberIds.add(r.user_id);
         }
       }
 
       accessibleEmployees = (allEmps || [])
-        .filter((e: any) => activeMemberIds.size === 0 || activeMemberIds.has(e.id))
+        .filter((e: any) => !excludedMemberIds.has(e.id))
         .map((e: any) => ({
         id: e.id,
         full_name: e.full_name || e.email,
