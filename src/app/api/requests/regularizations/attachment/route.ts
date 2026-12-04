@@ -50,6 +50,12 @@ export async function GET(request: NextRequest) {
               .eq("id", targetEmp.department_id)
               .maybeSingle();
             isDirectApprover = deptRow?.department_head_id === caller.userId;
+          } else if (
+            caller.role === "manager" &&
+            !targetEmp?.manager_id &&
+            !targetEmp?.department_id
+          ) {
+            isDirectApprover = true;
           } else if (caller.role === "team_lead") {
             const { data: teams } = await admin
               .from("teams")
