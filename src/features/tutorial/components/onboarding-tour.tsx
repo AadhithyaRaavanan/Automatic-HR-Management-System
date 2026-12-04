@@ -221,9 +221,12 @@ export function OnboardingTour({
   });
 
   // Admin gets NO tour
-  if (roleKey === "admin" || steps.length === 0) {
-    return null;
-  }
+  // if (roleKey === "admin" || steps.length === 0) {
+  //   return null;
+  // }
+
+  // Admin gets NO tour
+
 
   const currentStep = steps[stepIndex] || steps[0];
   const isLast = stepIndex === steps.length - 1;

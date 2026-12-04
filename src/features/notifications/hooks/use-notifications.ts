@@ -76,7 +76,7 @@ async function getNotificationAuthHeaders(
 export function useNotifications() {
   const supabase = React.useMemo(() => createClient(), []);
   const queryClient = useQueryClient();
-  const sessionContext = typeof useAppSession === "function" ? useAppSession() : null;
+  const sessionContext = useAppSession();
   const [userId, setUserId] = React.useState<string | null>(null);
   const activeOrgId = sessionContext?.organizationId || readOrgSelectionCookie();
   const requiresOrgSelection = Boolean(sessionContext?.requiresOrgSelection);

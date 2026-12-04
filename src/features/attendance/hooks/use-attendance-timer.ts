@@ -5,12 +5,7 @@ import { calculateElapsedSeconds } from "@/lib/date/timezone";
 import { useAttendanceContext } from "../context/attendance-context";
 
 export function useAttendanceTimer(checkInAtIso?: string | null) {
-  let contextValue: ReturnType<typeof useAttendanceContext> | null = null;
-  try {
-    contextValue = useAttendanceContext();
-  } catch {
-    contextValue = null;
-  }
+  const contextValue = useAttendanceContext();
 
   const [localSeconds, setLocalSeconds] = React.useState<number>(() => {
     return checkInAtIso ? calculateElapsedSeconds(checkInAtIso) : 0;

@@ -25,10 +25,7 @@ export function BreakControlCard({ isCheckedIn, className, onBreakChange }: Brea
   const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
   const hasAlertedOvertimeRef = React.useRef(false);
 
-  let attendanceCtx: any = null;
-  try {
-    attendanceCtx = useAttendanceContext();
-  } catch {}
+  const attendanceCtx = useAttendanceContext() as any;
 
   const fetchBreaks = React.useCallback(async () => {
     try {

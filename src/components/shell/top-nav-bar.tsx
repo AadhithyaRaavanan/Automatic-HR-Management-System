@@ -67,7 +67,7 @@ export function TopNavBar({
               <div className="h-7 w-44 bg-[#E6E6E6] rounded animate-pulse my-0.5" />
             )}
             <p className="text-xs text-[#808080] font-normal truncate mt-0.5">
-              Here's your workplace overview.
+              Here&apos;s your workplace overview.
             </p>
           </div>
         ) : (

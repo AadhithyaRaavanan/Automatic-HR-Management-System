@@ -2163,7 +2163,7 @@ function TasksWorkspaceContent() {
             )}
             {searchQuery.trim() && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#E6E6E6] text-black text-[11px] font-medium">
-                Search: "{searchQuery}"
+                Search: &quot;{searchQuery}&quot;
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
@@ -3698,7 +3698,7 @@ function TasksWorkspaceContent() {
               <h3 className="text-sm font-bold text-black">Log time for this task?</h3>
             </div>
             <p className="text-xs text-[#4D4D4D]">
-              "{logTimePromptTask.title}" has been completed. Would you like to log your work time?
+              &quot;{logTimePromptTask.title}&quot; has been completed. Would you like to log your work time?
             </p>
             <div className="space-y-2 pt-1">
               <div className="flex items-center gap-2">

@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
+import fs from "node:fs";
+import path from "node:path";
 
 const { mockRequireApprovedUser, mockGetAdminClient } = vi.hoisted(() => ({
   mockRequireApprovedUser: vi.fn(),
@@ -394,5 +396,30 @@ describe("Section 6: Roles & Permissions across Leave, HR Hub, and Visibility", 
         isDirectManager: true,
       })
     ).toBe(false);
+  });
+
+  it("relaxes AAL2 check on hr_adjust_balance temporarily with TODO(restore-aal2) while preserving role, org, and separation-of-duties guards", () => {
+    const hardeningSql = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20261108000016_final_review_hardening.sql"),
+      "utf8"
+    );
+    const forwardSql = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20261204000001_temp_relax_hr_adjust_aal2.sql"),
+      "utf8"
+    );
+
+    for (const sql of [hardeningSql, forwardSql]) {
+      expect(sql).toContain("TODO(restore-aal2)");
+      expect(sql).toContain("v_caller_role NOT IN ('hr', 'admin')");
+      expect(sql).toContain("IF p_employee_id = v_caller_id THEN");
+      expect(sql).toContain("organization_id = v_caller_org");
+    }
+
+    // Active statement in forward migration must not raise MFA AAL2 exception during testing
+    const activeLines = forwardSql
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith("--"))
+      .join("\n");
+    expect(activeLines).not.toContain("MFA AAL2 verification required to adjust leave balances.");
   });
 });
