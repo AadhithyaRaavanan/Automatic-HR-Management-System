@@ -388,4 +388,49 @@ describe("Zen Xea Leave Policy & Ledger Engine", () => {
     const clReversal = reversals[0];
     expect(clReversal.balanceAfter).toBe(12);
   });
+
+  it("keeps EL year-1 accrual vs usability, EL cap treatment, and TBD permission fields configurable without hard-coding", () => {
+    // Default config keeps permission limits null (TBD) and accrues EL in year 1 (usable after 12m)
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionMonthlyCapCount).toBeNull();
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionMaxMinutes).toBeNull();
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionMonthlyHoursCap).toBeNull();
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionExcessTreatment).toBe("flag_only");
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.elFirstYearAccrualMode).toBe("accrue_wait_to_use");
+
+    const deferredConfig = mergeZenXeaPolicyConfig(DEFAULT_ZENXEA_POLICY_CONFIG, {
+      elFirstYearAccrualMode: "defer_until_12m",
+      elCapOverflowTreatment: "defer",
+      permissionMonthlyCapCount: 2,
+      permissionMaxMinutes: 120,
+      permissionMonthlyHoursCap: 4,
+      permissionExcessTreatment: "attendance_exception",
+    });
+
+    const deferredYear1 = computeMonthlyAccrualCredit({
+      categoryCode: "EL",
+      currentAllocated: 0,
+      currentCarriedForward: 0,
+      currentAdjusted: 0,
+      joiningDate: "2026-06-01",
+      referenceLocalDate: "2026-12-01",
+      config: deferredConfig,
+    });
+    expect(deferredYear1.credit).toBe(0);
+    expect(deferredYear1.blockedByServiceEligibility).toBe(true);
+
+    const cappedDefer = computeMonthlyAccrualCredit({
+      categoryCode: "EL",
+      currentAllocated: 5,
+      currentCarriedForward: 40,
+      currentAdjusted: 0,
+      currentUsed: 0,
+      joiningDate: "2020-01-01",
+      referenceLocalDate: "2026-12-01",
+      config: deferredConfig,
+    });
+    expect(cappedDefer.credit).toBe(0);
+    expect(cappedDefer.reason).toContain("defer");
+    expect(deferredConfig.permissionMonthlyHoursCap).toBe(4);
+    expect(deferredConfig.permissionExcessTreatment).toBe("attendance_exception");
+  });
 });

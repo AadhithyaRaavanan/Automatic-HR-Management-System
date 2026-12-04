@@ -301,6 +301,46 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
                     </select>
                   </div>
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      EL Year-1 Accrual vs Usability (TBD)
+                    </label>
+                    <select
+                      value={draftConfig.elFirstYearAccrualMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          elFirstYearAccrualMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="accrue_wait_to_use">Accrue Year 1, Usable After 12m</option>
+                      <option value="defer_until_12m">Defer Accrual &amp; Use Until 12m</option>
+                      <option value="accrue_and_use_immediately">No 12m Service Wait</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      EL &gt;45d Cap Overflow (TBD)
+                    </label>
+                    <select
+                      value={draftConfig.elCapOverflowTreatment}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          elCapOverflowTreatment: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="forfeit">Forfeit Credits Above Cap</option>
+                      <option value="defer">Defer Above Cap</option>
+                      <option value="encash_pending_approval">Pending Encashment Approval</option>
+                    </select>
+                  </div>
+                </div>
               </div>
 
               {/* Configurable TBD Leave Behaviors */}
@@ -416,6 +456,118 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
                     />
                     <span>Reserve Pending Requests in Available (TBD)</span>
                   </label>
+                </div>
+                {draftConfig.halfDayEnabled && (
+                  <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-text-secondary">
+                    <span className="font-bold text-text-primary">Half-Day Eligible (TBD):</span>
+                    {(["CL", "SL", "EL"] as const).map((cat) => {
+                      const checked = draftConfig.halfDayEligibleCategories.includes(cat);
+                      return (
+                        <label key={cat} className="inline-flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setDraftConfig((c) => {
+                                const next = e.target.checked
+                                  ? Array.from(new Set([...c.halfDayEligibleCategories, cat]))
+                                  : c.halfDayEligibleCategories.filter((x) => x !== cat);
+                                return { ...c, halfDayEligibleCategories: next };
+                              })
+                            }
+                          />
+                          <span>{cat}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Permission / Short-Time Permission (TBD) */}
+              <div className="p-3 bg-card-subtle border border-border-light rounded-xl space-y-2.5">
+                <h4 className="font-extrabold text-text-primary">
+                  Permission / Short-Time Rules (TBD Until Confirmed)
+                </h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Occasions / Mo
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="TBD"
+                      value={draftConfig.permissionMonthlyCapCount ?? ""}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          permissionMonthlyCapCount:
+                            e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0),
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Max Mins / Use
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="TBD"
+                      value={draftConfig.permissionMaxMinutes ?? ""}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          permissionMaxMinutes:
+                            e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0),
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Max Hrs / Mo
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      placeholder="TBD"
+                      value={draftConfig.permissionMonthlyHoursCap ?? ""}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          permissionMonthlyHoursCap:
+                            e.target.value === "" ? null : Math.max(0, parseFloat(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Excess Rule
+                    </label>
+                    <select
+                      value={draftConfig.permissionExcessTreatment}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          permissionExcessTreatment: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="flag_only">Flag Only (TBD)</option>
+                      <option value="attendance_exception">Attendance Exception</option>
+                      <option value="leave_deduction">Leave Deduction</option>
+                      <option value="salary_impact">Salary Impact</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 

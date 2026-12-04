@@ -11,6 +11,19 @@ export type ApprovalChainMode =
   | "manager_then_hr"
   | "manager_only";
 export type PayrollLwpImpactMode = "track_only" | "prorate_basic" | "disabled";
+export type ElFirstYearAccrualMode =
+  | "accrue_wait_to_use"
+  | "defer_until_12m"
+  | "accrue_and_use_immediately";
+export type ElCapOverflowTreatment =
+  | "forfeit"
+  | "defer"
+  | "encash_pending_approval";
+export type PermissionExcessTreatment =
+  | "flag_only"
+  | "attendance_exception"
+  | "leave_deduction"
+  | "salary_impact";
 
 export interface ZenXeaPolicyConfig {
   // Core Zen Xea quotas (strictly separate EL, CL, SL)
@@ -20,6 +33,8 @@ export interface ZenXeaPolicyConfig {
   elMaxAccumulationDays: number;
   elContinuousServiceMonthsRequired: number;
   elServiceEligibilityEnforcement: PolicyEnforcementMode;
+  elFirstYearAccrualMode: ElFirstYearAccrualMode;
+  elCapOverflowTreatment: ElCapOverflowTreatment;
   elAdvanceNoticeDays: number;
   elAdvanceNoticeEnforcement: PolicyEnforcementMode;
   elMaxConsecutiveWorkingDays: number;
@@ -45,7 +60,9 @@ export interface ZenXeaPolicyConfig {
   approvalChainMode: ApprovalChainMode;
   permissionMonthlyCapCount: number | null;
   permissionMaxMinutes: number | null;
+  permissionMonthlyHoursCap: number | null;
   permissionAutoDeductLeave: boolean;
+  permissionExcessTreatment: PermissionExcessTreatment;
   payrollUnpaidLwpImpactMode: PayrollLwpImpactMode;
 
   // Late-Arrival & Grace rules
@@ -65,6 +82,8 @@ export const DEFAULT_ZENXEA_POLICY_CONFIG: ZenXeaPolicyConfig = {
   elMaxAccumulationDays: 45,
   elContinuousServiceMonthsRequired: 12,
   elServiceEligibilityEnforcement: "flag",
+  elFirstYearAccrualMode: "accrue_wait_to_use",
+  elCapOverflowTreatment: "forfeit",
   elAdvanceNoticeDays: 14,
   elAdvanceNoticeEnforcement: "flag",
   elMaxConsecutiveWorkingDays: 6,
@@ -89,7 +108,9 @@ export const DEFAULT_ZENXEA_POLICY_CONFIG: ZenXeaPolicyConfig = {
   approvalChainMode: "hr_or_admin",
   permissionMonthlyCapCount: null,
   permissionMaxMinutes: null,
+  permissionMonthlyHoursCap: null,
   permissionAutoDeductLeave: false,
+  permissionExcessTreatment: "flag_only",
   payrollUnpaidLwpImpactMode: "track_only",
 
   // Late arrival & grace defaults
@@ -174,6 +195,18 @@ export function mergeZenXeaPolicyConfig(
       p.elServiceEligibilityEnforcement,
       base.elServiceEligibilityEnforcement
     ),
+    elFirstYearAccrualMode:
+      p.elFirstYearAccrualMode === "accrue_wait_to_use" ||
+      p.elFirstYearAccrualMode === "defer_until_12m" ||
+      p.elFirstYearAccrualMode === "accrue_and_use_immediately"
+        ? p.elFirstYearAccrualMode
+        : base.elFirstYearAccrualMode,
+    elCapOverflowTreatment:
+      p.elCapOverflowTreatment === "forfeit" ||
+      p.elCapOverflowTreatment === "defer" ||
+      p.elCapOverflowTreatment === "encash_pending_approval"
+        ? p.elCapOverflowTreatment
+        : base.elCapOverflowTreatment,
     elAdvanceNoticeDays: clampFiniteNumber(p.elAdvanceNoticeDays, base.elAdvanceNoticeDays, 0, 90),
     elAdvanceNoticeEnforcement: normalizeEnforcementMode(
       p.elAdvanceNoticeEnforcement,
@@ -251,10 +284,25 @@ export function mergeZenXeaPolicyConfig(
       "permissionMaxMinutes" in p
         ? normalizeNullablePositiveNumber(p.permissionMaxMinutes, base.permissionMaxMinutes, 480)
         : base.permissionMaxMinutes,
+    permissionMonthlyHoursCap:
+      "permissionMonthlyHoursCap" in p
+        ? normalizeNullablePositiveNumber(
+            p.permissionMonthlyHoursCap,
+            base.permissionMonthlyHoursCap,
+            240
+          )
+        : base.permissionMonthlyHoursCap,
     permissionAutoDeductLeave:
       typeof p.permissionAutoDeductLeave === "boolean"
         ? p.permissionAutoDeductLeave
         : base.permissionAutoDeductLeave,
+    permissionExcessTreatment:
+      p.permissionExcessTreatment === "flag_only" ||
+      p.permissionExcessTreatment === "attendance_exception" ||
+      p.permissionExcessTreatment === "leave_deduction" ||
+      p.permissionExcessTreatment === "salary_impact"
+        ? p.permissionExcessTreatment
+        : base.permissionExcessTreatment,
     payrollUnpaidLwpImpactMode:
       p.payrollUnpaidLwpImpactMode === "track_only" ||
       p.payrollUnpaidLwpImpactMode === "prorate_basic" ||

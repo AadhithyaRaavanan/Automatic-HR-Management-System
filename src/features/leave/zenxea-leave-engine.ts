@@ -330,18 +330,25 @@ export function computeMonthlyAccrualCredit(params: {
     };
   }
 
-  // Check EL 12-month continuous service handling (configurable)
+  // Check EL 12-month continuous service handling (configurable accrual vs usability)
   let flaggedServiceEligibility = false;
-  if (cat === "EL" && config.elContinuousServiceMonthsRequired > 0) {
+  if (
+    cat === "EL" &&
+    config.elContinuousServiceMonthsRequired > 0 &&
+    config.elFirstYearAccrualMode !== "accrue_and_use_immediately"
+  ) {
     const completedMonths = calculateCompletedServiceMonths(joiningDate, referenceLocalDate);
     if (completedMonths !== null && completedMonths < config.elContinuousServiceMonthsRequired) {
-      if (config.elServiceEligibilityEnforcement === "block") {
+      if (
+        config.elFirstYearAccrualMode === "defer_until_12m" ||
+        config.elServiceEligibilityEnforcement === "block"
+      ) {
         return {
           credit: 0,
           cappedByElMax: false,
           blockedByServiceEligibility: true,
           flaggedServiceEligibility: true,
-          reason: `Requires ${config.elContinuousServiceMonthsRequired} months continuous service (${completedMonths}m completed)`,
+          reason: `EL accrual deferred until ${config.elContinuousServiceMonthsRequired} months continuous service (${completedMonths}m completed)`,
         };
       }
       if (config.elServiceEligibilityEnforcement === "flag") {
@@ -376,7 +383,7 @@ export function computeMonthlyAccrualCredit(params: {
         cappedByElMax: true,
         blockedByServiceEligibility: false,
         flaggedServiceEligibility,
-        reason: `EL maximum accumulation cap (${config.elMaxAccumulationDays}d) reached`,
+        reason: `EL maximum accumulation cap (${config.elMaxAccumulationDays}d) reached (${config.elCapOverflowTreatment.replace(/_/g, " ")})`,
       };
     }
     if (credit > remainingHeadroom) {
@@ -391,7 +398,7 @@ export function computeMonthlyAccrualCredit(params: {
     blockedByServiceEligibility: false,
     flaggedServiceEligibility,
     reason: cappedByElMax
-      ? `Partial ${cat} credit (${credit}d) due to ${config.elMaxAccumulationDays}d EL accumulation cap`
+      ? `Partial ${cat} credit (${credit}d) due to ${config.elMaxAccumulationDays}d EL accumulation cap (${config.elCapOverflowTreatment.replace(/_/g, " ")})`
       : `Monthly ${cat} accrual (+${credit}d)`,
   };
 }
@@ -495,6 +502,7 @@ export function evaluateLeaveApplication(params: {
   if (cat === "EL") {
     // 1. 12-month continuous service check
     if (
+      config.elFirstYearAccrualMode !== "accrue_and_use_immediately" &&
       monthsOfContinuousService !== null &&
       monthsOfContinuousService < config.elContinuousServiceMonthsRequired
     ) {

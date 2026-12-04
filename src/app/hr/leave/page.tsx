@@ -22,6 +22,7 @@ import { HRAssignLeaveModal } from "@/features/leave/components/hr-assign-leave-
 import { HRAdjustBalanceModal } from "@/features/leave/components/hr-adjust-balance-modal";
 import { CompanyDayOffModal } from "@/features/leave/components/company-day-off-modal";
 import { LeavePolicyModal } from "@/features/leave/components/leave-policy-modal";
+import { LateArrivalPanel } from "@/features/attendance/components/late-arrival-panel";
 import { createClient } from "@/lib/supabase/client";
 import {
   CalendarDays,
@@ -57,7 +58,9 @@ export default function HRLeavePage() {
   const approveMutation = useApproveLeave();
   const rejectMutation = useRejectLeave();
 
-  const [activeTab, setActiveTab] = React.useState<"queue" | "summary" | "history" | "ledger">("queue");
+  const [activeTab, setActiveTab] = React.useState<
+    "queue" | "summary" | "history" | "ledger" | "late_arrivals"
+  >("queue");
   const [searchQuery, setSearchQuery] = React.useState("");
 
   // Modals
@@ -307,6 +310,7 @@ export default function HRLeavePage() {
             { id: "summary", label: "Workforce Balances & Usage" },
             { id: "history", label: "Complete History", count: requests.length },
             { id: "ledger", label: "Balance Ledger", count: ledgerEntries.length },
+            { id: "late_arrivals", label: "Late-Arrival Reviews" },
           ].map((t) => (
             <button
               key={t.id}
@@ -699,6 +703,9 @@ export default function HRLeavePage() {
             </div>
           </div>
         )}
+
+        {/* TAB 5: HR Late-Arrival Review Queue & Monthly Grace Tracker (Section 4.3) */}
+        {activeTab === "late_arrivals" && <LateArrivalPanel isHrOrAdmin={true} />}
 
         {/* Review Note Dialog */}
         <Modal

@@ -9,7 +9,6 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { StatCard } from "@/features/attendance/components/stat-card";
 import { RequestModal } from "@/features/requests/components/request-modal";
 import { useSubmitRegularization } from "@/features/requests/hooks/use-regularizations";
-import { LateArrivalPanel } from "@/features/attendance/components/late-arrival-panel";
 import { useOptionalAttendanceContext } from "@/features/attendance/context/attendance-context";
 import {
   computeSessionWorkedMinutes,
@@ -73,8 +72,7 @@ const MONTH_NAMES = [
 ];
 
 function AttendanceCalendarContent() {
-  const { userId, timezone, userRole } = useAppSession();
-  const isHrOrAdmin = userRole === "hr" || userRole === "admin";
+  const { userId, timezone } = useAppSession();
   const attendanceCtx = useOptionalAttendanceContext();
   const supabase = React.useMemo(() => createClient(), []);
   const now = new Date();
@@ -745,8 +743,6 @@ function AttendanceCalendarContent() {
           </div>
         </BentoCard>
       </BentoGrid>
-
-      <LateArrivalPanel isHrOrAdmin={isHrOrAdmin} />
 
       {selectedDay && (
         <RequestModal
