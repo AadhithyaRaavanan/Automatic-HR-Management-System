@@ -569,6 +569,90 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
                     </select>
                   </div>
                 </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Advance vs. Emergency
+                    </label>
+                    <select
+                      value={draftConfig.permissionRequestTimingRule}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          permissionRequestTimingRule: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="tbd">TBD (No Lock)</option>
+                      <option value="advance_required_except_emergency">
+                        Advance Required (Except Emergency)
+                      </option>
+                      <option value="advance_only">Advance Notice Only</option>
+                      <option value="allow_anytime">Allow Anytime</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Permission Approval Flow
+                    </label>
+                    <select
+                      value={draftConfig.permissionApprovalFlow}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          permissionApprovalFlow: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="tbd">TBD (HR / Manager / TL)</option>
+                      <option value="inherit_leave_chain">Inherit Leave Chain</option>
+                      <option value="manager_or_team_lead">Manager / Team Lead</option>
+                      <option value="hr_or_admin">HR / Admin Only</option>
+                      <option value="manager_then_hr">Manager &rarr; HR</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Late vs. Permission Rule
+                    </label>
+                    <select
+                      value={draftConfig.permissionLateClassificationMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          permissionLateClassificationMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="tbd">TBD (Keep Separate)</option>
+                      <option value="separate_workflows">Always Separate Workflows</option>
+                      <option value="convertible_after_grace">
+                        Convertible After Grace Review
+                      </option>
+                      <option value="always_permission_if_preapproved">
+                        Permission If Pre-Approved
+                      </option>
+                    </select>
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 pt-1 text-[11px] text-text-secondary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.permissionAutoDeductLeave}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({
+                        ...c,
+                        permissionAutoDeductLeave: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>
+                    Allow Auto Leave Deduction on Excess Permission (TBD — keep off until policy finalized)
+                  </span>
+                </label>
               </div>
 
               {/* Late Arrival & Grace Config */}

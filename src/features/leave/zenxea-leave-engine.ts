@@ -1022,3 +1022,189 @@ export function deriveLeaveLedgerFromState(params: {
   // Return reverse-chronological for UI display
   return computed.reverse();
 }
+
+export const ALLOWED_PERMISSION_TYPES = [
+  "personal",
+  "medical",
+  "official",
+  "emergency",
+] as const;
+
+export type CanonicalPermissionType = (typeof ALLOWED_PERMISSION_TYPES)[number];
+
+export function normalizePermissionType(value?: string | null): CanonicalPermissionType {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (
+    normalized === "personal" ||
+    normalized === "medical" ||
+    normalized === "official" ||
+    normalized === "emergency"
+  ) {
+    return normalized;
+  }
+  return "personal";
+}
+
+function parseClockTimeToMinutes(value?: string | null): number | null {
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(value || "").trim());
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return null;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+/**
+ * Computes positive short-time permission duration in minutes from start/end wall-clock strings.
+ * Returns null if invalid or end <= start (never fabricates a magic fallback such as 120m).
+ */
+export function computePermissionDurationMinutes(
+  startTime?: string | null,
+  endTime?: string | null
+): number | null {
+  const startMins = parseClockTimeToMinutes(startTime);
+  const endMins = parseClockTimeToMinutes(endTime);
+  if (startMins === null || endMins === null) return null;
+  const diff = endMins - startMins;
+  if (diff <= 0) return null;
+  return diff;
+}
+
+export interface PermissionEvaluationResult {
+  allowed: boolean;
+  durationMinutes: number;
+  permissionType: CanonicalPermissionType;
+  monthCountBefore: number;
+  monthCountAfter: number;
+  monthMinutesBefore: number;
+  monthMinutesAfter: number;
+  excessDetected: boolean;
+  excessReasons: string[];
+  excessTreatment: ZenXeaPolicyConfig["permissionExcessTreatment"];
+  autoDeductLeaveEnabled: boolean;
+  approvalFlowMode: ZenXeaPolicyConfig["permissionApprovalFlow"];
+  lateClassificationMode: ZenXeaPolicyConfig["permissionLateClassificationMode"];
+  requestTimingRule: ZenXeaPolicyConfig["permissionRequestTimingRule"];
+  unconfirmedRules: string[];
+  flags: PolicyFlag[];
+}
+
+/**
+ * Evaluates a short-time permission request strictly against HR-configured Section 5 settings.
+ * Unconfirmed fields (null caps or "tbd" modes) never enforce silent limits or balance deductions.
+ */
+export function evaluatePermissionRequest(params: {
+  durationMinutes: number;
+  permissionDate: string;
+  permissionType?: string | null;
+  existingMonthCount?: number;
+  existingMonthMinutes?: number;
+  todayDate?: string;
+  config?: ZenXeaPolicyConfig;
+}): PermissionEvaluationResult {
+  const cfg = params.config || DEFAULT_ZENXEA_POLICY_CONFIG;
+  const permissionType = normalizePermissionType(params.permissionType);
+  const monthCountBefore = Math.max(0, Math.floor(params.existingMonthCount || 0));
+  const monthMinutesBefore = Math.max(0, Math.round(params.existingMonthMinutes || 0));
+  const durationMinutes = Math.max(0, Math.round(params.durationMinutes || 0));
+  const monthCountAfter = monthCountBefore + 1;
+  const monthMinutesAfter = monthMinutesBefore + durationMinutes;
+  const todayIso = (params.todayDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const reqDateIso = String(params.permissionDate || "").slice(0, 10);
+
+  const flags: PolicyFlag[] = [];
+  const excessReasons: string[] = [];
+  const unconfirmedRules: string[] = [];
+
+  if (cfg.permissionMonthlyCapCount === null) {
+    unconfirmedRules.push("permissionMonthlyCapCount");
+  } else if (monthCountAfter > cfg.permissionMonthlyCapCount) {
+    const msg = `Monthly permission count (${monthCountAfter}) exceeds configured limit of ${cfg.permissionMonthlyCapCount} (${cfg.permissionExcessTreatment}).`;
+    excessReasons.push(msg);
+    flags.push({
+      code: "PERMISSION_MONTHLY_COUNT_EXCEEDED",
+      severity: "warning",
+      message: msg,
+    });
+  }
+
+  if (cfg.permissionMaxMinutes === null) {
+    unconfirmedRules.push("permissionMaxMinutes");
+  } else if (durationMinutes > cfg.permissionMaxMinutes) {
+    const msg = `Permission duration (${durationMinutes} mins) exceeds configured max of ${cfg.permissionMaxMinutes} mins (${cfg.permissionExcessTreatment}).`;
+    excessReasons.push(msg);
+    flags.push({
+      code: "PERMISSION_MAX_DURATION_EXCEEDED",
+      severity: "warning",
+      message: msg,
+    });
+  }
+
+  if (cfg.permissionMonthlyHoursCap === null) {
+    unconfirmedRules.push("permissionMonthlyHoursCap");
+  } else {
+    const capMins = Math.round(cfg.permissionMonthlyHoursCap * 60);
+    if (monthMinutesAfter > capMins) {
+      const msg = `Monthly permission total (${monthMinutesAfter} mins) exceeds configured ${cfg.permissionMonthlyHoursCap}h cap (${cfg.permissionExcessTreatment}).`;
+      excessReasons.push(msg);
+      flags.push({
+        code: "PERMISSION_MONTHLY_HOURS_EXCEEDED",
+        severity: "warning",
+        message: msg,
+      });
+    }
+  }
+
+  if (cfg.permissionRequestTimingRule === "tbd") {
+    unconfirmedRules.push("permissionRequestTimingRule");
+  } else if (reqDateIso && reqDateIso <= todayIso) {
+    const isEmergencyOrMedical = permissionType === "emergency" || permissionType === "medical";
+    if (
+      cfg.permissionRequestTimingRule === "advance_only" ||
+      (cfg.permissionRequestTimingRule === "advance_required_except_emergency" &&
+        !isEmergencyOrMedical)
+    ) {
+      flags.push({
+        code: "PERMISSION_ADVANCE_NOTICE_REQUIRED",
+        severity: "warning",
+        message:
+          "Submitted on/before current date without prior advance notice per configured permission timing rule; flagged for reviewer.",
+      });
+    }
+  }
+
+  if (cfg.permissionApprovalFlow === "tbd") {
+    unconfirmedRules.push("permissionApprovalFlow");
+  }
+  if (cfg.permissionLateClassificationMode === "tbd") {
+    unconfirmedRules.push("permissionLateClassificationMode");
+  }
+
+  if (unconfirmedRules.length > 0) {
+    flags.push({
+      code: "PERMISSION_POLICY_TBD_PARTIAL",
+      severity: "info",
+      message: `Unconfirmed Section 5 permission rules (${unconfirmedRules.join(", ")}) remain TBD with no hard-coded cap or deduction.`,
+    });
+  }
+
+  return {
+    allowed: true,
+    durationMinutes,
+    permissionType,
+    monthCountBefore,
+    monthCountAfter,
+    monthMinutesBefore,
+    monthMinutesAfter,
+    excessDetected: excessReasons.length > 0,
+    excessReasons,
+    excessTreatment: cfg.permissionExcessTreatment,
+    autoDeductLeaveEnabled: Boolean(cfg.permissionAutoDeductLeave),
+    approvalFlowMode: cfg.permissionApprovalFlow,
+    lateClassificationMode: cfg.permissionLateClassificationMode,
+    requestTimingRule: cfg.permissionRequestTimingRule,
+    unconfirmedRules,
+    flags,
+  };
+}

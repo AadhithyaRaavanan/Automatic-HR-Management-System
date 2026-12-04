@@ -9,9 +9,11 @@ import {
   calculateCompletedServiceMonths,
   computeLeaveBalanceBreakdown,
   computeMonthlyAccrualCredit,
+  computePermissionDurationMinutes,
   countPolicyLeaveDays,
   deriveLeaveLedgerFromState,
   evaluateLeaveApplication,
+  evaluatePermissionRequest,
   listLeaveLedgerEntries,
   normalizeLeaveCategoryCode,
   recordLeaveLedgerEntry,
@@ -432,5 +434,87 @@ describe("Zen Xea Leave Policy & Ledger Engine", () => {
     expect(cappedDefer.reason).toContain("defer");
     expect(deferredConfig.permissionMonthlyHoursCap).toBe(4);
     expect(deferredConfig.permissionExcessTreatment).toBe("attendance_exception");
+  });
+
+  it("keeps Section 5 permission rules TBD-safe with no hard-coded counts, caps, timing locks, or balance deductions", () => {
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionRequestTimingRule).toBe("tbd");
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionApprovalFlow).toBe("tbd");
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionLateClassificationMode).toBe("tbd");
+    expect(DEFAULT_ZENXEA_POLICY_CONFIG.permissionAutoDeductLeave).toBe(false);
+
+    // Computes duration strictly from start/end times without a magic 120-minute fallback
+    expect(computePermissionDurationMinutes("09:30", "10:15")).toBe(45);
+    expect(computePermissionDurationMinutes("14:00", "14:00")).toBeNull();
+    expect(computePermissionDurationMinutes("15:00", "13:00")).toBeNull();
+    expect(computePermissionDurationMinutes("", "11:00")).toBeNull();
+
+    // Unconfirmed TBD defaults never enforce silent limits or auto-deduction
+    const tbdEval = evaluatePermissionRequest({
+      durationMinutes: 180,
+      permissionDate: "2026-12-04",
+      permissionType: "personal",
+      existingMonthCount: 5,
+      existingMonthMinutes: 600,
+      todayDate: "2026-12-04",
+      config: DEFAULT_ZENXEA_POLICY_CONFIG,
+    });
+    expect(tbdEval.allowed).toBe(true);
+    expect(tbdEval.excessDetected).toBe(false);
+    expect(tbdEval.autoDeductLeaveEnabled).toBe(false);
+    expect(tbdEval.unconfirmedRules).toContain("permissionMonthlyCapCount");
+    expect(tbdEval.unconfirmedRules).toContain("permissionMaxMinutes");
+    expect(tbdEval.unconfirmedRules).toContain("permissionMonthlyHoursCap");
+    expect(tbdEval.unconfirmedRules).toContain("permissionRequestTimingRule");
+    expect(tbdEval.unconfirmedRules).toContain("permissionApprovalFlow");
+    expect(tbdEval.unconfirmedRules).toContain("permissionLateClassificationMode");
+
+    // Configured Section 5 overrides enforce explicit flags cleanly when set by HR
+    const configured = mergeZenXeaPolicyConfig(DEFAULT_ZENXEA_POLICY_CONFIG, {
+      permissionMonthlyCapCount: 2,
+      permissionMaxMinutes: 90,
+      permissionMonthlyHoursCap: 3,
+      permissionRequestTimingRule: "advance_required_except_emergency",
+      permissionApprovalFlow: "manager_then_hr",
+      permissionLateClassificationMode: "convertible_after_grace",
+      permissionAutoDeductLeave: true,
+      permissionExcessTreatment: "leave_deduction",
+    });
+
+    const configuredEval = evaluatePermissionRequest({
+      durationMinutes: 120,
+      permissionDate: "2026-12-04",
+      permissionType: "personal",
+      existingMonthCount: 2,
+      existingMonthMinutes: 150,
+      todayDate: "2026-12-04",
+      config: configured,
+    });
+    expect(configuredEval.excessDetected).toBe(true);
+    expect(configuredEval.unconfirmedRules).toEqual([]);
+    expect(configuredEval.autoDeductLeaveEnabled).toBe(true);
+    expect(configuredEval.approvalFlowMode).toBe("manager_then_hr");
+    expect(configuredEval.lateClassificationMode).toBe("convertible_after_grace");
+    expect(configuredEval.flags.map((f) => f.code)).toEqual(
+      expect.arrayContaining([
+        "PERMISSION_MONTHLY_COUNT_EXCEEDED",
+        "PERMISSION_MAX_DURATION_EXCEEDED",
+        "PERMISSION_MONTHLY_HOURS_EXCEEDED",
+        "PERMISSION_ADVANCE_NOTICE_REQUIRED",
+      ])
+    );
+
+    // Emergency permission satisfies advance_required_except_emergency without notice flag
+    const emergencyEval = evaluatePermissionRequest({
+      durationMinutes: 60,
+      permissionDate: "2026-12-04",
+      permissionType: "emergency",
+      existingMonthCount: 0,
+      existingMonthMinutes: 0,
+      todayDate: "2026-12-04",
+      config: configured,
+    });
+    expect(emergencyEval.flags.some((f) => f.code === "PERMISSION_ADVANCE_NOTICE_REQUIRED")).toBe(
+      false
+    );
   });
 });

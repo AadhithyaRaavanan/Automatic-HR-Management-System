@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { BentoGrid } from "@/components/bento/bento-grid";
 import { BentoCard } from "@/components/bento/bento-card";
+import { computePermissionDurationMinutes } from "@/features/leave/zenxea-leave-engine";
 import {
   ArrowLeft,
   Building2,
@@ -210,8 +211,11 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
   const [permissionModalOpen, setPermissionModalOpen] = React.useState(false);
   const [permDate, setPermDate] = React.useState(new Date().toISOString().slice(0, 10));
   const [permStart, setPermStart] = React.useState("10:00");
-  const [permEnd, setPermEnd] = React.useState("12:00");
-  const [permDuration, setPermDuration] = React.useState(120);
+  const [permEnd, setPermEnd] = React.useState("11:00");
+  const computedPermDuration = React.useMemo(
+    () => computePermissionDurationMinutes(permStart, permEnd) ?? 0,
+    [permStart, permEnd]
+  );
   const [permType, setPermType] = React.useState("personal");
   const [permReason, setPermReason] = React.useState("");
   const [submittingPerm, setSubmittingPerm] = React.useState(false);
@@ -434,8 +438,12 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
 
   const handleRequestPermission = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!permReason.trim()) {
-      toast.error("Please enter a valid reason");
+    if (!permReason.trim() || permReason.trim().length < 3) {
+      toast.error("Please enter a valid reason (at least 3 characters)");
+      return;
+    }
+    if (computedPermDuration <= 0 || computedPermDuration > 480) {
+      toast.error("End time must be after start time (up to 480 minutes)");
       return;
     }
     setSubmittingPerm(true);
@@ -447,14 +455,19 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
           permissionDate: permDate,
           startTime: permStart,
           endTime: permEnd,
-          durationMinutes: permDuration,
+          durationMinutes: computedPermDuration,
           permissionType: permType,
           reason: permReason,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Submission failed");
-      toast.success("Hourly permission request submitted!");
+      const warningFlag = data?.policyEvaluation?.flags?.find((f: any) => f.severity === "warning");
+      toast.success(
+        warningFlag
+          ? `Permission submitted (Policy Notice: ${warningFlag.message})`
+          : "Short-time permission request submitted!"
+      );
       setPermissionModalOpen(false);
       setPermReason("");
       await loadProfile();
@@ -1794,12 +1807,11 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                   <label className="block font-semibold text-text-secondary mb-1">Duration (Mins)</label>
                   <input
                     type="number"
-                    value={permDuration}
-                    onChange={(e) => setPermDuration(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl bg-card-subtle border border-border-light text-text-primary"
-                    min={15}
+                    value={computedPermDuration}
+                    readOnly
+                    className="w-full px-3 py-2 rounded-xl bg-card-subtle border border-border-light text-text-secondary cursor-not-allowed"
+                    min={1}
                     max={480}
-                    required
                   />
                 </div>
                 <div>
@@ -1810,7 +1822,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                     className="w-full px-3 py-2 rounded-xl bg-card-subtle border border-border-light text-text-primary"
                   >
                     <option value="personal">Personal / Family</option>
-                    <option value="examination">Examination</option>
+                    <option value="official">Official Work / Visit</option>
                     <option value="medical">Medical / Hospital</option>
                     <option value="emergency">Emergency</option>
                   </select>

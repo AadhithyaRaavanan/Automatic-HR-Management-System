@@ -24,6 +24,22 @@ export type PermissionExcessTreatment =
   | "attendance_exception"
   | "leave_deduction"
   | "salary_impact";
+export type PermissionRequestTimingRule =
+  | "tbd"
+  | "advance_required_except_emergency"
+  | "advance_only"
+  | "allow_anytime";
+export type PermissionApprovalFlowMode =
+  | "tbd"
+  | "inherit_leave_chain"
+  | "manager_or_team_lead"
+  | "hr_or_admin"
+  | "manager_then_hr";
+export type PermissionLateClassificationMode =
+  | "tbd"
+  | "separate_workflows"
+  | "convertible_after_grace"
+  | "always_permission_if_preapproved";
 
 export interface ZenXeaPolicyConfig {
   // Core Zen Xea quotas (strictly separate EL, CL, SL)
@@ -61,6 +77,9 @@ export interface ZenXeaPolicyConfig {
   permissionMonthlyCapCount: number | null;
   permissionMaxMinutes: number | null;
   permissionMonthlyHoursCap: number | null;
+  permissionRequestTimingRule: PermissionRequestTimingRule;
+  permissionApprovalFlow: PermissionApprovalFlowMode;
+  permissionLateClassificationMode: PermissionLateClassificationMode;
   permissionAutoDeductLeave: boolean;
   permissionExcessTreatment: PermissionExcessTreatment;
   payrollUnpaidLwpImpactMode: PayrollLwpImpactMode;
@@ -109,6 +128,9 @@ export const DEFAULT_ZENXEA_POLICY_CONFIG: ZenXeaPolicyConfig = {
   permissionMonthlyCapCount: null,
   permissionMaxMinutes: null,
   permissionMonthlyHoursCap: null,
+  permissionRequestTimingRule: "tbd",
+  permissionApprovalFlow: "tbd",
+  permissionLateClassificationMode: "tbd",
   permissionAutoDeductLeave: false,
   permissionExcessTreatment: "flag_only",
   payrollUnpaidLwpImpactMode: "track_only",
@@ -292,6 +314,28 @@ export function mergeZenXeaPolicyConfig(
             240
           )
         : base.permissionMonthlyHoursCap,
+    permissionRequestTimingRule:
+      p.permissionRequestTimingRule === "tbd" ||
+      p.permissionRequestTimingRule === "advance_required_except_emergency" ||
+      p.permissionRequestTimingRule === "advance_only" ||
+      p.permissionRequestTimingRule === "allow_anytime"
+        ? p.permissionRequestTimingRule
+        : base.permissionRequestTimingRule,
+    permissionApprovalFlow:
+      p.permissionApprovalFlow === "tbd" ||
+      p.permissionApprovalFlow === "inherit_leave_chain" ||
+      p.permissionApprovalFlow === "manager_or_team_lead" ||
+      p.permissionApprovalFlow === "hr_or_admin" ||
+      p.permissionApprovalFlow === "manager_then_hr"
+        ? p.permissionApprovalFlow
+        : base.permissionApprovalFlow,
+    permissionLateClassificationMode:
+      p.permissionLateClassificationMode === "tbd" ||
+      p.permissionLateClassificationMode === "separate_workflows" ||
+      p.permissionLateClassificationMode === "convertible_after_grace" ||
+      p.permissionLateClassificationMode === "always_permission_if_preapproved"
+        ? p.permissionLateClassificationMode
+        : base.permissionLateClassificationMode,
     permissionAutoDeductLeave:
       typeof p.permissionAutoDeductLeave === "boolean"
         ? p.permissionAutoDeductLeave
