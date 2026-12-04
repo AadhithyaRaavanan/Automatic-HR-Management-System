@@ -277,23 +277,24 @@ export async function GET(request: NextRequest) {
               const { data: uRes } = await supabaseAdmin.auth.admin.getUserById(m.user_id);
               authUser = uRes?.user || null;
             }
-            if (!authUser?.email) continue;
-
             const onb = onboardingMap.get(m.user_id);
+            const resolvedEmail = authUser?.email || onb?.personal_email || "";
+            if (!resolvedEmail && !onb?.full_name) continue;
+
             const resolvedName =
               onb?.full_name ||
-              authUser.user_metadata?.full_name ||
-              authUser.user_metadata?.name ||
-              authUser.email.split("@")[0];
+              authUser?.user_metadata?.full_name ||
+              authUser?.user_metadata?.name ||
+              (resolvedEmail ? resolvedEmail.split("@")[0] : "Member");
 
             const upsertPayload = {
               id: m.user_id,
               organization_id: orgId,
-              email: authUser.email,
+              email: resolvedEmail || `${m.user_id}@placeholder.local`,
               full_name: resolvedName,
               status: "active",
               work_mode: "remote",
-              timezone: authUser.user_metadata?.timezone || "Asia/Kolkata",
+              timezone: authUser?.user_metadata?.timezone || "Asia/Kolkata",
               department_id: m.department_id || null,
               job_title_id: m.job_title_id || null,
               shift_start_time: m.shift_start_time || "09:00:00",
@@ -304,15 +305,15 @@ export async function GET(request: NextRequest) {
             const syncResult = attendanceRoster ? null : await (supabaseAdmin.from("employees") as any)
               .upsert(upsertPayload, { onConflict: "id", ignoreDuplicates: true });
 
-            if (!syncResult?.error) {
-              syncedRows.push({
-                ...upsertPayload,
-                phone: onb?.phone || null,
-                joined_on: new Date().toISOString().slice(0, 10),
-                departments: m.departments || null,
-                job_titles: m.job_titles || null,
-              });
-            }
+            syncedRows.push({
+              ...upsertPayload,
+              email: resolvedEmail,
+              phone: onb?.phone || null,
+              joined_on: new Date().toISOString().slice(0, 10),
+              departments: m.departments || null,
+              job_titles: m.job_titles || null,
+              profile_synced: !syncResult?.error,
+            });
           } catch {}
         }
         if (syncedRows.length > 0) {

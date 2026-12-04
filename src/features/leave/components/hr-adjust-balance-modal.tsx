@@ -3,9 +3,13 @@
 import * as React from "react";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
-import { useLeaveTypes, useHRAdjustBalance } from "../hooks/use-leave";
-import { createClient } from "@/lib/supabase/client";
-import { getStoredUsers } from "@/lib/storage/demo-store";
+import {
+  useLeaveTypes,
+  useHRAdjustBalance,
+  useHrLeaveEmployees,
+} from "../hooks/use-leave";
+import { useAppSession } from "@/components/shell/app-shell";
+import { AlertCircle, RefreshCw } from "lucide-react";
 
 interface HRAdjustBalanceModalProps {
   open: boolean;
@@ -18,43 +22,32 @@ export function HRAdjustBalanceModal({
   onOpenChange,
   preselectedEmployeeId,
 }: HRAdjustBalanceModalProps) {
-  const supabase = createClient();
+  const { organizationId, userId } = useAppSession();
   const { data: leaveTypes = [] } = useLeaveTypes();
+  const {
+    data: employees = [],
+    isLoading: employeesLoading,
+    error: employeesError,
+    refetch: refetchEmployees,
+  } = useHrLeaveEmployees(organizationId, open);
   const adjustMutation = useHRAdjustBalance();
 
-  const [employees, setEmployees] = React.useState<Array<{ id: string; full_name: string; email: string }>>([]);
   const [employeeId, setEmployeeId] = React.useState<string>(preselectedEmployeeId || "");
   const [leaveTypeId, setLeaveTypeId] = React.useState<string>("");
   const [amount, setAmount] = React.useState<string>("1.0");
   const [reason, setReason] = React.useState<string>("");
 
   React.useEffect(() => {
-    async function loadEmps() {
-      try {
-        const { data, error } = await supabase
-          .from("employees")
-          .select("id, full_name, email")
-          .eq("status", "active")
-          .order("full_name");
-        if (!error && data && Array.isArray(data)) {
-          const list = data as Array<{ id: string; full_name: string; email: string }>;
-          setEmployees(list);
-          if (!employeeId && list.length > 0) {
-            setEmployeeId(preselectedEmployeeId || list[0].id);
-          }
-          return;
-        }
-      } catch {}
-      const stored: Array<{ id: string; full_name: string; email: string }> = getStoredUsers().map((u) => ({ id: u.id, full_name: u.name, email: u.email }));
-      setEmployees(stored);
-      if (!employeeId && stored.length > 0) {
-        setEmployeeId(preselectedEmployeeId || stored[0].id);
-      }
+    if (!open || employees.length === 0) return;
+    if (preselectedEmployeeId && employees.some((e) => e.id === preselectedEmployeeId)) {
+      setEmployeeId(preselectedEmployeeId);
+      return;
     }
-    if (open) {
-      loadEmps();
+    if (!employeeId || !employees.some((e) => e.id === employeeId)) {
+      const preferred = employees.find((e) => e.id !== userId) || employees[0];
+      setEmployeeId(preferred?.id || "");
     }
-  }, [open, preselectedEmployeeId, supabase, employeeId]);
+  }, [open, employees, preselectedEmployeeId, employeeId, userId]);
 
   React.useEffect(() => {
     if (leaveTypes.length > 0 && !leaveTypeId) {
@@ -89,20 +82,56 @@ export function HRAdjustBalanceModal({
     >
       <form onSubmit={handleSubmit} className="space-y-4 pt-2">
         <div>
-          <label className="block text-xs font-bold text-text-secondary mb-1">
-            Employee
-          </label>
+          <div className="flex items-center justify-between mb-1">
+            <label className="block text-xs font-bold text-text-secondary">
+              Employee
+            </label>
+            {employeesError && (
+              <button
+                type="button"
+                onClick={() => void refetchEmployees()}
+                className="text-[11px] font-bold text-brand-purple hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Retry
+              </button>
+            )}
+          </div>
           <select
             value={employeeId}
             onChange={(e) => setEmployeeId(e.target.value)}
-            className="w-full px-3 py-2 text-xs bg-card border border-border-light rounded-xl text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-purple"
+            disabled={employeesLoading || employees.length === 0}
+            className="w-full px-3 py-2 text-xs bg-card border border-border-light rounded-xl text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-purple disabled:opacity-60"
           >
-            {employees.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.full_name} ({e.email})
+            {employeesLoading ? (
+              <option value="">Loading organization employees...</option>
+            ) : employees.length === 0 ? (
+              <option value="">
+                {employeesError
+                  ? "Unable to load employees"
+                  : "No active employees found in this organization"}
               </option>
-            ))}
+            ) : (
+              employees.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.full_name}
+                  {e.email ? ` (${e.email})` : ""}
+                  {userId && e.id === userId ? " — You (cannot self-adjust)" : ""}
+                </option>
+              ))
+            )}
           </select>
+          {employeesError && (
+            <p className="mt-1 text-[11px] text-rose-600 flex items-center gap-1">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{(employeesError as Error).message || "Failed to load employees."}</span>
+            </p>
+          )}
+          {!employeesLoading && !employeesError && employees.length === 0 && (
+            <p className="mt-1 text-[11px] text-amber-600">
+              No active employee profiles exist in your active workspace yet. Approve or activate an employee under Employees first.
+            </p>
+          )}
         </div>
 
         <div>

@@ -12,20 +12,19 @@ import {
   useRejectLeave,
   useLeaveLedger,
   useZenXeaPolicyConfig,
+  useHrLeaveEmployees,
 } from "@/features/leave/hooks/use-leave";
 import { deduplicateLeaveBalances } from "@/features/leave/leave-balances";
 import {
   computeLeaveBalanceBreakdown,
   normalizeLeaveCategoryCode,
 } from "@/features/leave/zenxea-leave-engine";
-import { getStoredUsers } from "@/lib/storage/demo-store";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { HRAssignLeaveModal } from "@/features/leave/components/hr-assign-leave-modal";
 import { HRAdjustBalanceModal } from "@/features/leave/components/hr-adjust-balance-modal";
 import { CompanyDayOffModal } from "@/features/leave/components/company-day-off-modal";
 import { LeavePolicyModal } from "@/features/leave/components/leave-policy-modal";
 import { LateArrivalPanel } from "@/features/attendance/components/late-arrival-panel";
-import { createClient } from "@/lib/supabase/client";
 import {
   CalendarDays,
   Check,
@@ -95,12 +94,13 @@ function HRLeaveRoleGate() {
 }
 
 function HRLeaveWorkspace() {
-  const supabase = createClient();
+  const { organizationId, userId: sessionUserId, userEmail: sessionUserEmail } = useAppSession();
   const { data: requests = [], isLoading: reqLoading, refetch: refetchReqs } = useLeaveRequests("all");
   const { data: allBalances = [], isLoading: balLoading, refetch: refetchBals } = useLeaveBalances();
   const { data: leaveTypes = [] } = useLeaveTypes();
   const { data: ledgerEntries = [] } = useLeaveLedger();
   const { data: policyConfig } = useZenXeaPolicyConfig();
+  const { data: dbEmployees = [] } = useHrLeaveEmployees(organizationId);
 
   const approveMutation = useApproveLeave();
   const rejectMutation = useRejectLeave();
@@ -122,38 +122,8 @@ function HRLeaveWorkspace() {
 
   const pendingRequests = requests.filter((r) => r.status === "pending");
 
-  // Employee summary list & current user (for separation of duties UI state)
-  const [dbEmployees, setDbEmployees] = React.useState<Array<{ id: string; full_name: string; email: string }>>([]);
-  const [currentUserId, setCurrentUserId] = React.useState<string | null>(null);
-  const [currentUserEmail, setCurrentUserEmail] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    async function loadEmps() {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (session?.user) {
-        setCurrentUserId(session.user.id);
-        setCurrentUserEmail(session.user.email || null);
-      }
-      const { data } = await supabase
-        .from("employees")
-        .select("id, full_name, email")
-        .eq("status", "active")
-        .order("full_name");
-      if (Array.isArray(data) && data.length > 0) {
-        setDbEmployees(data);
-      } else if (isDemoModeEnabled()) {
-        setDbEmployees(
-          getStoredUsers().map((u) => ({
-            id: u.id,
-            full_name: u.name,
-            email: u.email,
-          }))
-        );
-      }
-    }
-    loadEmps();
-  }, [supabase]);
+  const currentUserId = sessionUserId || null;
+  const currentUserEmail = sessionUserEmail || null;
 
   // Merge active workforce employees with any requesters (e.g. demo Active User) so balances never mismatch
   const employees = React.useMemo(() => {

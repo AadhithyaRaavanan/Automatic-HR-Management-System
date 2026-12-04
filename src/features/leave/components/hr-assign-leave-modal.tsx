@@ -3,11 +3,14 @@
 import * as React from "react";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
-import { useLeaveTypes, useHRAssignLeave } from "../hooks/use-leave";
-import { createClient } from "@/lib/supabase/client";
+import {
+  useLeaveTypes,
+  useHRAssignLeave,
+  useHrLeaveEmployees,
+} from "../hooks/use-leave";
+import { useAppSession } from "@/components/shell/app-shell";
 import { format } from "date-fns";
-import { AlertCircle, UserPlus, Users } from "lucide-react";
-import { getStoredUsers } from "@/lib/storage/demo-store";
+import { AlertCircle, RefreshCw, Users } from "lucide-react";
 
 interface HRAssignLeaveModalProps {
   open: boolean;
@@ -15,11 +18,16 @@ interface HRAssignLeaveModalProps {
 }
 
 export function HRAssignLeaveModal({ open, onOpenChange }: HRAssignLeaveModalProps) {
-  const supabase = createClient();
+  const { organizationId } = useAppSession();
   const { data: leaveTypes = [] } = useLeaveTypes();
+  const {
+    data: employees = [],
+    isLoading: employeesLoading,
+    error: employeesError,
+    refetch: refetchEmployees,
+  } = useHrLeaveEmployees(organizationId, open);
   const assignMutation = useHRAssignLeave();
 
-  const [employees, setEmployees] = React.useState<Array<{ id: string; full_name: string; email: string }>>([]);
   const [selectedEmpIds, setSelectedEmpIds] = React.useState<string[]>([]);
   const [leaveTypeId, setLeaveTypeId] = React.useState<string>("");
   const [startDate, setStartDate] = React.useState<string>(format(new Date(), "yyyy-MM-dd"));
@@ -27,28 +35,6 @@ export function HRAssignLeaveModal({ open, onOpenChange }: HRAssignLeaveModalPro
   const [dayPart, setDayPart] = React.useState<"full" | "first_half" | "second_half">("full");
   const [reason, setReason] = React.useState<string>("");
   const [overrideBalance, setOverrideBalance] = React.useState<boolean>(false);
-
-  // Load active employees dynamically from database
-  React.useEffect(() => {
-    async function loadEmps() {
-      try {
-        const { data, error } = await supabase
-          .from("employees")
-          .select("id, full_name, email")
-          .eq("status", "active")
-          .order("full_name");
-        if (!error && data && Array.isArray(data)) {
-          setEmployees(data as any[]);
-          return;
-        }
-      } catch {}
-      const stored: Array<{ id: string; full_name: string; email: string }> = getStoredUsers().map((u) => ({ id: u.id, full_name: u.name, email: u.email }));
-      setEmployees(stored);
-    }
-    if (open) {
-      loadEmps();
-    }
-  }, [open, supabase]);
 
   // Set default leave type
   React.useEffect(() => {
@@ -105,34 +91,65 @@ export function HRAssignLeaveModal({ open, onOpenChange }: HRAssignLeaveModalPro
               <Users className="w-3.5 h-3.5 text-brand-purple" />
               Target Employees ({selectedEmpIds.length} selected)
             </label>
-            <button
-              type="button"
-              onClick={handleSelectAll}
-              className="text-[11px] font-bold text-brand-purple hover:underline cursor-pointer"
-            >
-              {selectedEmpIds.length === employees.length ? "Deselect All" : "Select All"}
-            </button>
+            <div className="flex items-center gap-2">
+              {employeesError && (
+                <button
+                  type="button"
+                  onClick={() => void refetchEmployees()}
+                  className="text-[11px] font-bold text-brand-purple hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
+              )}
+              {employees.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAll}
+                  className="text-[11px] font-bold text-brand-purple hover:underline cursor-pointer"
+                >
+                  {selectedEmpIds.length === employees.length ? "Deselect All" : "Select All"}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="max-h-36 overflow-y-auto border border-border-light rounded-xl p-2 bg-card-subtle divide-y divide-border-light/40">
-            {employees.map((emp) => {
-              const isChecked = selectedEmpIds.includes(emp.id);
-              return (
-                <label
-                  key={emp.id}
-                  className="flex items-center gap-2.5 py-1.5 px-2 hover:bg-card rounded-lg cursor-pointer text-xs"
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => toggleEmp(emp.id)}
-                    className="rounded text-brand-purple focus:ring-brand-purple"
-                  />
-                  <span className="font-bold text-text-primary">{emp.full_name}</span>
-                  <span className="text-[11px] text-text-tertiary">({emp.email})</span>
-                </label>
-              );
-            })}
+            {employeesLoading ? (
+              <div className="py-3 px-2 text-xs text-text-tertiary">
+                Loading organization employees...
+              </div>
+            ) : employeesError ? (
+              <div className="py-2.5 px-2 text-xs text-rose-600 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{(employeesError as Error).message || "Unable to load employees."}</span>
+              </div>
+            ) : employees.length === 0 ? (
+              <div className="py-3 px-2 text-xs text-amber-600">
+                No active employees found in this organization. Approve or activate employees under Employees first.
+              </div>
+            ) : (
+              employees.map((emp) => {
+                const isChecked = selectedEmpIds.includes(emp.id);
+                return (
+                  <label
+                    key={emp.id}
+                    className="flex items-center gap-2.5 py-1.5 px-2 hover:bg-card rounded-lg cursor-pointer text-xs"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleEmp(emp.id)}
+                      className="rounded text-brand-purple focus:ring-brand-purple"
+                    />
+                    <span className="font-bold text-text-primary">{emp.full_name}</span>
+                    {emp.email && (
+                      <span className="text-[11px] text-text-tertiary">({emp.email})</span>
+                    )}
+                  </label>
+                );
+              })
+            )}
           </div>
         </div>
 

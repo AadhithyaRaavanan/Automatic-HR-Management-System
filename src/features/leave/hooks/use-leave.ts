@@ -1541,3 +1541,130 @@ export function useReviewLateArrival() {
     },
   });
 }
+
+export interface HrLeaveEmployeeOption {
+  id: string;
+  full_name: string;
+  email: string;
+  status?: string | null;
+  role?: string | null;
+}
+
+const INACTIVE_EMP_STATUSES = new Set([
+  "inactive",
+  "deactivated",
+  "suspended",
+  "terminated",
+]);
+
+function normalizeHrEmployeeRows(rows: any[]): HrLeaveEmployeeOption[] {
+  const seen = new Set<string>();
+  const out: HrLeaveEmployeeOption[] = [];
+  for (const row of rows || []) {
+    const id = String(row?.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    const status = String(row?.status || "active").trim().toLowerCase();
+    if (INACTIVE_EMP_STATUSES.has(status)) continue;
+    seen.add(id);
+    const email = String(row?.email || "").trim();
+    const fullName = String(row?.full_name || row?.name || email || "Employee").trim();
+    out.push({
+      id,
+      full_name: fullName,
+      email,
+      status: row?.status || "active",
+      role: row?.role || null,
+    });
+  }
+  return out.sort((a, b) => a.full_name.localeCompare(b.full_name));
+}
+
+export async function fetchHrOrganizationEmployees(params: {
+  supabase: ReturnType<typeof createClient>;
+  organizationId?: string | null;
+}): Promise<HrLeaveEmployeeOption[]> {
+  const { supabase, organizationId } = params;
+
+  if (isDemoModeEnabled()) {
+    const stored = normalizeHrEmployeeRows(
+      getStoredUsers().map((u) => ({
+        id: u.id,
+        full_name: u.name,
+        email: u.email,
+        status: u.status,
+        role: u.role,
+      }))
+    );
+    if (stored.length > 0) return stored;
+  }
+
+  let apiErrorMessage: string | null = null;
+  if (typeof fetch === "function") {
+    try {
+      const headers: Record<string, string> = {};
+      if (organizationId) {
+        headers["x-organization-id"] = organizationId;
+      }
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          headers.Authorization = `Bearer ${session.access_token}`;
+        }
+      } catch {}
+
+      const res = await fetch("/api/employees", {
+        headers,
+        cache: "no-store",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(json?.employees)) {
+        return normalizeHrEmployeeRows(json.employees);
+      }
+      apiErrorMessage =
+        json?.error || `Failed to load organization employees (${res.status}).`;
+    } catch (err: any) {
+      apiErrorMessage = err?.message || "Failed to reach employees API.";
+    }
+  }
+
+  // Fallback to direct org-scoped query only if API unavailable or unauthorized via fetch mock
+  try {
+    let q = (supabase as any)
+      .from("employees")
+      .select("id, full_name, email, status, organization_id")
+      .order("full_name");
+    if (organizationId && typeof q.eq === "function") {
+      q = q.eq("organization_id", organizationId);
+    }
+    const { data, error } = await q;
+    if (!error && Array.isArray(data) && data.length > 0) {
+      return normalizeHrEmployeeRows(data);
+    }
+    if (error && !apiErrorMessage) {
+      apiErrorMessage = error.message;
+    }
+  } catch (err: any) {
+    if (!apiErrorMessage) {
+      apiErrorMessage = err?.message || "Failed to load employees.";
+    }
+  }
+
+  if (apiErrorMessage) {
+    throw new Error(apiErrorMessage);
+  }
+  return [];
+}
+
+export function useHrLeaveEmployees(
+  organizationId?: string | null,
+  enabled = true
+) {
+  const supabase = createClient();
+  return useQuery<HrLeaveEmployeeOption[]>({
+    queryKey: ["hr-leave-employees", organizationId || "default"],
+    enabled,
+    queryFn: () => fetchHrOrganizationEmployees({ supabase, organizationId }),
+  });
+}
