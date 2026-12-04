@@ -138,10 +138,24 @@ export function LateArrivalPanel({ isHrOrAdmin = false }: LateArrivalPanelProps)
                     </span>
                   </td>
                   <td className="py-2.5 pr-3 text-[11px] text-text-secondary">
-                    <span className="capitalize font-semibold">{ev.hr_review_status}</span>
+                    <span className="capitalize font-semibold">{ev.hr_review_status.replace(/_/g, " ")}</span>
                     {ev.hr_review_notes && (
-                      <span className="block text-[10px] text-text-tertiary truncate max-w-[180px]">
+                      <span className="block text-[10px] text-text-tertiary truncate max-w-[200px]">
                         {ev.hr_review_notes}
+                      </span>
+                    )}
+                    {(ev.hr_reviewed_by_name || ev.hr_reviewed_by || ev.hr_reviewed_at) && (
+                      <span className="block text-[10px] text-text-tertiary mt-0.5">
+                        {ev.hr_reviewed_by_name || ev.hr_reviewed_by
+                          ? `By ${ev.hr_reviewed_by_name || ev.hr_reviewed_by}`
+                          : ""}
+                        {ev.hr_reviewed_at
+                          ? `${ev.hr_reviewed_by_name || ev.hr_reviewed_by ? " • " : ""}${String(
+                              ev.hr_reviewed_at
+                            )
+                              .slice(0, 16)
+                              .replace("T", " ")}`
+                          : ""}
                       </span>
                     )}
                   </td>

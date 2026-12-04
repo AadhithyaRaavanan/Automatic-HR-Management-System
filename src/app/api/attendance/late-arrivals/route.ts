@@ -42,10 +42,9 @@ export async function GET(request: NextRequest) {
     ]);
 
     const role = String(member?.role || authCheck.role || "employee").toLowerCase();
-    const orgId =
-      member?.organization_id ||
-      emp?.organization_id ||
-      "00000000-0000-0000-0000-000000000001";
+    const orgId = normalizeOrgRecordUuid(
+      member?.organization_id || emp?.organization_id || authCheck.organizationId
+    );
 
     const isHrOrAdmin = role === "hr" || role === "admin";
     const targetEmpId =
@@ -74,8 +73,14 @@ export async function GET(request: NextRequest) {
       }),
     ]);
 
-    // Enrich employee names cleanly when HR views organization-wide events
-    const empIds = Array.from(new Set(events.map((e) => e.employee_id).filter(Boolean)));
+    // Enrich employee and reviewer names cleanly when viewing events
+    const empIds = Array.from(
+      new Set(
+        events
+          .flatMap((e) => [e.employee_id, e.hr_reviewed_by])
+          .filter((id): id is string => Boolean(id))
+      )
+    );
     const nameMap = new Map<string, string>();
     if (empIds.length > 0) {
       try {
@@ -84,7 +89,7 @@ export async function GET(request: NextRequest) {
           .select("id, full_name")
           .in("id", empIds);
         for (const row of (empRows || []) as any[]) {
-          nameMap.set(row.id, row.full_name);
+          if (row?.id && row?.full_name) nameMap.set(row.id, row.full_name);
         }
       } catch {}
     }
@@ -92,6 +97,9 @@ export async function GET(request: NextRequest) {
     const enrichedEvents = events.map((ev) => ({
       ...ev,
       employee_name: ev.employee_name || nameMap.get(ev.employee_id) || "Employee",
+      hr_reviewed_by_name:
+        ev.hr_reviewed_by_name ||
+        (ev.hr_reviewed_by ? nameMap.get(ev.hr_reviewed_by) || null : null),
     }));
 
     const selfMonthEvents = enrichedEvents.filter(
@@ -159,12 +167,28 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
-    const orgId = normalizeOrgRecordUuid(member?.organization_id);
+    const orgId = normalizeOrgRecordUuid(member?.organization_id || authCheck.organizationId);
+
+    // Resolve reviewer identity cleanly for audit & UI display
+    let actorName: string | null = null;
+    try {
+      const { data: reviewerEmp } = await db
+        .from("employees")
+        .select("full_name, email")
+        .eq("id", authCheck.userId)
+        .maybeSingle();
+      actorName = reviewerEmp?.full_name || authCheck.user?.email || null;
+    } catch {
+      actorName = authCheck.user?.email || null;
+    }
+
     const result = await updateLateArrivalHrReview({
       db,
+      fallbackDb: (authCheck as any).supabase,
       organizationId: orgId,
       eventId,
       actorId: authCheck.userId,
+      actorName,
       hrReviewStatus,
       hrReviewNotes,
     });

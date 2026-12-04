@@ -45,6 +45,7 @@ export interface LateArrivalEventRecord {
   hr_review_status: LateHrReviewStatus;
   hr_review_notes: string | null;
   hr_reviewed_by: string | null;
+  hr_reviewed_by_name?: string | null;
   hr_reviewed_at: string | null;
   auto_leave_deducted: boolean;
   created_at: string;
@@ -298,6 +299,7 @@ export async function listLateArrivalEvents(
         hr_review_status: rev?.hr_review_status || d.hr_review_status || "not_required",
         hr_review_notes: rev?.hr_review_notes ?? d.hr_review_notes ?? null,
         hr_reviewed_by: rev?.hr_reviewed_by ?? d.hr_reviewed_by ?? null,
+        hr_reviewed_by_name: rev?.hr_reviewed_by_name ?? d.hr_reviewed_by_name ?? null,
         hr_reviewed_at: rev?.hr_reviewed_at ?? d.hr_reviewed_at ?? null,
         auto_leave_deducted: Boolean(d.auto_leave_deducted),
       } as LateArrivalEventRecord);
@@ -406,13 +408,24 @@ export async function recordCheckInLateArrival(params: {
  */
 export async function updateLateArrivalHrReview(params: {
   db: any;
+  fallbackDb?: any;
   organizationId: string;
   eventId: string;
   actorId: string;
+  actorName?: string | null;
   hrReviewStatus: Exclude<LateHrReviewStatus, "not_required">;
   hrReviewNotes: string;
 }): Promise<{ ok: boolean; error?: string; review?: Record<string, any> }> {
-  const { db, organizationId, eventId, actorId, hrReviewStatus, hrReviewNotes } = params;
+  const {
+    db,
+    fallbackDb,
+    organizationId,
+    eventId,
+    actorId,
+    actorName = null,
+    hrReviewStatus,
+    hrReviewNotes,
+  } = params;
 
   const orgUuid = normalizeOrgRecordUuid(organizationId);
   const recordUuid = UUID_REGEX.test(eventId) ? eventId : orgUuid;
@@ -423,17 +436,22 @@ export async function updateLateArrivalHrReview(params: {
     hr_review_status: hrReviewStatus,
     hr_review_notes: hrReviewNotes.trim(),
     hr_reviewed_by: actorId,
+    hr_reviewed_by_name: actorName || null,
     hr_reviewed_at: nowIso,
   };
 
-  const { error } = await insertAuditLogSafe(db, {
-    organization_id: orgUuid,
-    actor_id: UUID_REGEX.test(actorId) ? actorId : null,
-    action: LATE_ARRIVAL_REVIEW_ACTION,
-    table_name: "attendance_sessions",
-    record_id: recordUuid,
-    new_data: reviewPayload,
-  });
+  const { error } = await insertAuditLogSafe(
+    db,
+    {
+      organization_id: orgUuid,
+      actor_id: UUID_REGEX.test(actorId) ? actorId : null,
+      action: LATE_ARRIVAL_REVIEW_ACTION,
+      table_name: "attendance_sessions",
+      record_id: recordUuid,
+      new_data: reviewPayload,
+    },
+    fallbackDb
+  );
 
   if (error) {
     return { ok: false, error: error.message || "Failed to save HR review" };

@@ -43,6 +43,7 @@ vi.mock("@/lib/supabase/admin", () => ({
 
 import { GET as processTimeoutsGet } from "@/app/api/attendance/process-timeouts/route";
 import { GET as leaveRequestsGet } from "@/app/api/leave/requests/route";
+import { PATCH as lateArrivalsPatch } from "@/app/api/attendance/late-arrivals/route";
 import { getKpiCallerContext } from "@/features/kpi/auth-helper";
 
 describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
@@ -277,5 +278,87 @@ describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
     expect(balsRes.status).toBe(200);
     expect(balsJson.balances).toHaveLength(1);
     expect(balsJson.balances[0].leave_types.code).toBe("EL");
+  });
+
+  it("records HR late-arrival review decision, notes, reviewer identity, and timestamp without deducting EL/CL/SL", async () => {
+    const tablesTouched: string[] = [];
+    const makeDb = (callerRole: string) => ({
+      from: vi.fn((table: string) => {
+        tablesTouched.push(table);
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          maybeSingle: async () => {
+            if (table === "organization_members") {
+              return { data: { role: callerRole, organization_id: "org-1" }, error: null };
+            }
+            if (table === "employees") {
+              return { data: { full_name: "HR Reviewer", email: "hr@zenxea.com" }, error: null };
+            }
+            return { data: null, error: null };
+          },
+          insert: vi.fn(async () => ({ error: null })),
+        };
+        return chain;
+      }),
+    });
+
+    // Non-HR/Admin employee is denied 403
+    mockGetAdminClient.mockReturnValue(makeDb("employee"));
+    mockRequireApprovedUser.mockResolvedValue({
+      user: { id: "emp-1", email: "emp@zenxea.com" },
+      role: "employee",
+      userId: "emp-1",
+      organizationId: "org-1",
+      supabase: makeDb("employee"),
+    });
+    const deniedRes = await lateArrivalsPatch(
+      new NextRequest("http://localhost:3000/api/attendance/late-arrivals", {
+        method: "PATCH",
+        body: JSON.stringify({
+          eventId: "ev-1",
+          hrReviewStatus: "excused",
+          hrReviewNotes: "Approved transit delay",
+        }),
+      })
+    );
+    expect(deniedRes.status).toBe(403);
+
+    // HR/Admin review succeeds with decision, notes, reviewer identity, and timestamp
+    tablesTouched.length = 0;
+    const hrDb = makeDb("hr");
+    mockGetAdminClient.mockReturnValue(hrDb);
+    mockRequireApprovedUser.mockResolvedValue({
+      user: { id: "hr-1", email: "hr@zenxea.com" },
+      role: "hr",
+      userId: "hr-1",
+      organizationId: "org-1",
+      supabase: hrDb,
+    });
+
+    const okRes = await lateArrivalsPatch(
+      new NextRequest("http://localhost:3000/api/attendance/late-arrivals", {
+        method: "PATCH",
+        body: JSON.stringify({
+          eventId: "ev-1",
+          hrReviewStatus: "excused",
+          hrReviewNotes: "Approved transit delay",
+        }),
+      })
+    );
+    const json = await okRes.json();
+    expect(okRes.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(json.review).toMatchObject({
+      event_id: "ev-1",
+      hr_review_status: "excused",
+      hr_review_notes: "Approved transit delay",
+      hr_reviewed_by: "hr-1",
+      hr_reviewed_by_name: "HR Reviewer",
+    });
+    expect(json.review.hr_reviewed_at).toBeTruthy();
+    expect(tablesTouched).not.toContain("leave_balances");
+    expect(tablesTouched).not.toContain("leave_requests");
+    expect(tablesTouched).not.toContain("leave_balance_adjustments");
   });
 });

@@ -158,15 +158,23 @@ describe("Zen Xea Late-Arrival & Monthly Grace Rules", () => {
       organizationId: "00000000-0000-0000-0000-000000000001",
       eventId: "sess-123",
       actorId: "hr-admin-1",
+      actorName: "Priya HR",
       hrReviewStatus: "excused",
       hrReviewNotes: "Approved transit delay exception",
     });
 
     expect(res.ok).toBe(true);
     expect(res.review?.hr_review_status).toBe("excused");
+    expect(res.review?.hr_review_notes).toBe("Approved transit delay exception");
     expect(res.review?.hr_reviewed_by).toBe("hr-admin-1");
+    expect(res.review?.hr_reviewed_by_name).toBe("Priya HR");
     expect(res.review?.hr_reviewed_at).toBeTruthy();
     expect(auditPayloads).toHaveLength(1);
     expect(auditPayloads[0].action).toBe("ATTENDANCE_LATE_REVIEW_UPDATED");
+    // Late-arrival HR review must only write to audit_logs and never deduct EL/CL/SL balances
+    expect(mockDb.from).toHaveBeenCalledTimes(1);
+    expect(mockDb.from).toHaveBeenCalledWith("audit_logs");
+    expect(mockDb.from).not.toHaveBeenCalledWith("leave_balances");
+    expect(mockDb.from).not.toHaveBeenCalledWith("leave_requests");
   });
 });
