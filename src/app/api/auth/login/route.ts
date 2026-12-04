@@ -448,14 +448,20 @@ export async function POST(request: NextRequest) {
     }
 
     const { data: employee } = await (supabase as any).from("employees")
-      .select("status, organization_id").eq("id", authData.user.id).maybeSingle();
+      .select("status, organization_id, onboarding_completed").eq("id", authData.user.id).maybeSingle();
     const organizationId = request.cookies.get("pulse_org_id")?.value || employee?.organization_id;
     const { data: profile } = organizationId
       ? await (supabase as any).from("onboarding_profiles").select("status")
           .eq("user_id", authData.user.id).eq("organization_id", organizationId).maybeSingle()
       : { data: null };
-    const isApproved = profile?.status === "approved" && employee?.status === "active";
-    const isPendingApproval = profile?.status === "submitted";
+    const profStatus = String(profile?.status || "").toLowerCase();
+    const isApproved =
+      (employee?.status === "active" &&
+        (profStatus === "approved" || (!profStatus && employee?.onboarding_completed === true))) ||
+      (isDemoModeEnabled() &&
+        !["draft", "submitted", "under_review", "resubmitted", "changes_requested", "rejected"].includes(profStatus));
+    const isPendingApproval =
+      profStatus === "submitted" || profStatus === "under_review" || profStatus === "resubmitted";
     if (!isApproved) {
       if (isPendingApproval) {
         return createSuccessResponse({

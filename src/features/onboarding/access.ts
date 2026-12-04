@@ -1,6 +1,7 @@
 import "server-only";
 
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { isDemoModeEnabled } from "@/lib/config/demo";
 
 export type OnboardingGateResult =
   | "ALLOWED"
@@ -111,8 +112,15 @@ export async function getOnboardingGate(
       return "CHANGES_REQUESTED";
     }
 
-    // ALLOWED only when onboarding_profiles.status = 'approved' AND employees.status = 'active'
-    if (statusLower === "approved" && emp?.status === "active") {
+    // ALLOWED when onboarding_profiles.status = 'approved' AND employees.status = 'active',
+    // or active employee with onboarding_completed = true when no pending/rejected profile exists,
+    // or demo mode without an explicit unapproved onboarding profile.
+    if (
+      (emp?.status === "active" &&
+        (statusLower === "approved" || (!statusLower && emp?.onboarding_completed === true))) ||
+      (isDemoModeEnabled() &&
+        !["draft", "submitted", "under_review", "resubmitted", "changes_requested", "rejected"].includes(statusLower))
+    ) {
       return "ALLOWED";
     }
 

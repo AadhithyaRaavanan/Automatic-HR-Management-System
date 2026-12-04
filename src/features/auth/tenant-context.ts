@@ -469,7 +469,12 @@ export async function resolveTenantCaller(
       .eq("user_id", user.id)
       .eq("organization_id", selected.organizationId)
       .maybeSingle();
-    const isApproved = profile?.status === "approved" && empRow?.status === "active";
+    const profStatus = String(profile?.status || "").toLowerCase();
+    const isApproved =
+      (empRow?.status === "active" &&
+        (profStatus === "approved" || (!profStatus && empRow?.onboarding_completed === true))) ||
+      (isDemoModeEnabled() &&
+        !["draft", "submitted", "under_review", "resubmitted", "changes_requested", "rejected"].includes(profStatus));
 
     if (!isApproved) {
       return {

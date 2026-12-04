@@ -251,3 +251,73 @@ export function deduplicateLeaveTypes(
       return a.name.localeCompare(b.name);
     });
 }
+
+const SEPARATE_CATEGORY_DEFAULTS: Array<{
+  code: "CL" | "SL" | "EL";
+  name: string;
+  fallbackId: string;
+}> = [
+  { code: "CL", name: "Casual Leave", fallbackId: "00000000-0000-0000-0000-000000000001" },
+  { code: "SL", name: "Sick Leave", fallbackId: "00000000-0000-0000-0000-000000000002" },
+  { code: "EL", name: "Earned Leave", fallbackId: "00000000-0000-0000-0000-000000000003" },
+];
+
+/**
+ * Ensures Casual Leave (CL), Sick Leave (SL), and Earned Leave (EL) each render as
+ * completely separate balance cards even before HR allocates rows (`0d` values, no fake ledger).
+ */
+export function ensureSeparateCategoryBalances(
+  balances: LeaveBalance[],
+  leaveTypes: LeaveType[] = [],
+  employeeId?: string | null,
+  organizationId?: string | null
+): LeaveBalance[] {
+  const deduped = deduplicateLeaveBalances(balances);
+  const byCategory = new Map<string, LeaveBalance>();
+
+  for (const row of deduped) {
+    const cat = resolveCanonicalLeaveCategory(row.leave_types?.code, row.leave_types?.name);
+    if (!byCategory.has(cat)) {
+      byCategory.set(cat, row);
+    }
+  }
+
+  const curYear = new Date().getFullYear();
+  const orgId = organizationId || "00000000-0000-0000-0000-000000000001";
+  const empId = employeeId || "self";
+
+  for (const def of SEPARATE_CATEGORY_DEFAULTS) {
+    if (byCategory.has(def.code)) continue;
+    const matchedType = leaveTypes.find(
+      (lt) => resolveCanonicalLeaveCategory(lt.code, lt.name) === def.code
+    );
+    const typeId = matchedType?.id || def.fallbackId;
+    byCategory.set(def.code, {
+      id: `unallocated-${empId}-${def.code}`,
+      organization_id: matchedType?.organization_id || orgId,
+      employee_id: empId,
+      leave_type_id: typeId,
+      period_start: `${curYear}-01-01`,
+      period_end: `${curYear}-12-31`,
+      allocated: 0,
+      used: 0,
+      carried_forward: 0,
+      adjusted: 0,
+      leave_types: matchedType || {
+        id: typeId,
+        organization_id: orgId,
+        name: def.name,
+        code: def.code,
+        is_paid: true,
+        is_active: true,
+      },
+    });
+  }
+
+  const rank = (code: string) =>
+    code === "CL" ? 0 : code === "SL" ? 1 : code === "EL" ? 2 : 3;
+
+  return Array.from(byCategory.entries())
+    .sort((a, b) => rank(a[0]) - rank(b[0]))
+    .map(([, row]) => row);
+}

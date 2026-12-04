@@ -844,8 +844,8 @@ export default function OnboardingPage() {
     return null;
   }
 
-  // B. COMPLETED or VERIFIED state view
-  if (["COMPLETED", "VERIFIED"].includes(workflowStatus)) {
+  // B. APPROVED, COMPLETED, or VERIFIED state view
+  if (["APPROVED", "COMPLETED", "VERIFIED"].includes(workflowStatus)) {
     return (
       <div className="min-h-screen bg-surface-ground flex flex-col justify-center items-center p-6">
         <div className="max-w-xl w-full bg-card rounded-3xl border border-status-success/30 shadow-float p-8 sm:p-10 text-center space-y-6">

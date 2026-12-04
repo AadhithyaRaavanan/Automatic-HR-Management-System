@@ -12,9 +12,10 @@ import {
   useLeaveBalances,
   useLeaveRequests,
   useLeaveLedger,
+  useLeaveTypes,
   useZenXeaPolicyConfig,
 } from "@/features/leave/hooks/use-leave";
-import { deduplicateLeaveBalances } from "@/features/leave/leave-balances";
+import { ensureSeparateCategoryBalances } from "@/features/leave/leave-balances";
 import { Plus, RefreshCw, Calendar, Filter, CalendarDays } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -37,10 +38,16 @@ function LeavePageContent() {
     organizationId,
   });
 
+  const { data: leaveTypes = [] } = useLeaveTypes();
+
   const balances = React.useMemo(
-    () => deduplicateLeaveBalances(rawBalances),
-    [rawBalances]
+    () => ensureSeparateCategoryBalances(rawBalances, leaveTypes, userId, organizationId),
+    [rawBalances, leaveTypes, userId, organizationId]
   );
+
+  const hasOnlyZeroPlaceholders =
+    rawBalances.length === 0 ||
+    rawBalances.every((b) => String(b.id || "").startsWith("unallocated-"));
 
   const {
     data: requests = [],
@@ -169,6 +176,11 @@ function LeavePageContent() {
           <h2 className="text-xs font-medium text-text-secondary">
             Current balances
           </h2>
+          {!balancesLoading && hasOnlyZeroPlaceholders && (
+            <span className="text-[11px] text-text-tertiary">
+              No HR quotas allocated yet (0d available until allocated)
+            </span>
+          )}
         </div>
 
         {balancesLoading ? (

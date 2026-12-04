@@ -69,3 +69,46 @@ it.each([
   const result = await visit(path!);
   expect(result.headers.get("location")).toBe(destination ? "https://pulse.example" + destination : null);
 });
+
+it("does not trap active onboarded employees or demo-mode sessions on /onboarding when onboarding_profiles is absent", async () => {
+  auth.getClaims.mockResolvedValue({
+    data: { claims: { sub: "emp-onboarded", aal: "aal2", email: "user@zenxea.com" } },
+  });
+  from.mockImplementation((table: string) => {
+    const q = {
+      select: () => q,
+      eq: () => q,
+      limit: async () => ({ data: [{ role: "employee", organization_id: "org1" }] }),
+      maybeSingle: async () =>
+        table === "employees"
+          ? { data: { status: "active", onboarding_completed: true } }
+          : { data: null },
+    };
+    return q;
+  });
+
+  expect((await visit("/leave")).headers.get("location")).toBeNull();
+  expect((await visit("/onboarding")).headers.get("location")).toBe("https://pulse.example/dashboard");
+
+  const prevDemo = process.env.NEXT_PUBLIC_DEMO_MODE;
+  process.env.NEXT_PUBLIC_DEMO_MODE = "true";
+  try {
+    from.mockImplementation(() => {
+      const q = {
+        select: () => q,
+        eq: () => q,
+        limit: async () => ({ data: [] }),
+        maybeSingle: async () => ({ data: null }),
+      };
+      return q;
+    });
+    expect((await visit("/attendance")).headers.get("location")).toBeNull();
+    expect((await visit("/onboarding")).headers.get("location")).toBe("https://pulse.example/dashboard");
+  } finally {
+    if (prevDemo === undefined) {
+      delete process.env.NEXT_PUBLIC_DEMO_MODE;
+    } else {
+      process.env.NEXT_PUBLIC_DEMO_MODE = prevDemo;
+    }
+  }
+});

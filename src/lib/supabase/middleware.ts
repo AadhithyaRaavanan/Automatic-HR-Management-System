@@ -115,6 +115,14 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.redirect(url);
   }
   // Never trust mutable user_metadata for roles; use verified JWT/app_metadata or authoritative DB lookup below
+  const checkClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+    ? createServerClient<Database>(
+        process.env.NEXT_PUBLIC_SUPABASE_URL || "",
+        process.env.SUPABASE_SERVICE_ROLE_KEY,
+        { cookies: { getAll: () => [], setAll: () => {} } }
+      )
+    : supabase;
+
   let userRole = (claims?.user_role ||
     claims?.app_metadata?.user_role) as EmployeeRole | undefined;
   let resolvedOrgId: string | undefined =
@@ -123,31 +131,48 @@ export async function updateSession(request: NextRequest) {
     claims?.app_metadata?.organization_id;
 
   if (isTokenValid && claims?.sub) {
-    userRole = undefined;
+    let memLookupErrored = false;
     try {
       const selectedCookieOrg = request.cookies.get("pulse_org_id")?.value;
-      const memberQ = (supabase as any)
+      const memberQ = (checkClient as any)
         .from("organization_members")
         .select("role, organization_id")
         .eq("user_id", claims.sub)
         .eq("status", "active");
-      const { data: memRows } = selectedCookieOrg
+      const memberRes = selectedCookieOrg
         ? await memberQ.eq("organization_id", selectedCookieOrg).limit(1)
         : await memberQ.limit(2);
-      if (Array.isArray(memRows) && memRows.length === 1 && memRows[0]?.role) {
+      const memRows = memberRes?.data;
+      if (memberRes?.error) {
+        memLookupErrored = true;
+      } else if (Array.isArray(memRows) && memRows.length === 1 && memRows[0]?.role) {
         userRole = String(memRows[0].role).toLowerCase() as EmployeeRole;
         resolvedOrgId = memRows[0].organization_id;
+      } else {
+        userRole = undefined;
       }
-    } catch {}
+    } catch {
+      memLookupErrored = true;
+    }
+    if (memLookupErrored && isDemoModeEnabled()) {
+      userRole =
+        (request.cookies.get("remotehr_role")?.value as EmployeeRole | undefined) ||
+        userRole;
+    }
   }
 
-  // In demo mode: if role claim is missing from JWT, resolve dynamically from demo preset email
-  if (!userRole && isDemoModeEnabled() && userEmail) {
-    const emailLower = userEmail.toLowerCase();
-    if (emailLower.includes("admin")) userRole = "admin";
-    else if (emailLower.includes("hr")) userRole = "hr";
-    else if (emailLower.includes("manager")) userRole = "manager";
-    else userRole = "employee";
+  // In demo mode: if role claim is missing from JWT, resolve dynamically from cookie or demo preset email
+  if (!userRole && isDemoModeEnabled()) {
+    const cookieRole = request.cookies.get("remotehr_role")?.value?.toLowerCase();
+    if (cookieRole && ["employee", "team_lead", "manager", "hr", "admin"].includes(cookieRole)) {
+      userRole = cookieRole as EmployeeRole;
+    } else if (userEmail) {
+      const emailLower = userEmail.toLowerCase();
+      if (emailLower.includes("admin")) userRole = "admin";
+      else if (emailLower.includes("hr")) userRole = "hr";
+      else if (emailLower.includes("manager")) userRole = "manager";
+      else userRole = "employee";
+    }
   }
   userRole = userRole || "employee";
 
@@ -254,16 +279,8 @@ export async function updateSession(request: NextRequest) {
 
     if (!isSuperAdmin && userId) {
       try {
-        const checkClient = process.env.SUPABASE_SERVICE_ROLE_KEY
-          ? createServerClient<Database>(
-              process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-              process.env.SUPABASE_SERVICE_ROLE_KEY,
-              { cookies: { getAll: () => [], setAll: () => {} } }
-            )
-          : supabase;
-
         let profileQuery = (checkClient as any).from("onboarding_profiles").select("status").eq("user_id", userId);
-        let employeeQuery = (checkClient as any).from("employees").select("status").eq("id", userId);
+        let employeeQuery = (checkClient as any).from("employees").select("status, onboarding_completed").eq("id", userId);
         if (resolvedOrgId) {
           profileQuery = profileQuery.eq("organization_id", resolvedOrgId);
           employeeQuery = employeeQuery.eq("organization_id", resolvedOrgId);
@@ -271,19 +288,33 @@ export async function updateSession(request: NextRequest) {
         const [onbRes, empRes] = await Promise.all([profileQuery.maybeSingle(), employeeQuery.maybeSingle()]);
         const profStatus = (onbRes.data?.status || "").toLowerCase();
         const empStatus = (empRes.data?.status || "").toLowerCase();
+        const empOnboarded = empRes.data?.onboarding_completed === true;
 
-        if (profStatus === "approved" && empStatus === "active") {
+        if (
+          (empStatus === "active" && (profStatus === "approved" || (!profStatus && empOnboarded))) ||
+          (isDemoModeEnabled() &&
+            !["draft", "submitted", "under_review", "resubmitted", "changes_requested", "rejected"].includes(profStatus))
+        ) {
           isAllowed = true;
           gateStatus = "ALLOWED";
         } else if (profStatus === "changes_requested" || profStatus === "rejected") {
           gateStatus = "CHANGES_REQUESTED";
-        } else if (profStatus === "submitted") {
+        } else if (
+          profStatus === "submitted" ||
+          profStatus === "under_review" ||
+          profStatus === "resubmitted"
+        ) {
           gateStatus = "PENDING_APPROVAL";
         } else {
           gateStatus = "ONBOARDING_REQUIRED";
         }
       } catch {
-        gateStatus = "ONBOARDING_REQUIRED";
+        if (isDemoModeEnabled()) {
+          isAllowed = true;
+          gateStatus = "ALLOWED";
+        } else {
+          gateStatus = "ONBOARDING_REQUIRED";
+        }
       }
     }
 

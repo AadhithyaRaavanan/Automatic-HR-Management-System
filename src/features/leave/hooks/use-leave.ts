@@ -13,7 +13,11 @@ import {
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getStoredUsers } from "@/lib/storage/demo-store";
-import { deduplicateLeaveBalances, deduplicateLeaveTypes } from "../leave-balances";
+import {
+  deduplicateLeaveBalances,
+  deduplicateLeaveTypes,
+  ensureSeparateCategoryBalances,
+} from "../leave-balances";
 import {
   DEFAULT_ZENXEA_POLICY_CONFIG,
   mergeZenXeaPolicyConfig,
@@ -160,6 +164,7 @@ export function useLeaveBalances(
   options?: { selfOnly?: boolean; organizationId?: string | null }
 ) {
   const supabase = createClient();
+  const queryClient = useQueryClient();
   const selfOnly = Boolean(options?.selfOnly);
   const organizationId = options?.organizationId || undefined;
 
@@ -263,6 +268,9 @@ export function useLeaveBalances(
         return allRows;
       }
 
+      const getCachedLeaveTypes = () =>
+        (queryClient.getQueryData(["leave-types"]) as LeaveType[] | undefined) || mockLeaveTypes;
+
       if (selfOnly && !targetEmployeeId) {
         const {
           data: { session },
@@ -272,7 +280,12 @@ export function useLeaveBalances(
           (await supabase.auth.getUser().catch(() => null))?.data?.user?.id ||
           undefined;
         if (!targetEmployeeId) {
-          return [];
+          return ensureSeparateCategoryBalances(
+            [],
+            getCachedLeaveTypes(),
+            undefined,
+            targetOrgId
+          );
         }
       }
 
@@ -295,7 +308,9 @@ export function useLeaveBalances(
         const rows = (data as LeaveBalance[]).filter(
           (row) => row.leave_types?.is_active !== false
         );
-        return selfOnly || targetEmployeeId ? deduplicateLeaveBalances(rows) : rows;
+        return selfOnly || targetEmployeeId
+          ? ensureSeparateCategoryBalances(rows, getCachedLeaveTypes(), targetEmployeeId, targetOrgId)
+          : rows;
       }
 
       const balParams = new URLSearchParams({ view: "balances" });
@@ -309,7 +324,9 @@ export function useLeaveBalances(
         const rows = apiRes.balances.filter(
           (row) => row.leave_types?.is_active !== false
         );
-        return selfOnly || targetEmployeeId ? deduplicateLeaveBalances(rows) : rows;
+        return selfOnly || targetEmployeeId
+          ? ensureSeparateCategoryBalances(rows, getCachedLeaveTypes(), targetEmployeeId, targetOrgId)
+          : rows;
       }
 
       if (error) {
@@ -319,11 +336,15 @@ export function useLeaveBalances(
           error.code === "42501" ||
           /does not exist|schema cache|permission denied/i.test(error.message || "")
         ) {
-          return [];
+          return selfOnly || targetEmployeeId
+            ? ensureSeparateCategoryBalances([], getCachedLeaveTypes(), targetEmployeeId, targetOrgId)
+            : [];
         }
         throw error;
       }
-      return [];
+      return selfOnly || targetEmployeeId
+        ? ensureSeparateCategoryBalances([], getCachedLeaveTypes(), targetEmployeeId, targetOrgId)
+        : [];
     },
   });
 }

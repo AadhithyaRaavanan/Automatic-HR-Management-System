@@ -5,7 +5,9 @@ import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/re
 import {
   deduplicateLeaveBalances,
   deduplicateLeaveTypes,
+  ensureSeparateCategoryBalances,
 } from "@/features/leave/leave-balances";
+import { deriveLeaveLedgerFromState } from "@/features/leave/zenxea-leave-engine";
 import type { LeaveBalance, LeaveType } from "@/features/leave/types";
 
 const mockRouterRefresh = vi.fn();
@@ -240,6 +242,30 @@ describe("/leave page balances and refresh", () => {
       expect(mockRefetchRequests).toHaveBeenCalledWith({ throwOnError: true });
       expect(ledgerRefreshBtn.disabled).toBe(false);
     });
+  });
+
+  it("renders separate 0d CL, SL, and EL cards without fake ledger entries when no balance rows exist", () => {
+    const emptyFallback = ensureSeparateCategoryBalances([], [], "user-1", "org-1");
+    expect(emptyFallback).toHaveLength(3);
+    expect(emptyFallback.map((b) => b.leave_types?.code)).toEqual(["CL", "SL", "EL"]);
+    expect(emptyFallback.every((b) => b.allocated === 0 && b.used === 0 && b.adjusted === 0 && b.carried_forward === 0)).toBe(true);
+    expect(deriveLeaveLedgerFromState({ balances: emptyFallback, employeeId: "user-1" })).toEqual([]);
+
+    mockUseLeaveBalances.mockReturnValue({
+      data: [],
+      isLoading: false,
+      refetch: mockRefetchBalances,
+    });
+    render(<LeavePage />);
+
+    const cards = screen.getAllByTestId("leave-balance-card");
+    expect(cards).toHaveLength(3);
+    expect(cards.map((c) => c.textContent)).toEqual([
+      "Casual Leave",
+      "Sick Leave",
+      "Earned Leave",
+    ]);
+    expect(screen.queryByText("No leave balances allocated yet")).toBeNull();
   });
 });
 
