@@ -28,6 +28,13 @@ export async function POST(request: NextRequest) {
     const empName = emp?.full_name || (user.user_metadata as any)?.full_name || "An employee";
 
     if (event === "adjusted") {
+      const callerRole = String(approvedCheck.role || "employee").toLowerCase();
+      if (callerRole !== "hr" && callerRole !== "admin") {
+        return NextResponse.json(
+          { error: "Forbidden: Only HR or Admin can send leave adjustment notifications." },
+          { status: 403 }
+        );
+      }
       const { targetEmployeeId, amount } = body;
       if (targetEmployeeId) {
         await notify({

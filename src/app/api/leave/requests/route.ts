@@ -16,6 +16,12 @@ import {
 import { deduplicateLeaveBalances } from "@/features/leave/leave-balances";
 import { getEmployeeWorkDate } from "@/lib/date/timezone";
 import { notify } from "@/features/notifications/notify";
+import {
+  canViewTeamLeaveCalendar,
+  isHrOrAdminRole,
+  normalizeSystemRole,
+  sanitizeLeaveRequestForViewer,
+} from "@/features/leave/role-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -120,13 +126,16 @@ export async function GET(request: NextRequest) {
     const view = searchParams.get("view") || "ledger";
     const requestedEmployeeId = searchParams.get("employeeId");
     const selfOnly = searchParams.get("selfOnly") === "true";
+    const scope = searchParams.get("scope") || "self";
     const statusFilter = searchParams.get("status") || "all";
-    const { role, organizationId } = await resolveEmployeeContext(
+    const { employee: callerEmployee, role: rawRole, organizationId } = await resolveEmployeeContext(
       db,
       authCheck.userId,
       String((authCheck as any).role || "employee")
     );
-    const isHrOrAdmin = role === "hr" || role === "admin";
+    const role = normalizeSystemRole(rawRole);
+    const isHrOrAdmin = isHrOrAdminRole(role);
+    const isLeader = role === "manager" || role === "team_lead";
     const orgId = normalizeOrgRecordUuid(organizationId);
 
     if (view === "types") {
@@ -207,13 +216,94 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ balances });
     }
 
-    if (view === "requests") {
-      const targetEmployeeId =
-        !isHrOrAdmin || selfOnly
-          ? authCheck.userId
-          : requestedEmployeeId || null;
+    if (view === "requests" || view === "team_calendar") {
+      const config = await loadZenXeaPolicyConfig(
+        db,
+        organizationId,
+        (authCheck as any).supabase
+      );
 
-      const requests = await runFirstNonEmpty(clients, async (client) => {
+      // Resolve viewer's team/department relationships gracefully for Section 6 scoping
+      const directReportIds = new Set<string>();
+      const teamMemberIds = new Set<string>();
+      const deptMemberIds = new Set<string>();
+      let callerDeptId: string | null = callerEmployee?.department_id || null;
+
+      if (!isHrOrAdmin) {
+        try {
+          const { data: reports } = await db
+            .from("employees")
+            .select("id")
+            .eq("organization_id", orgId)
+            .eq("manager_id", authCheck.userId);
+          for (const r of reports || []) {
+            if (r?.id) directReportIds.add(r.id);
+          }
+        } catch {}
+
+        try {
+          if (!callerDeptId) {
+            const { data: selfEmp } = await db
+              .from("employees")
+              .select("department_id")
+              .eq("id", authCheck.userId)
+              .maybeSingle();
+            callerDeptId = selfEmp?.department_id || null;
+          }
+          if (callerDeptId) {
+            const { data: deptPeers } = await db
+              .from("employees")
+              .select("id")
+              .eq("organization_id", orgId)
+              .eq("department_id", callerDeptId);
+            for (const p of deptPeers || []) {
+              if (p?.id) deptMemberIds.add(p.id);
+            }
+          }
+        } catch {}
+
+        try {
+          const { data: myTeams } = await db
+            .from("teams")
+            .select("id, team_lead_id")
+            .eq("organization_id", orgId)
+            .eq("team_lead_id", authCheck.userId);
+          const ledTeamIds = (myTeams || []).map((t: any) => t.id).filter(Boolean);
+          const { data: memberships } = await db
+            .from("team_members")
+            .select("team_id, employee_id")
+            .eq("employee_id", authCheck.userId);
+          const peerTeamIds = Array.from(
+            new Set([
+              ...ledTeamIds,
+              ...((memberships || []).map((m: any) => m.team_id).filter(Boolean)),
+            ])
+          );
+          if (peerTeamIds.length > 0) {
+            const { data: peers } = await db
+              .from("team_members")
+              .select("employee_id")
+              .in("team_id", peerTeamIds);
+            for (const m of peers || []) {
+              if (m?.employee_id) teamMemberIds.add(m.employee_id);
+            }
+          }
+        } catch {}
+      }
+
+      const fetchOrgWideForTeamOrCalendar =
+        view === "team_calendar" ||
+        isHrOrAdmin ||
+        (isLeader && scope === "team" && !selfOnly);
+
+      const targetEmployeeId =
+        view === "team_calendar"
+          ? requestedEmployeeId || null
+          : selfOnly || (!isHrOrAdmin && !fetchOrgWideForTeamOrCalendar && !requestedEmployeeId)
+            ? authCheck.userId
+            : requestedEmployeeId || null;
+
+      const rawRequests = await runFirstNonEmpty(clients, async (client) => {
         const selectsToTry = [
           "*, leave_types:leave_type_id (*), employees:employee_id (id, full_name, email, department_id)",
           "*, leave_types:leave_type_id (*), employees:employee_id (id, full_name, email)",
@@ -233,6 +323,8 @@ export async function GET(request: NextRequest) {
           }
           if (statusFilter && statusFilter !== "all") {
             q = q.eq("status", statusFilter);
+          } else if (view === "team_calendar") {
+            q = q.in("status", ["approved", "pending"]);
           }
           const res = await q;
           if (!res?.error) {
@@ -248,7 +340,62 @@ export async function GET(request: NextRequest) {
         return [];
       });
 
-      return NextResponse.json({ requests });
+      const scopedRequests = (rawRequests || [])
+        .filter((req: any) => {
+          const empId = String(req?.employee_id || "");
+          if (!empId) return false;
+          if (empId === authCheck.userId || isHrOrAdmin) return true;
+
+          const isDirectReport = directReportIds.has(empId);
+          const sameTeam = teamMemberIds.has(empId);
+          const sameDepartment =
+            deptMemberIds.has(empId) ||
+            Boolean(callerDeptId && req?.employees?.department_id === callerDeptId);
+
+          if (view === "team_calendar") {
+            return canViewTeamLeaveCalendar({
+              viewerRole: role,
+              viewerId: authCheck.userId,
+              targetEmployeeId: empId,
+              isDirectReport,
+              sameDepartment,
+              sameTeam,
+              config,
+            });
+          }
+
+          if (role === "manager") {
+            return isDirectReport || sameDepartment;
+          }
+          if (role === "team_lead") {
+            return isDirectReport || sameTeam;
+          }
+          // Regular employees querying view=requests never receive peer leave requests
+          return false;
+        })
+        .map((req: any) => {
+          const empId = String(req?.employee_id || "");
+          const isDirectApprover =
+            (role === "manager" &&
+              (directReportIds.has(empId) || deptMemberIds.has(empId))) ||
+            (role === "team_lead" &&
+              (directReportIds.has(empId) || teamMemberIds.has(empId)));
+
+          return sanitizeLeaveRequestForViewer({
+            request: req,
+            viewerRole: role,
+            viewerId: authCheck.userId,
+            isDirectApprover,
+            config,
+          });
+        });
+
+      return NextResponse.json({
+        requests: scopedRequests,
+        ...(view === "team_calendar"
+          ? { teamCalendarSharingMode: config.teamCalendarSharingMode }
+          : {}),
+      });
     }
 
     if (view === "ledger") {

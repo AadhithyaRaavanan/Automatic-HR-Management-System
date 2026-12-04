@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { AppShell } from "@/components/shell/app-shell";
+import { AppShell, useAppSession } from "@/components/shell/app-shell";
+import { canAccessHrLeaveHub } from "@/features/leave/role-permissions";
+import Link from "next/link";
 import {
   useLeaveRequests,
   useLeaveBalances,
@@ -48,6 +50,51 @@ import { EmptyState } from "@/components/shared/empty-state";
 import { toast } from "sonner";
 
 export default function HRLeavePage() {
+  return (
+    <AppShell>
+      <HRLeaveRoleGate />
+    </AppShell>
+  );
+}
+
+function HRLeaveRoleGate() {
+  const { userRole, isLoaded } = useAppSession();
+
+  if (!isLoaded) {
+    return (
+      <div className="space-y-4">
+        <div className="h-8 w-56 rounded-xl bg-card-subtle animate-pulse" />
+        <div className="h-48 rounded-2xl bg-card-subtle animate-pulse" />
+      </div>
+    );
+  }
+
+  if (!canAccessHrLeaveHub(userRole)) {
+    return (
+      <div className="max-w-lg mx-auto mt-10 p-6 rounded-2xl bg-card border border-border-light shadow-sm space-y-3 text-center">
+        <div className="w-11 h-11 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+          <Ban className="w-5 h-5" />
+        </div>
+        <h1 className="text-lg font-bold text-text-primary">403 — HR Access Restricted</h1>
+        <p className="text-xs text-text-secondary">
+          Only HR Managers and Administrators can open the HR Leave Management Hub, adjust leave balances, approve org-wide queues, or edit leave policies.
+        </p>
+        <div className="pt-2">
+          <Link
+            href="/leave"
+            className="inline-flex items-center px-4 py-2 rounded-xl bg-brand-purple text-white text-xs font-bold hover:opacity-90 transition-opacity"
+          >
+            Go to My Leave
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return <HRLeaveWorkspace />;
+}
+
+function HRLeaveWorkspace() {
   const supabase = createClient();
   const { data: requests = [], isLoading: reqLoading, refetch: refetchReqs } = useLeaveRequests("all");
   const { data: allBalances = [], isLoading: balLoading, refetch: refetchBals } = useLeaveBalances();
@@ -240,7 +287,6 @@ export default function HRLeavePage() {
   };
 
   return (
-    <AppShell>
       <div className="space-y-6">
         {/* Header */}
         <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-1 pb-2">
@@ -756,7 +802,6 @@ export default function HRLeavePage() {
         <CompanyDayOffModal open={dayOffOpen} onOpenChange={setDayOffOpen} />
         <LeavePolicyModal open={policyOpen} onOpenChange={setPolicyOpen} />
       </div>
-    </AppShell>
   );
 }
 

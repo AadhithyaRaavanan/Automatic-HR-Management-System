@@ -710,6 +710,75 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
                   </span>
                 </label>
               </div>
+
+              {/* Section 6: Roles, Team Calendar Sharing & Privacy (TBD) */}
+              <div className="p-3 bg-card-subtle border border-border-light rounded-xl space-y-2.5">
+                <h4 className="font-extrabold text-text-primary">
+                  Team Calendar Sharing &amp; Privacy (TBD Until Confirmed)
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Team Calendar Sharing
+                    </label>
+                    <select
+                      value={draftConfig.teamCalendarSharingMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          teamCalendarSharingMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="tbd">TBD (Managers &amp; HR Only)</option>
+                      <option value="off">Off (Self &amp; HR Only)</option>
+                      <option value="managers_and_hr">Managers / Team Leads &amp; HR</option>
+                      <option value="same_team_or_department">Same Team / Department</option>
+                      <option value="organization">Organization-Wide</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Leave Reason Visibility
+                    </label>
+                    <select
+                      value={draftConfig.leaveReasonVisibilityMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          leaveReasonVisibilityMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="tbd">TBD (Hide From Peers)</option>
+                      <option value="owner_approver_and_hr">Owner, Approver &amp; HR</option>
+                      <option value="owner_and_hr_only">Owner &amp; HR Only</option>
+                      <option value="hide_from_peers">Hide From Shared Calendars</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
+                      Document Visibility
+                    </label>
+                    <select
+                      value={draftConfig.leaveDocumentVisibilityMode}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          leaveDocumentVisibilityMode: e.target.value as any,
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
+                    >
+                      <option value="tbd">TBD (Owner, Approver &amp; HR)</option>
+                      <option value="owner_approver_and_hr">Owner, Approver &amp; HR</option>
+                      <option value="owner_and_hr_only">Owner &amp; HR Only</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
             </div>
           ) : (
             policies.map((p) => {

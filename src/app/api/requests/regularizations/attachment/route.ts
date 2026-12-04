@@ -4,6 +4,8 @@ import {
   getRegularizationCallerContext,
   resolveRequestsAdminClient,
 } from "@/features/requests/regularization-attachments";
+import { loadZenXeaPolicyConfig } from "@/features/leave/policy-config";
+import { canViewLeaveDocument } from "@/features/leave/role-permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -27,13 +29,61 @@ export async function GET(request: NextRequest) {
       .eq("id", requestId)
       .maybeSingle();
 
-    const isReviewer = ["admin", "hr", "manager"].includes(caller.role);
+    const isReviewer = ["admin", "hr", "manager", "team_lead"].includes(caller.role);
     if (regRow) {
-      const sameOwner = regRow.employee_id === caller.userId;
-      const sameOrgReviewer =
-        isReviewer &&
-        (!regRow.organization_id || regRow.organization_id === caller.organizationId);
-      if (!sameOwner && !sameOrgReviewer) {
+      const sameOrg =
+        !regRow.organization_id || regRow.organization_id === caller.organizationId;
+      let isDirectApprover = false;
+      if (sameOrg && (caller.role === "manager" || caller.role === "team_lead")) {
+        try {
+          const { data: targetEmp } = await admin
+            .from("employees")
+            .select("manager_id, department_id")
+            .eq("id", regRow.employee_id)
+            .maybeSingle();
+          if (targetEmp?.manager_id === caller.userId) {
+            isDirectApprover = true;
+          } else if (caller.role === "manager" && targetEmp?.department_id) {
+            const { data: deptRow } = await admin
+              .from("departments")
+              .select("department_head_id")
+              .eq("id", targetEmp.department_id)
+              .maybeSingle();
+            isDirectApprover = deptRow?.department_head_id === caller.userId;
+          } else if (caller.role === "team_lead") {
+            const { data: teams } = await admin
+              .from("teams")
+              .select("id")
+              .eq("team_lead_id", caller.userId);
+            const ledIds = (teams || []).map((t: any) => t.id).filter(Boolean);
+            if (ledIds.length > 0) {
+              const { data: tm } = await admin
+                .from("team_members")
+                .select("employee_id")
+                .in("team_id", ledIds)
+                .eq("employee_id", regRow.employee_id)
+                .maybeSingle();
+              isDirectApprover = Boolean(tm?.employee_id);
+            }
+          }
+        } catch {}
+      }
+
+      const policyConfig = await loadZenXeaPolicyConfig(
+        admin,
+        regRow.organization_id || caller.organizationId
+      );
+      const allowedByPolicy =
+        sameOrg &&
+        canViewLeaveDocument({
+          viewerRole: caller.role,
+          viewerId: caller.userId,
+          targetEmployeeId: regRow.employee_id,
+          isDirectApprover,
+          config: policyConfig,
+        });
+
+      if (!allowedByPolicy) {
         return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
     } else if (!isReviewer) {

@@ -20,6 +20,7 @@ function normalizeCallerRole(raw: unknown): EmployeeRole {
     .toLowerCase()
     .replace(/[\s_-]+/g, "");
   if (compact === "superadmin" || compact === "admin") return "admin";
+  if (compact === "teamlead") return "team_lead";
   if (compact === "hr" || compact === "manager" || compact === "employee") {
     return compact as EmployeeRole;
   }

@@ -323,6 +323,7 @@ export function AppShell({
 
           const isEligibleRole =
             resolvedRole === "employee" ||
+            resolvedRole === "team_lead" ||
             resolvedRole === "manager" ||
             resolvedRole === "hr";
 
@@ -441,7 +442,7 @@ export function AppShell({
           (typeof window !== "undefined"
             ? (localStorage.getItem("remotehr_cached_role") as AppUserRole)
             : null) || getCookieRole();
-        if (storedRole && ["employee", "manager", "hr", "admin"].includes(storedRole)) {
+        if (storedRole && ["employee", "team_lead", "manager", "hr", "admin"].includes(storedRole)) {
           resolvedRole = storedRole;
         } else if (!resolvedRole || resolvedRole === "employee") {
           resolvedRole = "admin";

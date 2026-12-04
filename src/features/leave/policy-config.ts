@@ -40,6 +40,21 @@ export type PermissionLateClassificationMode =
   | "separate_workflows"
   | "convertible_after_grace"
   | "always_permission_if_preapproved";
+export type TeamCalendarSharingMode =
+  | "tbd"
+  | "off"
+  | "managers_and_hr"
+  | "same_team_or_department"
+  | "organization";
+export type LeaveReasonVisibilityMode =
+  | "tbd"
+  | "owner_and_hr_only"
+  | "owner_approver_and_hr"
+  | "hide_from_peers";
+export type LeaveDocumentVisibilityMode =
+  | "tbd"
+  | "owner_and_hr_only"
+  | "owner_approver_and_hr";
 
 export interface ZenXeaPolicyConfig {
   // Core Zen Xea quotas (strictly separate EL, CL, SL)
@@ -89,6 +104,11 @@ export interface ZenXeaPolicyConfig {
   lateMonthlyGraceAllowance: number;
   lateAutoLeaveDeductionEnabled: boolean;
   lateAutoLeaveDeductionCategory: "NONE" | "CL" | "EL";
+
+  // Section 6: Team calendar & sensitive visibility rules (TBD-safe until HR configures)
+  teamCalendarSharingMode: TeamCalendarSharingMode;
+  leaveReasonVisibilityMode: LeaveReasonVisibilityMode;
+  leaveDocumentVisibilityMode: LeaveDocumentVisibilityMode;
 
   updatedAt?: string | null;
   updatedBy?: string | null;
@@ -140,6 +160,10 @@ export const DEFAULT_ZENXEA_POLICY_CONFIG: ZenXeaPolicyConfig = {
   lateMonthlyGraceAllowance: 3,
   lateAutoLeaveDeductionEnabled: false,
   lateAutoLeaveDeductionCategory: "NONE",
+
+  teamCalendarSharingMode: "tbd",
+  leaveReasonVisibilityMode: "tbd",
+  leaveDocumentVisibilityMode: "tbd",
 
   updatedAt: null,
   updatedBy: null,
@@ -376,6 +400,28 @@ export function mergeZenXeaPolicyConfig(
       p.lateAutoLeaveDeductionCategory === "NONE"
         ? p.lateAutoLeaveDeductionCategory
         : base.lateAutoLeaveDeductionCategory,
+
+    teamCalendarSharingMode:
+      p.teamCalendarSharingMode === "tbd" ||
+      p.teamCalendarSharingMode === "off" ||
+      p.teamCalendarSharingMode === "managers_and_hr" ||
+      p.teamCalendarSharingMode === "same_team_or_department" ||
+      p.teamCalendarSharingMode === "organization"
+        ? p.teamCalendarSharingMode
+        : base.teamCalendarSharingMode,
+    leaveReasonVisibilityMode:
+      p.leaveReasonVisibilityMode === "tbd" ||
+      p.leaveReasonVisibilityMode === "owner_and_hr_only" ||
+      p.leaveReasonVisibilityMode === "owner_approver_and_hr" ||
+      p.leaveReasonVisibilityMode === "hide_from_peers"
+        ? p.leaveReasonVisibilityMode
+        : base.leaveReasonVisibilityMode,
+    leaveDocumentVisibilityMode:
+      p.leaveDocumentVisibilityMode === "tbd" ||
+      p.leaveDocumentVisibilityMode === "owner_and_hr_only" ||
+      p.leaveDocumentVisibilityMode === "owner_approver_and_hr"
+        ? p.leaveDocumentVisibilityMode
+        : base.leaveDocumentVisibilityMode,
 
     updatedAt: typeof p.updatedAt === "string" ? p.updatedAt : base.updatedAt,
     updatedBy: typeof p.updatedBy === "string" ? p.updatedBy : base.updatedBy,

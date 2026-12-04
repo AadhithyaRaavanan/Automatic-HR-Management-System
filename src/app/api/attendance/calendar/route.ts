@@ -83,16 +83,32 @@ export async function GET(request: NextRequest) {
         .eq("manager_id", user.id);
 
       managerReportIds = (directReports || []).map((r: any) => r.id);
+    } else if (callerRole === "team_lead") {
+      try {
+        const { data: ledTeams } = await adminClient
+          .from("teams")
+          .select("id")
+          .eq("organization_id", orgId)
+          .eq("team_lead_id", user.id);
+        const ledTeamIds = (ledTeams || []).map((t: any) => t.id).filter(Boolean);
+        if (ledTeamIds.length > 0) {
+          const { data: teamRows } = await adminClient
+            .from("team_members")
+            .select("employee_id")
+            .in("team_id", ledTeamIds);
+          managerReportIds = (teamRows || []).map((r: any) => r.employee_id).filter(Boolean);
+        }
+      } catch {}
     }
 
     // 5. Access control for requested employee's attendance
     const isSelf = requestedEmpId === user.id;
     const isPrivileged = callerRole === "admin" || callerRole === "hr";
     const isManagerAuthorized =
-      callerRole === "manager" &&
+      (callerRole === "manager" || callerRole === "team_lead") &&
       (isSelf ||
         managerReportIds.includes(targetEmp.id) ||
-        (managerDeptId && targetEmp.department_id === managerDeptId));
+        (callerRole === "manager" && managerDeptId && targetEmp.department_id === managerDeptId));
 
     if (!isSelf && !isPrivileged && !isManagerAuthorized) {
       return NextResponse.json(
