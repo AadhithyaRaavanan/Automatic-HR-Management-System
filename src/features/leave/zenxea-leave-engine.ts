@@ -139,9 +139,9 @@ export function computeLeaveBalanceBreakdown(
 }
 
 /**
- * Counts working/deductible days under Zen Xea rules:
- * - EL always excludes Sundays (or configured weeklyOffDays) and active holidays.
- * - CL and SL respect configurable TBD modes (default excludes weekly offs & holidays).
+ * Counts working/deductible days under confirmed Zen Xea rules:
+ * - EL, CL, and SL ALL exclude Sundays (or configured weeklyOffDays) and declared public holidays.
+ * - Only actual working days count toward leave deduction.
  */
 export function countPolicyLeaveDays(params: {
   startDate: string;
@@ -182,14 +182,12 @@ export function countPolicyLeaveDays(params: {
   );
   const holidaySet = new Set(holidays.map((h) => String(h.date || "").slice(0, 10)));
 
+  // Confirmed policy across EL, CL, and SL: Sundays, configured weekly offs,
+  // and declared public holidays are never deducted.
   const excludeNonWorking =
-    normalizedCat === "EL"
-      ? config.elExcludesWeeklyOffsAndHolidays
-      : normalizedCat === "CL"
-      ? config.clHolidayDeductionMode === "exclude_weekly_offs_and_holidays"
-      : normalizedCat === "SL"
-      ? config.slHolidayDeductionMode === "exclude_weekly_offs_and_holidays"
-      : true;
+    normalizedCat === "EL" || normalizedCat === "CL" || normalizedCat === "SL"
+      ? true
+      : config.elExcludesWeeklyOffsAndHolidays !== false;
 
   const [sy, sm, sd] = startDate.slice(0, 10).split("-").map(Number);
   const [ey, em, ed] = endDate.slice(0, 10).split("-").map(Number);

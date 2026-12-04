@@ -72,7 +72,11 @@ export function ApplyLeaveModal({ open, onOpenChange }: ApplyLeaveModalProps) {
         if (!error && Array.isArray(data)) {
           setHolidays(
             data
-              .filter((h: any) => h.is_active !== false)
+              .filter(
+                (h: any) =>
+                  h.is_active !== false &&
+                  (!h.organization_id || !organizationId || h.organization_id === organizationId)
+              )
               .map((h: any) => ({
                 date: String(h.date || h.holiday_date || "").slice(0, 10),
                 name: String(h.name || "Holiday"),
@@ -230,9 +234,9 @@ export function ApplyLeaveModal({ open, onOpenChange }: ApplyLeaveModalProps) {
     categoryCode === "EL"
       ? `EL Policy: ${policyConfig.elContinuousServiceMonthsRequired}m service eligibility, ${policyConfig.elAdvanceNoticeDays}-day notice, max ${policyConfig.elMaxConsecutiveWorkingDays} consecutive working days (${policyConfig.elMaxLongBreaksPerYear} long breaks/yr), Sundays & holidays excluded.`
       : categoryCode === "CL"
-      ? `CL Policy: ${policyConfig.clAdvanceNoticeDays}-day advance notice when foreseeable (emergency requests permitted).`
+      ? `CL Policy: ${policyConfig.clAdvanceNoticeDays}-day advance notice when foreseeable (emergency requests permitted), Sundays & holidays excluded.`
       : categoryCode === "SL"
-      ? "SL Policy: Urgent and retrospective health submissions supported."
+      ? "SL Policy: Urgent and retrospective health submissions supported, Sundays & holidays excluded."
       : "";
 
   return (
@@ -371,7 +375,7 @@ export function ApplyLeaveModal({ open, onOpenChange }: ApplyLeaveModalProps) {
             <span>
               Deductible {categoryCode} Days
               {evaluation.excludedWeeklyOffDays > 0 || evaluation.excludedHolidayDays > 0
-                ? ` (excl. ${evaluation.excludedWeeklyOffDays} Sun / ${evaluation.excludedHolidayDays} hol)`
+                ? ` (excl. ${evaluation.excludedWeeklyOffDays} weekly off / ${evaluation.excludedHolidayDays} hol)`
                 : ""}
             </span>
           </span>

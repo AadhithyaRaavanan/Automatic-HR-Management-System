@@ -619,11 +619,18 @@ export function useRequestLeave() {
           cachedTypes.find((lt) => lt.id === leaveTypeId) ||
           mockLeaveTypes.find((lt) => lt.id === leaveTypeId) ||
           mockLeaveTypes[0];
+        const cachedPolicy =
+          (queryClient.getQueryData(["zenxea-policy-config"]) as ZenXeaPolicyConfig | undefined) ||
+          DEFAULT_ZENXEA_POLICY_CONFIG;
+        const cachedHolidays =
+          (queryClient.getQueryData(["holidays"]) as Array<{ date: string }> | undefined) || [];
         const calculated = countPolicyLeaveDays({
           startDate,
           endDate,
           dayPart,
           categoryCode: selectedType?.code || "EL",
+          holidays: cachedHolidays,
+          config: cachedPolicy,
         });
         const resolvedTotalDays =
           typeof totalDays === "number" && Number.isFinite(totalDays) && totalDays > 0

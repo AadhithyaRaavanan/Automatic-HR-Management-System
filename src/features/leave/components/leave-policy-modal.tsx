@@ -343,56 +343,62 @@ export function LeavePolicyModal({ open, onOpenChange }: LeavePolicyModalProps) 
                 </div>
               </div>
 
+              {/* Confirmed Working-Day Deduction Rule (EL / CL / SL) */}
+              <div className="p-3 bg-card-subtle border border-border-light rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-extrabold text-text-primary">
+                    Working-Day Deduction Rule (Confirmed — EL, CL &amp; SL)
+                  </h4>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-700 border border-emerald-500/20">
+                    Sundays, Weekly Offs &amp; Holidays Excluded
+                  </span>
+                </div>
+                <p className="text-[11px] text-text-secondary">
+                  Only actual working days count toward leave deduction across EL, CL, and SL (e.g. Fri–Mon = 3 deducted days when Sunday is a non-working day).
+                </p>
+                <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-[11px] text-text-secondary">
+                  <span className="font-bold text-text-primary">Weekly Off Days:</span>
+                  {[
+                    { day: 0, label: "Sun" },
+                    { day: 1, label: "Mon" },
+                    { day: 2, label: "Tue" },
+                    { day: 3, label: "Wed" },
+                    { day: 4, label: "Thu" },
+                    { day: 5, label: "Fri" },
+                    { day: 6, label: "Sat" },
+                  ].map(({ day, label }) => {
+                    const checked = (draftConfig.weeklyOffDays || [0]).includes(day);
+                    return (
+                      <label key={day} className="inline-flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setDraftConfig((c) => {
+                              const current = Array.isArray(c.weeklyOffDays) && c.weeklyOffDays.length > 0 ? c.weeklyOffDays : [0];
+                              const next = e.target.checked
+                                ? Array.from(new Set([...current, day]))
+                                : current.filter((d) => d !== day);
+                              return {
+                                ...c,
+                                weeklyOffDays: next.length > 0 ? next : [0],
+                              };
+                            })
+                          }
+                        />
+                        <span>{label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Configurable TBD Leave Behaviors */}
               <div className="p-3 bg-card-subtle border border-border-light rounded-xl space-y-2.5">
                 <h4 className="font-extrabold text-text-primary">
                   Configurable TBD Leave Settings
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
-                      CL Weekly-Off / Holiday Treatment
-                    </label>
-                    <select
-                      value={draftConfig.clHolidayDeductionMode}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({
-                          ...c,
-                          clHolidayDeductionMode: e.target.value as any,
-                        }))
-                      }
-                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
-                    >
-                      <option value="exclude_weekly_offs_and_holidays">
-                        Exclude Sundays &amp; Holidays
-                      </option>
-                      <option value="deduct_calendar_days">
-                        Deduct Calendar Days (Sandwich)
-                      </option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-text-secondary mb-1">
-                      SL Weekly-Off / Holiday Treatment
-                    </label>
-                    <select
-                      value={draftConfig.slHolidayDeductionMode}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({
-                          ...c,
-                          slHolidayDeductionMode: e.target.value as any,
-                        }))
-                      }
-                      className="w-full px-2 py-1.5 bg-card border border-border-light rounded-lg"
-                    >
-                      <option value="exclude_weekly_offs_and_holidays">
-                        Exclude Sundays &amp; Holidays
-                      </option>
-                      <option value="deduct_calendar_days">
-                        Deduct Calendar Days (Sandwich)
-                      </option>
-                    </select>
-                  </div>
                   <div>
                     <label className="block text-[10px] font-bold text-text-secondary mb-1">
                       Post-Approval Cancellation

@@ -275,10 +275,7 @@ export function mergeZenXeaPolicyConfig(
       p.elLongBreakEnforcement,
       base.elLongBreakEnforcement
     ),
-    elExcludesWeeklyOffsAndHolidays:
-      typeof p.elExcludesWeeklyOffsAndHolidays === "boolean"
-        ? p.elExcludesWeeklyOffsAndHolidays
-        : base.elExcludesWeeklyOffsAndHolidays,
+    elExcludesWeeklyOffsAndHolidays: true,
 
     clAdvanceNoticeDays: clampFiniteNumber(p.clAdvanceNoticeDays, base.clAdvanceNoticeDays, 0, 30),
     clAdvanceNoticeEnforcement: normalizeEnforcementMode(
@@ -296,16 +293,9 @@ export function mergeZenXeaPolicyConfig(
       typeof p.halfDayEnabled === "boolean" ? p.halfDayEnabled : base.halfDayEnabled,
     halfDayEligibleCategories:
       eligibleHalfDayRaw.length > 0 ? eligibleHalfDayRaw : base.halfDayEligibleCategories,
-    clHolidayDeductionMode:
-      p.clHolidayDeductionMode === "exclude_weekly_offs_and_holidays" ||
-      p.clHolidayDeductionMode === "deduct_calendar_days"
-        ? p.clHolidayDeductionMode
-        : base.clHolidayDeductionMode,
-    slHolidayDeductionMode:
-      p.slHolidayDeductionMode === "exclude_weekly_offs_and_holidays" ||
-      p.slHolidayDeductionMode === "deduct_calendar_days"
-        ? p.slHolidayDeductionMode
-        : base.slHolidayDeductionMode,
+    // Confirmed across EL, CL, and SL: weekly offs and declared holidays are always excluded
+    clHolidayDeductionMode: "exclude_weekly_offs_and_holidays",
+    slHolidayDeductionMode: "exclude_weekly_offs_and_holidays",
     reservePendingBalances:
       typeof p.reservePendingBalances === "boolean"
         ? p.reservePendingBalances

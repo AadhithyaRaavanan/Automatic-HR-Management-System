@@ -96,29 +96,76 @@ describe("Zen Xea Leave Policy & Ledger Engine", () => {
     expect(clAccrual.credit).toBe(1);
   });
 
-  it("does not deduct Sundays or configured holidays for EL, and supports configurable TBD mode for CL/SL", () => {
-    // 2026-12-04 (Fri) to 2026-12-07 (Mon) includes Sunday 2026-12-06 and holiday 2026-12-05
-    const elCount = countPolicyLeaveDays({
-      startDate: "2026-12-04",
-      endDate: "2026-12-07",
-      categoryCode: "EL",
-      holidays: [{ date: "2026-12-05" }],
-    });
-    expect(elCount.deductibleDays).toBe(2); // Fri & Mon only
-    expect(elCount.excludedWeeklyOffDays).toBe(1);
-    expect(elCount.excludedHolidayDays).toBe(1);
+  it("applies working-day deduction rule equally across EL, CL, and SL (Fri–Mon = 3 days when Sunday is non-working, excluding configured weekly offs & holidays)", () => {
+    // Confirmed rule: 2026-12-04 (Fri) to 2026-12-07 (Mon) = 4 calendar days -> 3 deducted days (Sunday excluded)
+    for (const categoryCode of ["EL", "CL", "SL"] as const) {
+      const friToMon = countPolicyLeaveDays({
+        startDate: "2026-12-04",
+        endDate: "2026-12-07",
+        categoryCode,
+      });
+      expect(friToMon.calendarDays).toBe(4);
+      expect(friToMon.deductibleDays).toBe(3);
+      expect(friToMon.excludedWeeklyOffDays).toBe(1);
+      expect(friToMon.excludedHolidayDays).toBe(0);
 
-    const sandwichConfig = mergeZenXeaPolicyConfig(DEFAULT_ZENXEA_POLICY_CONFIG, {
+      // Adding a declared public holiday on Saturday 2026-12-05 -> 2 deducted days across EL, CL, SL
+      const withHoliday = countPolicyLeaveDays({
+        startDate: "2026-12-04",
+        endDate: "2026-12-07",
+        categoryCode,
+        holidays: [{ date: "2026-12-05" }],
+      });
+      expect(withHoliday.deductibleDays).toBe(2);
+      expect(withHoliday.excludedWeeklyOffDays).toBe(1);
+      expect(withHoliday.excludedHolidayDays).toBe(1);
+
+      // Configured weeklyOffDays [0, 6] (Sunday + Saturday) -> Fri & Mon = 2 deducted days
+      const satSunConfig = mergeZenXeaPolicyConfig(DEFAULT_ZENXEA_POLICY_CONFIG, {
+        weeklyOffDays: [0, 6],
+      });
+      const satSunCount = countPolicyLeaveDays({
+        startDate: "2026-12-04",
+        endDate: "2026-12-07",
+        categoryCode,
+        config: satSunConfig,
+      });
+      expect(satSunCount.deductibleDays).toBe(2);
+      expect(satSunCount.excludedWeeklyOffDays).toBe(2);
+    }
+
+    // Legacy "deduct_calendar_days" or false flag cannot override the confirmed exclusion rule
+    const legacyConfig = mergeZenXeaPolicyConfig(DEFAULT_ZENXEA_POLICY_CONFIG, {
+      elExcludesWeeklyOffsAndHolidays: false,
       clHolidayDeductionMode: "deduct_calendar_days",
+      slHolidayDeductionMode: "deduct_calendar_days",
     });
-    const clSandwichCount = countPolicyLeaveDays({
+    expect(legacyConfig.elExcludesWeeklyOffsAndHolidays).toBe(true);
+    expect(legacyConfig.clHolidayDeductionMode).toBe("exclude_weekly_offs_and_holidays");
+    expect(legacyConfig.slHolidayDeductionMode).toBe("exclude_weekly_offs_and_holidays");
+
+    const clLegacyEval = evaluateLeaveApplication({
+      categoryCode: "CL",
       startDate: "2026-12-04",
       endDate: "2026-12-07",
-      categoryCode: "CL",
+      referenceLocalDate: "2026-12-01",
       holidays: [{ date: "2026-12-05" }],
-      config: sandwichConfig,
+      balanceRow: { allocated: 5, carried_forward: 0, adjusted: 0, used: 0 },
+      config: legacyConfig,
     });
-    expect(clSandwichCount.deductibleDays).toBe(4);
+    expect(clLegacyEval.deductibleDays).toBe(2);
+    expect(clLegacyEval.excludedWeeklyOffDays).toBe(1);
+    expect(clLegacyEval.excludedHolidayDays).toBe(1);
+
+    const slEval = evaluateLeaveApplication({
+      categoryCode: "SL",
+      startDate: "2026-12-04",
+      endDate: "2026-12-07",
+      referenceLocalDate: "2026-12-08",
+      balanceRow: { allocated: 5, carried_forward: 0, adjusted: 0, used: 0 },
+    });
+    expect(slEval.deductibleDays).toBe(3);
+    expect(slEval.excludedWeeklyOffDays).toBe(1);
   });
 
   it("evaluates EL 12-month eligibility, 14-day notice, 6-day break limit, and 2-break/yr limit cleanly", () => {
