@@ -93,15 +93,16 @@ describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
     expect(json.timedOutCount).toBe(0);
   });
 
-  it("allows HR/Admin and active employees in getKpiCallerContext even when organization_members and onboarding_profiles are PGRST205 missing", async () => {
+  it("allows Admin via organization_members when onboarding_profiles/user_roles are missing, and fails closed (403) without active membership", async () => {
+    let hasOrgMembership = true;
     mockAdminDb = {
       auth: {
         getUser: vi.fn(async () => ({
           data: {
             user: {
-              id: "hr-1",
-              email: "hr@zenxea.com",
-              app_metadata: { role: "hr" },
+              id: "admin-1",
+              email: "kpi-tasks-admin@zenxea.com",
+              app_metadata: { role: "admin" },
               user_metadata: {},
             },
           },
@@ -112,20 +113,48 @@ describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
         const chain: any = {
           select: () => chain,
           eq: () => chain,
+          in: () => chain,
+          order: async () => {
+            if (table === "organization_members") {
+              return hasOrgMembership
+                ? {
+                    data: [
+                      {
+                        organization_id: "org-1",
+                        role: "admin",
+                        status: "active",
+                        department_id: "dept-hr",
+                        organizations: {
+                          id: "org-1",
+                          name: "Zen Xea",
+                          status: "active",
+                          require_mfa_for_privileged: false,
+                          timezone: "Asia/Kolkata",
+                        },
+                      },
+                    ],
+                    error: null,
+                  }
+                : { data: [], error: { code: "PGRST205", message: "missing table" } };
+            }
+            return { data: [], error: null };
+          },
           maybeSingle: async () => {
             if (table === "employees") {
               return {
                 data: {
-                  id: "hr-1",
-                  email: "hr@zenxea.com",
+                  id: "admin-1",
+                  email: "kpi-tasks-admin@zenxea.com",
                   department_id: "dept-hr",
                   organization_id: "org-1",
                   status: "active",
+                  onboarding_completed: true,
+                  timezone: "Asia/Kolkata",
                 },
                 error: null,
               };
             }
-            if (table === "organization_members" || table === "onboarding_profiles" || table === "user_roles") {
+            if (table === "onboarding_profiles" || table === "user_roles") {
               return {
                 data: null,
                 error: { code: "PGRST205", message: `Could not find the table 'public.${table}'` },
@@ -143,8 +172,13 @@ describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
     });
     const ctx = await getKpiCallerContext(req);
     expect(ctx.errorResponse).toBeNull();
-    expect(ctx.caller?.role).toBe("hr");
+    expect(ctx.caller?.role).toBe("admin");
     expect(ctx.caller?.organizationId).toBe("org-1");
+
+    hasOrgMembership = false;
+    const denied = await getKpiCallerContext(req);
+    expect(denied.caller).toBeNull();
+    expect(denied.errorResponse?.status).toBe(403);
   });
 
   it("returns admin self leave_requests and leave_balances from /api/leave/requests even when organization_members is absent and client RLS hides aal1 rows", async () => {
