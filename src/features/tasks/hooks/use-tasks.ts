@@ -7,7 +7,15 @@ import { TaskPriority, TaskStatus } from "@/types/database.types";
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { TaskType, TaskRecurrence } from "@/features/tasks/types";
+import { computeAutoEstimatedMinutes } from "@/lib/date/working-days";
 import { sanitizeAndDedupeAssignees } from "@/features/tasks/assignees";
+import {
+  ProjectAssignmentType,
+  getHeadedDepartmentIds,
+  isProjectAssignedToUser,
+  resolveDepartmentInchargeLock,
+  resolveTaskSettingsFromProject,
+} from "@/features/tasks/project-access";
 import {
   getStoredDepartments,
   getStoredProjects,
@@ -23,6 +31,9 @@ export interface ProjectRecord {
   id: string;
   organization_id: string;
   department_id: string | null;
+  department_ids?: string[];
+  incharge_id?: string | null;
+  assignment_type?: ProjectAssignmentType;
   name: string;
   code: string | null;
   description: string | null;
@@ -35,6 +46,9 @@ export interface TaskRecord {
   id: string;
   organization_id: string;
   project_id: string | null;
+  department_id?: string | null;
+  department_ids?: string[];
+  assignment_type?: ProjectAssignmentType;
   parent_task_id: string | null;
   title: string;
   description: string | null;
@@ -99,6 +113,7 @@ export interface VisibleEmployeeOption {
   full_name: string | null;
   email: string;
   manager_id: string | null;
+  department_id?: string | null;
   status: string;
   role?: string;
 }
@@ -107,6 +122,7 @@ export interface DepartmentOption {
   id: string;
   name: string;
   code: string | null;
+  department_head_id?: string | null;
 }
 
 export type TaskDueState = "overdue" | "due_soon" | "upcoming" | "none";
@@ -145,7 +161,7 @@ export function useTasksData(enabled = true) {
   const queryClient = useQueryClient();
 
   React.useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!isDemoModeEnabled() || typeof window === "undefined") return;
     const handleStorageChange = () => {
       queryClient.invalidateQueries({ queryKey: ["tasks-workspace"] });
     };
@@ -229,54 +245,80 @@ export function useTasksData(enabled = true) {
             ? { Authorization: `Bearer ${session.access_token}` }
             : undefined;
 
-          const tasksResPromise = isDemoModeEnabled()
-            ? Promise.resolve({ data: [], error: null } as any)
-            : supabase
-                .from("tasks")
-                .select("*")
-                .order("created_at", { ascending: false });
+          const tasksResPromise = supabase
+            .from("tasks")
+            .select(
+              "id, organization_id, project_id, parent_task_id, title, description, creator_id, assignee_id, status, priority, due_date, estimated_minutes, started_at, completed_at, cancelled_at, created_at, updated_at, task_type_id, recurrence_id, auto_due_suggested, project:projects(id, name, code)"
+            )
+            .order("created_at", { ascending: false });
 
           const [
+            workspaceApiRes,
             tasksResAttempt,
-            projectsApiRes,
+            projectsResAttempt,
             assigneesApiRes,
             departmentsRes,
             typesRes,
             recurrencesRes,
           ] = await Promise.all([
-            tasksResPromise,
-            fetch("/api/tasks/projects", {
+            fetch("/api/tasks/workspace", {
               cache: "no-store",
               headers: authHeaders,
             })
               .then(async (r) => (r.ok ? await r.json() : null))
               .catch(() => null),
+            tasksResPromise,
+            supabase
+              .from("projects")
+              .select(
+                "id, organization_id, department_id, department_ids, incharge_id, assignment_type, name, code, description, status, created_by, created_at"
+              )
+              .order("name", { ascending: true }),
             fetch("/api/tasks/assignees", {
               cache: "no-store",
               headers: authHeaders,
             })
               .then(async (r) => (r.ok ? await r.json() : null))
               .catch(() => null),
-            isDemoModeEnabled()
-              ? Promise.resolve({ data: [], error: null } as any)
-              : (async () => {
-                  try {
-                    return await supabase
-                      .from("departments")
-                      .select("id, name, code")
-                      .order("name", { ascending: true });
-                  } catch {
-                    return { data: [], error: null };
-                  }
-                })(),
-            fetch("/api/tasks/types").then((r) => (r.ok ? r.json() : { types: [] })).catch(() => ({ types: [] })),
-            fetch("/api/tasks/recurrences").then((r) => (r.ok ? r.json() : { recurrences: [] })).catch(() => ({ recurrences: [] })),
+            supabase
+              .from("departments")
+              .select("id, name, code, department_head_id")
+              .order("name", { ascending: true }),
+            fetch("/api/tasks/types")
+              .then((r) => (r.ok ? r.json() : { types: [] }))
+              .catch(() => ({ types: [] })),
+            fetch("/api/tasks/recurrences")
+              .then((r) => (r.ok ? r.json() : { recurrences: [] }))
+              .catch(() => ({ recurrences: [] })),
           ]);
 
-          const finalTasksRes = tasksResAttempt;
-          const projectsRes = Array.isArray(projectsApiRes?.projects)
-            ? { data: projectsApiRes.projects, error: null }
-            : { data: [], error: null };
+          let finalTasksRes = tasksResAttempt;
+          if (!Array.isArray(workspaceApiRes?.tasks) && tasksResAttempt?.error) {
+            finalTasksRes = await supabase
+              .from("tasks")
+              .select(
+                "id, organization_id, project_id, parent_task_id, title, description, creator_id, assignee_id, status, priority, due_date, estimated_minutes, started_at, completed_at, cancelled_at, created_at, updated_at"
+              )
+              .order("created_at", { ascending: false });
+          }
+
+          let finalProjectsRes = projectsResAttempt;
+          if (!Array.isArray(workspaceApiRes?.projects) && projectsResAttempt?.error) {
+            finalProjectsRes = await supabase
+              .from("projects")
+              .select(
+                "id, organization_id, department_id, name, code, description, status, created_by, created_at"
+              )
+              .order("name", { ascending: true });
+          }
+
+          let finalDepartmentsRes = departmentsRes;
+          if (!Array.isArray(workspaceApiRes?.departments) && departmentsRes?.error) {
+            finalDepartmentsRes = await supabase
+              .from("departments")
+              .select("id, name, code")
+              .order("name", { ascending: true });
+          }
 
           if (Array.isArray(assigneesApiRes?.assignees)) {
             employeesData = sanitizeAndDedupeAssignees(assigneesApiRes.assignees, {
@@ -285,35 +327,44 @@ export function useTasksData(enabled = true) {
               fullName: currentUserMetaName,
             });
           } else {
-            // Direct org-scoped browser fallback when /api/tasks/assignees is unavailable
+            // Direct org-scoped browser fallback when /api/tasks/assignees is unavailable (never demo-store mocks)
+            const selfMemberRes = currentUser?.id
+              ? await supabase
+                  .from("organization_members")
+                  .select("organization_id, role")
+                  .eq("user_id", currentUser.id)
+                  .eq("status", "active")
+                  .maybeSingle()
+              : { data: null, error: null };
+
             const callerOrgId: string | null =
+              (selfMemberRes?.data as any)?.organization_id ||
               (currentUser?.app_metadata?.organization_id as string | undefined) ||
               (currentUser?.user_metadata?.organization_id as string | undefined) ||
               null;
 
             let empQuery = supabase
               .from("employees")
-              .select("*")
+              .select("id, full_name, email, manager_id, department_id, status")
               .eq("status", "active")
               .order("full_name", { ascending: true });
             if (callerOrgId) {
               empQuery = empQuery.eq("organization_id", callerOrgId);
             }
 
-            const [employeesRes, rolesRes] = await Promise.all([
-              empQuery,
-              (async () => {
-                try {
-                  return await supabase.from("user_roles").select("user_id, role");
-                } catch {
-                  return { data: null };
-                }
-              })(),
-            ]);
+            let membersQuery = supabase
+              .from("organization_members")
+              .select("user_id, role")
+              .eq("status", "active");
+            if (callerOrgId) {
+              membersQuery = membersQuery.eq("organization_id", callerOrgId);
+            }
+
+            const [employeesRes, membersRes] = await Promise.all([empQuery, membersQuery]);
 
             const roleMap = new Map<string, string>();
-            if (rolesRes?.data) {
-              for (const m of rolesRes.data as any[]) {
+            if (membersRes?.data) {
+              for (const m of membersRes.data as any[]) {
                 if (m?.user_id && m?.role) {
                   roleMap.set(m.user_id, String(m.role).toLowerCase());
                 }
@@ -333,6 +384,7 @@ export function useTasksData(enabled = true) {
                   (currentUserEmail ? currentUserEmail.split("@")[0] : null),
                 email: currentUserEmail || "",
                 manager_id: null,
+                department_id: null,
                 status: "active",
                 role:
                   roleMap.get(currentUser.id) ||
@@ -349,36 +401,23 @@ export function useTasksData(enabled = true) {
             });
           }
 
-          if (finalTasksRes?.data) tasksData = finalTasksRes.data;
-          const apiProjectsList = Array.isArray(projectsApiRes?.projects)
-            ? projectsApiRes.projects
-            : [];
-          const dbProjectsList = Array.isArray(projectsRes?.data) ? projectsRes.data : [];
-          const combinedProjectsMap = new Map<string, any>();
-          for (const p of [...apiProjectsList, ...dbProjectsList]) {
-            if (p?.id && !combinedProjectsMap.has(p.id)) {
-              combinedProjectsMap.set(p.id, p);
-            }
+          if (Array.isArray(workspaceApiRes?.tasks)) {
+            tasksData = workspaceApiRes.tasks;
+          } else if (finalTasksRes?.data) {
+            tasksData = finalTasksRes.data;
           }
-          // Also ensure any project attached to loaded tasks is represented even if projects query returned subset
-          for (const t of tasksData) {
-            const embeddedProj = t?.project;
-            if (embeddedProj?.id && embeddedProj?.name && !combinedProjectsMap.has(embeddedProj.id)) {
-              combinedProjectsMap.set(embeddedProj.id, {
-                id: embeddedProj.id,
-                organization_id: t.organization_id || "",
-                department_id: null,
-                name: embeddedProj.name,
-                code: embeddedProj.code || null,
-                description: null,
-                status: "active",
-                created_by: "",
-                created_at: t.created_at || new Date().toISOString(),
-              });
-            }
+
+          if (Array.isArray(workspaceApiRes?.projects)) {
+            projectsData = workspaceApiRes.projects;
+          } else if (finalProjectsRes?.data) {
+            projectsData = finalProjectsRes.data;
           }
-          projectsData = Array.from(combinedProjectsMap.values());
-          if (departmentsRes?.data) departmentsData = departmentsRes.data;
+
+          if (Array.isArray(workspaceApiRes?.departments)) {
+            departmentsData = workspaceApiRes.departments;
+          } else if (finalDepartmentsRes?.data) {
+            departmentsData = finalDepartmentsRes.data;
+          }
           if (typesRes?.types) taskTypesData = typesRes.types;
           if (recurrencesRes?.recurrences) recurrencesData = recurrencesRes.recurrences;
         }
@@ -386,16 +425,26 @@ export function useTasksData(enabled = true) {
         // Fallback gracefully without injecting mock users
       }
 
-      const storedDepts = getStoredDepartments();
-      const storedProjects = getStoredProjects();
-      const storedTasks = getStoredTasks();
+      const storedDepts = isDemoModeEnabled() ? getStoredDepartments() : [];
+      const storedProjects = isDemoModeEnabled() ? getStoredProjects() : [];
+      const storedTasks = isDemoModeEnabled() ? getStoredTasks() : [];
 
       // Active departments (prioritizes user-created demo store to honor deletions)
-      let mergedDepts: DepartmentOption[] = storedDepts.map((d) => ({ id: d.id, name: d.name, code: d.code }));
+      let mergedDepts: DepartmentOption[] = storedDepts.map((d) => ({
+        id: d.id,
+        name: d.name,
+        code: d.code,
+        department_head_id: d.headId || null,
+      }));
       if (!isDemoModeEnabled()) {
         for (const d of departmentsData) {
           if (!mergedDepts.some((md) => md.id === d.id || md.name === d.name)) {
-            mergedDepts.push(d);
+            mergedDepts.push({
+              id: d.id,
+              name: d.name,
+              code: d.code || null,
+              department_head_id: d.department_head_id || null,
+            });
           }
         }
       }
@@ -405,6 +454,13 @@ export function useTasksData(enabled = true) {
         id: p.id,
         organization_id: "",
         department_id: p.department_id || null,
+        department_ids: Array.isArray(p.department_ids)
+          ? p.department_ids
+          : p.department_id
+          ? [p.department_id]
+          : [],
+        incharge_id: p.incharge_id || null,
+        assignment_type: p.assignment_type || (p.department_id ? "department" : "company"),
         name: p.name,
         code: p.code,
         description: p.description || null,
@@ -433,6 +489,13 @@ export function useTasksData(enabled = true) {
                 id: t.id,
                 organization_id: "",
                 project_id: t.project_id || null,
+                department_id: t.department_id || null,
+                department_ids: Array.isArray(t.department_ids)
+                  ? t.department_ids
+                  : t.department_id
+                  ? [t.department_id]
+                  : [],
+                assignment_type: t.assignment_type || (t.department_id ? "department" : "company"),
                 parent_task_id: t.parent_task_id || null,
                 title: t.title,
                 description: t.description || null,
@@ -510,26 +573,92 @@ export function useTaskDetails(taskId: string | null) {
 }
 
 export function useTaskMutations(
-  _callerRole?: string | null,
+  callerRole?: string | null,
   callerUserId?: string | null,
-  _canDeleteOverride?: boolean
+  canDeleteOverride?: boolean
 ) {
   const supabase = React.useMemo(() => createClient(), []);
   const queryClient = useQueryClient();
 
-  const resolveCallerUserId = async (): Promise<string | null> => {
-    if (callerUserId) return callerUserId;
+  const resolveCallerIdentity = async (): Promise<{
+    role: string | null;
+    userId: string | null;
+  }> => {
+    let resolvedRole = callerRole ?? null;
+    let resolvedUserId = callerUserId ?? null;
+
     if (isDemoModeEnabled() && typeof window !== "undefined") {
       try {
-        const rawSession = localStorage.getItem("remotehr_cached_session");
-        if (rawSession) {
-          const parsed = JSON.parse(rawSession);
-          if (parsed?.userId) return parsed.userId;
+        if (!resolvedRole) {
+          resolvedRole = localStorage.getItem("remotehr_cached_role");
         }
-      } catch {}
+        if (!resolvedUserId) {
+          const rawSession = localStorage.getItem("remotehr_cached_session");
+          if (rawSession) {
+            const parsed = JSON.parse(rawSession);
+            resolvedUserId = parsed?.userId ?? null;
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return { role: resolvedRole, userId: resolvedUserId };
     }
-    const { data: userRes } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
-    return userRes?.user?.id ?? null;
+
+    if (!resolvedUserId || !resolvedRole) {
+      const { data: userRes } = await supabase.auth.getUser();
+      if (!resolvedUserId) {
+        resolvedUserId = userRes?.user?.id ?? null;
+      }
+      if (!resolvedRole && resolvedUserId) {
+        const { data: member } = await (supabase as any)
+          .from("organization_members")
+          .select("role")
+          .eq("user_id", resolvedUserId)
+          .eq("status", "active")
+          .maybeSingle();
+        resolvedRole = member?.role ?? null;
+      }
+    }
+
+    return { role: resolvedRole, userId: resolvedUserId };
+  };
+
+  const assertAdminRole = async () => {
+    if (typeof canDeleteOverride === "boolean") {
+      if (!canDeleteOverride) {
+        throw new Error("Only Admins can delete tasks and projects.");
+      }
+      return;
+    }
+    if (callerRole) {
+      if (callerRole !== "admin") {
+        throw new Error("Only Admins can delete tasks and projects.");
+      }
+      return;
+    }
+    if (isDemoModeEnabled()) {
+      if (typeof window !== "undefined") {
+        const cachedRole = localStorage.getItem("remotehr_cached_role");
+        if (cachedRole && cachedRole !== "admin") {
+          throw new Error("Only Admins can delete tasks and projects.");
+        }
+      }
+      return;
+    }
+    const { data: userRes } = await supabase.auth.getUser();
+    if (!userRes?.user) {
+      throw new Error("Only Admins can delete tasks and projects.");
+    }
+    const { data: member } = await (supabase as any)
+      .from("organization_members")
+      .select("role")
+      .eq("user_id", userRes.user.id)
+      .eq("status", "active")
+      .maybeSingle();
+    if (!member || member.role !== "admin") {
+      throw new Error("Only Admins can delete tasks and projects.");
+    }
   };
 
   const invalidateAll = (taskId?: string) => {
@@ -568,68 +697,87 @@ export function useTaskMutations(
     mutationFn: async (input: {
       name: string;
       departmentId?: string | null;
+      departmentIds?: string[];
+      inchargeId?: string | null;
+      assignmentType?: ProjectAssignmentType;
       description?: string | null;
       code?: string | null;
       silent?: boolean;
     }) => {
-      const storedProj = addStoredProject({
-        name: input.name,
-        department_id: input.departmentId || null,
-        description: input.description || null,
-        code: input.code || input.name.slice(0, 4).toUpperCase(),
-      });
-      let res: { success?: boolean; project?: { id?: string }; projectId?: string } | null = null;
-      try {
-        res = (await rpcCall("create_project", {
-          p_name: input.name,
-          p_department_id: input.departmentId || null,
-          p_description: input.description || null,
-          p_code: input.code || null,
-        })) as { success?: boolean; project?: { id?: string } } | null;
-      } catch (err: any) {
-        const msg = String(err?.message || "").toLowerCase();
-        const code = String(err?.code || "").toUpperCase();
-        const isMissingRpc =
-          code === "PGRST202" ||
-          code === "42883" ||
-          msg.includes("could not find the function") ||
-          msg.includes("schema cache") ||
-          msg.includes("does not exist") ||
-          msg.includes("create_project");
-        if (!isMissingRpc) {
-          throw err;
-        }
+      const normalizedDeptIds = Array.isArray(input.departmentIds)
+        ? Array.from(new Set(input.departmentIds.filter(Boolean)))
+        : input.departmentId
+        ? [input.departmentId]
+        : [];
+      const assignmentType: ProjectAssignmentType =
+        input.assignmentType ||
+        (normalizedDeptIds.length > 0
+          ? "department"
+          : input.inchargeId
+          ? "individual"
+          : "company");
 
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-        };
-        try {
-          const {
-            data: { session },
-          } = await supabase.auth.getSession();
-          if (session?.access_token) {
-            headers.Authorization = `Bearer ${session.access_token}`;
-          }
-        } catch {}
-
-        const apiResp = await fetch("/api/tasks/projects", {
-          method: "POST",
-          cache: "no-store",
-          headers,
-          body: JSON.stringify({
-            name: input.name,
-            departmentId: input.departmentId || null,
-            description: input.description || null,
-            code: input.code || null,
-          }),
-        });
-        const json = await apiResp.json().catch(() => ({}));
-        if (!apiResp.ok) {
-          throw new Error(json?.error || "Failed to create project");
+      let resolvedInchargeId = input.inchargeId || null;
+      if (assignmentType === "department" && normalizedDeptIds.length > 0) {
+        const cached = queryClient.getQueryData<any>(["tasks-workspace"]);
+        const lock = resolveDepartmentInchargeLock(
+          normalizedDeptIds,
+          cached?.departments || []
+        );
+        if (lock.isLocked && lock.lockedInchargeId) {
+          resolvedInchargeId = lock.lockedInchargeId;
         }
-        res = json;
       }
-      const projectId = res?.project?.id || res?.projectId || storedProj.id;
+
+      const storedProj = isDemoModeEnabled()
+        ? addStoredProject({
+            name: input.name,
+            department_id: normalizedDeptIds[0] || null,
+            department_ids: normalizedDeptIds,
+            incharge_id: resolvedInchargeId,
+            assignment_type: assignmentType,
+            description: input.description || null,
+            code: input.code || input.name.slice(0, 4).toUpperCase(),
+          })
+        : null;
+
+      if (!isDemoModeEnabled()) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          const resp = await fetch("/api/tasks/projects", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              name: input.name,
+              code: input.code || null,
+              description: input.description || null,
+              assignmentType,
+              departmentIds: normalizedDeptIds,
+              inchargeId: resolvedInchargeId,
+            }),
+          });
+          if (resp.status !== 404) {
+            const json = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+              throw new Error(json?.error || "Failed to create project");
+            }
+            return json;
+          }
+        }
+      }
+
+      const res = (await rpcCall("create_project", {
+        p_name: input.name,
+        p_department_id: normalizedDeptIds[0] || null,
+        p_description: input.description || null,
+        p_code: input.code || null,
+      })) as { success?: boolean; project?: { id?: string }; projectId?: string } | null;
+      const projectId = res?.project?.id || res?.projectId || storedProj?.id;
       return {
         ...(res || {}),
         project: res?.project || storedProj,
@@ -681,6 +829,9 @@ export function useTaskMutations(
 
   const deleteProject = useMutation({
     onMutate: async (projectId: string) => {
+      if (callerRole && callerRole !== "admin") {
+        return {};
+      }
       await queryClient.cancelQueries({ queryKey: ["tasks-workspace"] });
       const previousData = queryClient.getQueryData(["tasks-workspace"]);
       queryClient.setQueryData(["tasks-workspace"], (old: any) => {
@@ -694,6 +845,8 @@ export function useTaskMutations(
       return { previousData };
     },
     mutationFn: async (projectId: string) => {
+      await assertAdminRole();
+
       if (isDemoModeEnabled()) {
         const deletedTasksCount = getStoredTasks().filter(
           (t) => t.project_id === projectId
@@ -780,6 +933,8 @@ export function useTaskMutations(
       dueDate?: string | null;
       estimatedMinutes?: number | null;
       projectId?: string | null;
+      assignmentType?: ProjectAssignmentType;
+      departmentIds?: string[];
       parentTaskId?: string | null;
       isSelfAssign?: boolean;
       taskTypeId?: string | null;
@@ -797,9 +952,72 @@ export function useTaskMutations(
       } | null;
       subtaskTitles?: string[];
     }) => {
-      const currentUserId = await resolveCallerUserId();
+      const caller = await resolveCallerIdentity();
+      const cachedWorkspace = queryClient.getQueryData<any>(["tasks-workspace"]);
+      const cachedDepts = cachedWorkspace?.departments || [];
+      const cachedProjects = cachedWorkspace?.projects || [];
+      const headedDeptIds = getHeadedDepartmentIds(caller.userId, cachedDepts);
+      const isRestrictedDeptHead =
+        headedDeptIds.length > 0 && caller.role !== "admin" && caller.role !== "hr";
+      const isPureEmployee =
+        (caller.role === "employee" || caller.role === "team_lead") &&
+        headedDeptIds.length === 0;
 
-      const isSelf = Boolean(input.isSelfAssign);
+      const targetProj = input.projectId
+        ? cachedProjects.find((p: any) => p.id === input.projectId)
+        : null;
+
+      let resolvedAssignmentType: ProjectAssignmentType =
+        input.assignmentType || "company";
+      let resolvedDeptIds: string[] = Array.isArray(input.departmentIds)
+        ? Array.from(new Set(input.departmentIds.filter(Boolean)))
+        : [];
+      let resolvedAssigneeId: string | null = input.assigneeId || null;
+
+      if (targetProj) {
+        const inherited = resolveTaskSettingsFromProject(targetProj, cachedDepts);
+        if (inherited) {
+          resolvedAssignmentType = inherited.assignmentType;
+          resolvedDeptIds = inherited.departmentIds;
+          if (!isRestrictedDeptHead && !isPureEmployee && inherited.isAssigneeLocked && inherited.inchargeId) {
+            resolvedAssigneeId = inherited.inchargeId;
+          }
+        }
+      } else if (resolvedAssignmentType === "department" && resolvedDeptIds.length > 0) {
+        const lock = resolveDepartmentInchargeLock(resolvedDeptIds, cachedDepts);
+        if (lock.isLocked && lock.lockedInchargeId) {
+          resolvedAssigneeId = lock.lockedInchargeId;
+        }
+      }
+
+      if (isRestrictedDeptHead) {
+        if (!input.projectId || (targetProj && !isProjectAssignedToUser(targetProj, caller.userId, headedDeptIds))) {
+          throw new Error(
+            "Department heads can only create tasks inside projects assigned to them"
+          );
+        }
+        if (resolvedAssigneeId && resolvedAssigneeId !== caller.userId) {
+          const targetEmp = (cachedWorkspace?.employees || []).find(
+            (e: any) => e.id === resolvedAssigneeId
+          );
+          if (
+            targetEmp &&
+            (!targetEmp.department_id || !headedDeptIds.includes(targetEmp.department_id))
+          ) {
+            throw new Error(
+              "Department heads can only assign tasks to members of their department"
+            );
+          }
+        }
+      } else if (isPureEmployee) {
+        if (resolvedAssigneeId && (!caller.userId || resolvedAssigneeId !== caller.userId)) {
+          throw new Error("Employees cannot assign tasks to other employees");
+        }
+      }
+
+      const isSelf = Boolean(
+        input.isSelfAssign || (resolvedAssigneeId && resolvedAssigneeId === caller.userId)
+      );
       const initialStatus: TaskStatus = isSelf ? "in_progress" : "todo";
 
       // 1. If recurring task requested, create recurrence record first
@@ -815,7 +1033,7 @@ export function useTaskMutations(
               description: input.description || null,
               priority: input.priority || "medium",
               estimate_minutes: input.estimatedMinutes || null,
-              assignee_id: input.assigneeId || null,
+              assignee_id: resolvedAssigneeId,
               frequency: input.recurrence.frequency,
               interval_n: input.recurrence.interval_n || 1,
               weekday: input.recurrence.weekday ?? null,
@@ -833,49 +1051,95 @@ export function useTaskMutations(
         }
       }
 
-      addStoredTask({
+      if (isDemoModeEnabled()) addStoredTask({
         title: input.title,
         description: input.description || null,
-        creator_id: currentUserId || undefined,
-        assignee_id: input.assigneeId || null,
+        creator_id: caller.userId || undefined,
+        assignee_id: resolvedAssigneeId,
         priority: input.priority || "medium",
         due_date: input.dueDate || null,
         estimated_minutes:
           typeof input.estimatedMinutes === "number" ? input.estimatedMinutes : null,
         project_id: input.projectId || null,
+        department_id: resolvedDeptIds[0] || null,
+        department_ids: resolvedDeptIds,
+        assignment_type: resolvedAssignmentType,
         parent_task_id: input.parentTaskId || null,
         status: initialStatus,
       });
 
       let res: any = null;
-      try {
-        res = (await rpcCall("create_task", {
-          p_title: input.title,
-          p_description: input.description || null,
-          p_assignee_id: input.assigneeId || null,
-          p_priority: input.priority || "medium",
-          p_due_date: input.dueDate || null,
-          p_estimated_minutes:
-            typeof input.estimatedMinutes === "number" ? input.estimatedMinutes : null,
-          p_project_id: input.projectId || null,
-          p_parent_task_id: input.parentTaskId || null,
-          p_task_type_id: input.taskTypeId || null,
-          p_recurrence_id: activeRecurrenceId,
-          p_auto_due_suggested: Boolean(input.autoDueSuggested),
-        })) as { success?: boolean; task?: { id?: string }; id?: string } | null;
-      } catch (err: any) {
-        // Fallback to 8-param RPC signature if extended function not active yet
-        res = (await rpcCall("create_task", {
-          p_title: input.title,
-          p_description: input.description || null,
-          p_assignee_id: input.assigneeId || null,
-          p_priority: input.priority || "medium",
-          p_due_date: input.dueDate || null,
-          p_estimated_minutes:
-            typeof input.estimatedMinutes === "number" ? input.estimatedMinutes : null,
-          p_project_id: input.projectId || null,
-          p_parent_task_id: input.parentTaskId || null,
-        })) as { success?: boolean; task?: { id?: string }; id?: string } | null;
+      let createdViaApi = false;
+      if (!isDemoModeEnabled()) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          const resp = await fetch("/api/tasks", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              title: input.title,
+              description: input.description || null,
+              assigneeId: resolvedAssigneeId,
+              priority: input.priority || "medium",
+              dueDate: input.dueDate || null,
+              estimatedMinutes:
+                typeof input.estimatedMinutes === "number" ? input.estimatedMinutes : null,
+              projectId: input.projectId || null,
+              assignmentType: resolvedAssignmentType,
+              departmentIds: resolvedDeptIds,
+              parentTaskId: input.parentTaskId || null,
+              taskTypeId: input.taskTypeId || null,
+              recurrenceId: activeRecurrenceId,
+              autoDueSuggested: Boolean(input.autoDueSuggested),
+              goalId: input.goalId || null,
+            }),
+          });
+          if (resp.status !== 404) {
+            const json = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+              throw new Error(json?.error || "Failed to create task");
+            }
+            res = json;
+            createdViaApi = true;
+          }
+        }
+      }
+
+      if (!createdViaApi) {
+        try {
+          res = (await rpcCall("create_task", {
+            p_title: input.title,
+            p_description: input.description || null,
+            p_assignee_id: resolvedAssigneeId,
+            p_priority: input.priority || "medium",
+            p_due_date: input.dueDate || null,
+            p_estimated_minutes:
+              typeof input.estimatedMinutes === "number" ? input.estimatedMinutes : null,
+            p_project_id: input.projectId || null,
+            p_parent_task_id: input.parentTaskId || null,
+            p_task_type_id: input.taskTypeId || null,
+            p_recurrence_id: activeRecurrenceId,
+            p_auto_due_suggested: Boolean(input.autoDueSuggested),
+          })) as { success?: boolean; task?: { id?: string }; id?: string } | null;
+        } catch (err: any) {
+          // Fallback to 8-param RPC signature if extended function not active yet
+          res = (await rpcCall("create_task", {
+            p_title: input.title,
+            p_description: input.description || null,
+            p_assignee_id: resolvedAssigneeId,
+            p_priority: input.priority || "medium",
+            p_due_date: input.dueDate || null,
+            p_estimated_minutes:
+              typeof input.estimatedMinutes === "number" ? input.estimatedMinutes : null,
+            p_project_id: input.projectId || null,
+            p_parent_task_id: input.parentTaskId || null,
+          })) as { success?: boolean; task?: { id?: string }; id?: string } | null;
+        }
       }
 
       const createdTaskId = res?.task?.id || res?.id;
@@ -891,27 +1155,53 @@ export function useTaskMutations(
 
       // 3. Create subtasks from checklist if selected
       if (createdTaskId && Array.isArray(input.subtaskTitles) && input.subtaskTitles.length > 0) {
+        const {
+          data: { session },
+        } = !isDemoModeEnabled() ? await supabase.auth.getSession() : { data: { session: null } };
+
         for (const subTitle of input.subtaskTitles) {
           if (!subTitle || !subTitle.trim()) continue;
           try {
-            await rpcCall("create_task", {
-              p_title: subTitle.trim(),
-              p_description: null,
-              p_assignee_id: input.assigneeId || null,
-              p_priority: input.priority || "medium",
-              p_due_date: input.dueDate || null,
-              p_estimated_minutes: null,
-              p_project_id: input.projectId || null,
-              p_parent_task_id: createdTaskId,
-            });
+            if (createdViaApi && session?.access_token) {
+              await fetch("/api/tasks", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${session.access_token}`,
+                },
+                body: JSON.stringify({
+                  title: subTitle.trim(),
+                  description: null,
+                  assigneeId: resolvedAssigneeId,
+                  priority: input.priority || "medium",
+                  dueDate: input.dueDate || null,
+                  estimatedMinutes: null,
+                  projectId: input.projectId || null,
+                  assignmentType: resolvedAssignmentType,
+                  departmentIds: resolvedDeptIds,
+                  parentTaskId: createdTaskId,
+                }),
+              });
+            } else {
+              await rpcCall("create_task", {
+                p_title: subTitle.trim(),
+                p_description: null,
+                p_assignee_id: resolvedAssigneeId,
+                p_priority: input.priority || "medium",
+                p_due_date: input.dueDate || null,
+                p_estimated_minutes: null,
+                p_project_id: input.projectId || null,
+                p_parent_task_id: createdTaskId,
+              });
+            }
           } catch (subErr) {
             console.warn("Failed to create checklist subtask:", subTitle, subErr);
           }
         }
       }
 
-      // If self-assigned, automatically advance status to in_progress!
-      if (isSelf) {
+      // If self-assigned and created via legacy RPC, advance status to in_progress
+      if (isSelf && !createdViaApi) {
         if (createdTaskId) {
           try {
             await rpcCall("update_task_status", {
@@ -925,8 +1215,8 @@ export function useTaskMutations(
         }
       }
 
-      // If goal linked, associate with task
-      if (createdTaskId && input.goalId) {
+      // If goal linked and created via legacy RPC, associate with task
+      if (createdTaskId && input.goalId && !createdViaApi) {
         try {
           await (supabase as any).from("tasks").update({ goal_id: input.goalId }).eq("id", createdTaskId);
         } catch (e) {
@@ -936,23 +1226,11 @@ export function useTaskMutations(
 
       return res;
     },
-    onSuccess: (res: any, vars: any) => {
+    onSuccess: (_res: any, vars: any) => {
       if (!vars.silent) {
         toast.success("Task created");
       }
       invalidateAll();
-      if (vars.assigneeId) {
-        fetch("/api/tasks/notify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            event: "assigned",
-            taskId: res?.task?.id || res?.id,
-            taskTitle: vars.title,
-            assigneeId: vars.assigneeId,
-          }),
-        }).catch(() => {});
-      }
     },
     onError: (err: Error, vars: any) => {
       if (!vars?.silent) {
@@ -987,8 +1265,33 @@ export function useTaskMutations(
       assigneeId: string | null;
       silent?: boolean;
     }) => {
-      const current = getStoredTasks();
+      const caller = await resolveCallerIdentity();
+      const cachedWorkspace = queryClient.getQueryData<any>(["tasks-workspace"]);
+      const headedDeptIds = getHeadedDepartmentIds(
+        caller.userId,
+        cachedWorkspace?.departments || []
+      );
+      const isDeptHead = headedDeptIds.length > 0;
+      const current = isDemoModeEnabled() ? getStoredTasks() : [];
       const target = current.find((t) => t.id === input.taskId);
+
+      if (!isDeptHead && (caller.role === "employee" || caller.role === "team_lead")) {
+        if (!caller.userId || !input.assigneeId || input.assigneeId !== caller.userId) {
+          throw new Error("Employees can only assign tasks to themselves");
+        }
+        let currentAssignee: string | null = target?.assignee_id ?? null;
+        if (!target && !isDemoModeEnabled()) {
+          const { data: liveRow } = await (supabase as any)
+            .from("tasks")
+            .select("assignee_id")
+            .eq("id", input.taskId)
+            .maybeSingle();
+          currentAssignee = liveRow?.assignee_id ?? null;
+        }
+        if (currentAssignee !== null && currentAssignee !== caller.userId) {
+          throw new Error("Employees cannot reassign assigned tasks");
+        }
+      }
 
       if (target) {
         updateStoredTask({
@@ -996,6 +1299,32 @@ export function useTaskMutations(
           assignee_id: input.assigneeId || null,
         });
       }
+
+      if (!isDemoModeEnabled()) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          const resp = await fetch(`/api/tasks/${input.taskId}/assign`, {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${session.access_token}`,
+            },
+            body: JSON.stringify({
+              assigneeId: input.assigneeId || null,
+            }),
+          });
+          if (resp.status !== 404) {
+            const json = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+              throw new Error(json?.error || "Failed to update task assignee");
+            }
+            return json;
+          }
+        }
+      }
+
       return rpcCall("assign_task", {
         p_task_id: input.taskId,
         p_assignee_id: input.assigneeId || null,
@@ -1049,7 +1378,7 @@ export function useTaskMutations(
       note?: string;
       silent?: boolean;
     }) => {
-      const current = getStoredTasks();
+      const current = isDemoModeEnabled() ? getStoredTasks() : [];
       const target = current.find((t) => t.id === input.taskId);
       if (target) {
         updateStoredTask({
@@ -1106,29 +1435,34 @@ export function useTaskMutations(
     onMutate: async (vars: { taskId: string; dueDate: string | null; silent?: boolean }) => {
       await queryClient.cancelQueries({ queryKey: ["tasks-workspace"] });
       const previousData = queryClient.getQueryData(["tasks-workspace"]);
+      const autoEst = computeAutoEstimatedMinutes(vars.dueDate);
       queryClient.setQueryData(["tasks-workspace"], (old: any) => {
         if (!old) return old;
         return {
           ...old,
           tasks: (old.tasks || []).map((t: any) =>
-            t.id === vars.taskId ? { ...t, due_date: vars.dueDate } : t
+            t.id === vars.taskId
+              ? { ...t, due_date: vars.dueDate, estimated_minutes: autoEst }
+              : t
           ),
         };
       });
       return { previousData };
     },
     mutationFn: async (input: { taskId: string; dueDate: string | null; silent?: boolean }) => {
-      const current = getStoredTasks();
+      const autoEst = computeAutoEstimatedMinutes(input.dueDate);
+      const current = isDemoModeEnabled() ? getStoredTasks() : [];
       const target = current.find((t) => t.id === input.taskId);
       if (target) {
         updateStoredTask({
           ...target,
           due_date: input.dueDate,
+          estimated_minutes: autoEst,
         });
       }
       const { error } = await (supabase as any)
         .from("tasks")
-        .update({ due_date: input.dueDate })
+        .update({ due_date: input.dueDate, estimated_minutes: autoEst })
         .eq("id", input.taskId);
       if (error && !isDemoModeEnabled()) {
         throw new Error(error.message || "Failed to update due date");
@@ -1166,6 +1500,8 @@ export function useTaskMutations(
       return { previousData };
     },
     mutationFn: async (input: string | { taskId: string; silent?: boolean }) => {
+      await assertAdminRole();
+
       const taskId = typeof input === "string" ? input : input.taskId;
       if (isDemoModeEnabled()) {
         deleteStoredTask(taskId);
@@ -1217,16 +1553,7 @@ export function useTaskMutations(
     onSuccess: (_, vars) => {
       const silent = typeof vars === "object" && Boolean(vars.silent);
       if (!silent) {
-        toast.success("Task deleted", {
-          duration: 6000,
-          action: {
-            label: "Undo",
-            onClick: () => {
-              invalidateAll();
-              toast.info("Task deletion restored");
-            },
-          },
-        });
+        toast.success("Task permanently deleted");
       }
       invalidateAll();
     },

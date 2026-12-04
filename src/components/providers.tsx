@@ -26,7 +26,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
           </DesktopOnlyGatekeeper>
           <Toaster
             position="top-right"
+            expand={true}
+            visibleToasts={6}
+            gap={10}
             toastOptions={{
+              duration: 4500,
               style: {
                 background: "#000000",
                 color: "#FFFFFF",

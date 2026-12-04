@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/re
 const mockRouterRefresh = vi.fn();
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: mockRouterRefresh }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 const mockInvalidateQueries = vi.fn().mockResolvedValue(undefined);

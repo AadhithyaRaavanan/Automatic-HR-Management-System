@@ -53,6 +53,14 @@ export default function NewEmployeeWizardPage() {
   const [departmentId, setDepartmentId] = React.useState("");
   const [jobTitleId, setJobTitleId] = React.useState("");
   const [systemRole, setSystemRole] = React.useState<"employee" | "team_lead" | "manager" | "hr" | "admin">("employee");
+  const [lookupsLoading, setLookupsLoading] = React.useState(true);
+  const [creatingDept, setCreatingDept] = React.useState(false);
+  const [newDeptName, setNewDeptName] = React.useState("");
+  const [newDeptCode, setNewDeptCode] = React.useState("");
+  const [savingDept, setSavingDept] = React.useState(false);
+  const [creatingDesignation, setCreatingDesignation] = React.useState(false);
+  const [newDesignationName, setNewDesignationName] = React.useState("");
+  const [savingDesignation, setSavingDesignation] = React.useState(false);
 
   // Step 3: Employment Details
   const [employmentCategory, setEmploymentCategory] = React.useState<"full_time" | "part_time" | "contract" | "intern">("full_time");
@@ -73,6 +81,7 @@ export default function NewEmployeeWizardPage() {
 
   React.useEffect(() => {
     async function loadLookups() {
+      setLookupsLoading(true);
       try {
         const [dRes, jtRes] = await Promise.all([
           fetch("/api/admin/departments"),
@@ -83,7 +92,10 @@ export default function NewEmployeeWizardPage() {
         if (dJson.departments) setDepartments(dJson.departments);
         const titlesList = jtJson.jobTitles || jtJson.titles || [];
         setJobTitles(titlesList);
-      } catch {}
+      } catch {
+      } finally {
+        setLookupsLoading(false);
+      }
     }
     loadLookups();
   }, []);
@@ -207,6 +219,16 @@ export default function NewEmployeeWizardPage() {
         return;
       }
     }
+    if (currentStep === 2) {
+      if (!departmentId) {
+        toast.error("Department is required.");
+        return;
+      }
+      if (!jobTitleId) {
+        toast.error("Job Designation is required.");
+        return;
+      }
+    }
     if (currentStep === 3) {
       if (!shiftStart || !shiftEnd) {
         toast.error("Please specify both Shift Start (Check-In) and Shift End (Check-Out) times.");
@@ -214,6 +236,95 @@ export default function NewEmployeeWizardPage() {
       }
     }
     setCurrentStep((prev) => Math.min(prev + 1, 5));
+  };
+
+  const handleCreateDepartmentInline = async () => {
+    const trimmedName = newDeptName.trim();
+    const trimmedCode = (
+      newDeptCode.trim() ||
+      trimmedName
+        .replace(/[^a-zA-Z0-9\s]/g, "")
+        .trim()
+        .split(/\s+/)
+        .map((w) => w[0])
+        .join("")
+        .slice(0, 6)
+    ).toUpperCase();
+
+    if (!trimmedName) {
+      toast.error("Department name is required.");
+      return;
+    }
+    if (!trimmedCode) {
+      toast.error("Department code is required.");
+      return;
+    }
+
+    setSavingDept(true);
+    try {
+      const res = await fetch("/api/admin/departments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: trimmedName, code: trimmedCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.department?.id) {
+        throw new Error(data?.error || "Failed to create department.");
+      }
+      setDepartments((prev) =>
+        [...prev, data.department].sort((a, b) =>
+          String(a.name || "").localeCompare(String(b.name || ""))
+        )
+      );
+      setDepartmentId(data.department.id);
+      setJobTitleId("");
+      setCreatingDept(false);
+      setNewDeptName("");
+      setNewDeptCode("");
+      toast.success(`Department "${data.department.name}" created.`);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to create department.");
+    } finally {
+      setSavingDept(false);
+    }
+  };
+
+  const handleCreateDesignationInline = async () => {
+    const trimmedTitle = newDesignationName.trim();
+    if (!trimmedTitle) {
+      toast.error("Designation name is required.");
+      return;
+    }
+
+    setSavingDesignation(true);
+    try {
+      const res = await fetch("/api/admin/job-titles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          titleName: trimmedTitle,
+          departmentId: departmentId || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const createdTitle = data?.jobTitle || data?.title;
+      if (!res.ok || !createdTitle?.id) {
+        throw new Error(data?.error || "Failed to create designation.");
+      }
+      setJobTitles((prev) =>
+        [...prev, createdTitle].sort((a, b) =>
+          String(a.title_name || "").localeCompare(String(b.title_name || ""))
+        )
+      );
+      setJobTitleId(createdTitle.id);
+      setCreatingDesignation(false);
+      setNewDesignationName("");
+      toast.success(`Designation "${createdTitle.title_name}" created.`);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to create designation.");
+    } finally {
+      setSavingDesignation(false);
+    }
   };
 
   const handlePrev = () => {
@@ -544,38 +655,138 @@ export default function NewEmployeeWizardPage() {
                 <div className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block font-semibold text-text-secondary mb-1">Department</label>
+                      <label className="block font-semibold text-text-secondary mb-1">Department *</label>
                       <select
-                        value={departmentId}
+                        required
+                        value={creatingDept ? "__create_department__" : departmentId}
                         onChange={(e) => {
+                          if (e.target.value === "__create_department__") {
+                            setCreatingDept(true);
+                            return;
+                          }
+                          setCreatingDept(false);
                           setDepartmentId(e.target.value);
                           setJobTitleId("");
                         }}
                         className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-text-primary"
                       >
-                        <option value="">Select Department (Optional)...</option>
+                        <option value="">
+                          {lookupsLoading ? "Loading departments..." : "Select Department..."}
+                        </option>
+                        <option value="__create_department__">+ Create Department</option>
                         {departments.map((d) => (
                           <option key={d.id} value={d.id}>
                             {d.name} {d.parent_department_id ? "(Subdepartment)" : ""}
                           </option>
                         ))}
                       </select>
+                      {creatingDept && (
+                        <div className="mt-2 p-3 rounded-xl bg-card-subtle border border-border-light space-y-2">
+                          <div className="font-semibold text-text-primary">New Department</div>
+                          <input
+                            type="text"
+                            placeholder="Department name (e.g. Engineering)"
+                            value={newDeptName}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setNewDeptName(v);
+                              if (!newDeptCode) {
+                                // keep code empty unless user types or let handler derive it
+                              }
+                            }}
+                            className="w-full px-3 py-2 rounded-lg bg-white border border-border-light text-text-primary"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Code (optional, auto-generated if blank)"
+                            value={newDeptCode}
+                            onChange={(e) => setNewDeptCode(e.target.value.toUpperCase())}
+                            className="w-full px-3 py-2 rounded-lg bg-white border border-border-light text-text-primary uppercase"
+                          />
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={savingDept}
+                              onClick={handleCreateDepartmentInline}
+                              className="px-3 py-1.5 rounded-lg bg-black text-white font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                            >
+                              {savingDept ? "Creating..." : "Create"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingDept}
+                              onClick={() => {
+                                setCreatingDept(false);
+                                setNewDeptName("");
+                                setNewDeptCode("");
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white border border-border-light text-text-secondary hover:text-text-primary cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div>
-                      <label className="block font-semibold text-text-secondary mb-1">Job Designation</label>
+                      <label className="block font-semibold text-text-secondary mb-1">Job Designation *</label>
                       <select
-                        value={jobTitleId}
-                        onChange={(e) => setJobTitleId(e.target.value)}
+                        required
+                        value={creatingDesignation ? "__create_designation__" : jobTitleId}
+                        onChange={(e) => {
+                          if (e.target.value === "__create_designation__") {
+                            setCreatingDesignation(true);
+                            return;
+                          }
+                          setCreatingDesignation(false);
+                          setJobTitleId(e.target.value);
+                        }}
                         className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-text-primary"
                       >
-                        <option value="">Select Designation...</option>
+                        <option value="">
+                          {lookupsLoading ? "Loading designations..." : "Select Designation..."}
+                        </option>
+                        <option value="__create_designation__">+ Create Designation</option>
                         {filteredTitles.map((jt) => (
                           <option key={jt.id} value={jt.id}>
                             {jt.title_name}
                           </option>
                         ))}
                       </select>
+                      {creatingDesignation && (
+                        <div className="mt-2 p-3 rounded-xl bg-card-subtle border border-border-light space-y-2">
+                          <div className="font-semibold text-text-primary">New Job Designation</div>
+                          <input
+                            type="text"
+                            placeholder="Designation title (e.g. Product Designer)"
+                            value={newDesignationName}
+                            onChange={(e) => setNewDesignationName(e.target.value)}
+                            className="w-full px-3 py-2 rounded-lg bg-white border border-border-light text-text-primary"
+                          />
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={savingDesignation}
+                              onClick={handleCreateDesignationInline}
+                              className="px-3 py-1.5 rounded-lg bg-black text-white font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                            >
+                              {savingDesignation ? "Creating..." : "Create"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingDesignation}
+                              onClick={() => {
+                                setCreatingDesignation(false);
+                                setNewDesignationName("");
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white border border-border-light text-text-secondary hover:text-text-primary cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
 

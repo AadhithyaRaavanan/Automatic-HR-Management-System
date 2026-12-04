@@ -4,7 +4,11 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { FEATURES } from "@/lib/features";
+import {
+  FEATURES,
+  isKpiEnabledForUser,
+  isTasksEnabledForUser,
+} from "@/lib/features";
 import {
   LayoutDashboard,
   Clock,
@@ -188,21 +192,25 @@ export function CurvedSidebar({
   }, [supabase]);
 
   const privilegedRoles = ["admin", "hr", "manager", "team_lead"];
-  const effectiveRole =
-    (propRole && privilegedRoles.includes(propRole) ? propRole : null) ||
-    (session.userRole && privilegedRoles.includes(session.userRole) ? session.userRole : null) ||
-    (mountedRole && privilegedRoles.includes(mountedRole) ? mountedRole : null) ||
-    (isDemoModeEnabled() ? "admin" : (propRole || session.userRole || "employee"));
+  const effectiveRole = propRole
+    ? propRole
+    : session.isLoaded
+    ? session.userRole
+    : (mountedRole && privilegedRoles.includes(mountedRole) ? mountedRole : null) ||
+      (isDemoModeEnabled() ? "admin" : session.userRole || "employee");
 
   const navItems = React.useMemo(() => {
     const items = [...baseNavItems];
     if (isDemoModeEnabled()) {
       items.push({ label: "Gallery", href: "/gallery", icon: Palette });
     }
+    const kpiEnabled = isKpiEnabledForUser(session.userEmail);
+    const tasksEnabled = isTasksEnabledForUser(session.userEmail);
+
     return items
       .filter((item) => {
-        if (item.href === "/kpi" && !FEATURES.KPI) return false;
-        if (item.href === "/tasks" && !FEATURES.TASKS) return false;
+        if (item.href === "/kpi" && !kpiEnabled) return false;
+        if (item.href === "/tasks" && !tasksEnabled) return false;
         if (item.href === "/admin/locations" && !FEATURES.LOCATIONS) return false;
         if (item.href === "/admin/shifts" && !FEATURES.SHIFTS) return false;
         if (item.href === "/admin/audits" && !FEATURES.AUDITS) return false;
@@ -218,7 +226,7 @@ export function CurvedSidebar({
         }
         return item;
       });
-  }, [effectiveRole, teamMemberCount]);
+  }, [effectiveRole, teamMemberCount, session.userEmail]);
 
   return (
     <aside

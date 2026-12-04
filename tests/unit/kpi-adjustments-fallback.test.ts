@@ -180,7 +180,7 @@ describe("KPI adjustments API missing-table fallback", () => {
         method: "POST",
         body: JSON.stringify({
           employee_id: "emp-1",
-          metric: "attendance_rate",
+          metric: "on_time_check_in_rate",
           period_start: "2026-11-26",
           period_end: "2026-12-02",
           override_value: 95,
@@ -204,7 +204,7 @@ describe("KPI adjustments API missing-table fallback", () => {
         method: "POST",
         body: JSON.stringify({
           employee_id: "emp-1",
-          metric: "attendance_rate",
+          metric: "on_time_check_in_rate",
           period_start: "2026-11-26",
           period_end: "2026-12-02",
           override_value: 100,
@@ -218,7 +218,7 @@ describe("KPI adjustments API missing-table fallback", () => {
     // Detail endpoint reads the latest override + reason cleanly
     const detailRes = await GET_DETAIL(
       new NextRequest(
-        "http://localhost:3000/api/kpi/detail?employee_id=emp-1&metric=attendance_rate&from=2026-11-26&to=2026-12-02"
+        "http://localhost:3000/api/kpi/detail?employee_id=emp-1&metric=on_time_check_in_rate&from=2026-11-26&to=2026-12-02"
       )
     );
     const detailJson = await detailRes.json();
@@ -271,7 +271,7 @@ describe("KPI adjustments API missing-table fallback", () => {
         method: "POST",
         body: JSON.stringify({
           employee_id: "admin-1",
-          metric: "attendance_rate",
+          metric: "on_time_check_in_rate",
           override_value: 100,
           reason: "Self adjustment attempt",
         }),
@@ -285,7 +285,7 @@ describe("KPI adjustments API missing-table fallback", () => {
         method: "POST",
         body: JSON.stringify({
           employee_id: "emp-1",
-          metric: "attendance_rate",
+          metric: "on_time_check_in_rate",
           override_value: 95,
           reason: "ok",
         }),

@@ -29,7 +29,13 @@ vi.mock("@/features/auth/require-approved-user", () => ({
 
 vi.mock("@/lib/supabase/admin", () => ({
   getAdminClient: () => mockGetAdminClient(),
-  supabaseAdmin: {},
+  supabaseAdmin: {
+    from: (...args: any[]) => mockGetAdminClient().from(...args),
+    rpc: (...args: any[]) => mockGetAdminClient().rpc(...args),
+    auth: {
+      getUser: (...args: any[]) => mockGetAdminClient().auth.getUser(...args),
+    },
+  },
 }));
 
 vi.mock("@/lib/date/timezone", async (importOriginal) => {
@@ -133,6 +139,7 @@ describe("Check-in & auto-sign-out false positive prevention", () => {
       adminClient: client,
       employeeId: "emp-1",
       now,
+      inactivityTimeoutMinutes: 20,
     });
 
     expect(result.checkedCount).toBe(1);
@@ -193,14 +200,24 @@ describe("Check-in & auto-sign-out false positive prevention", () => {
       rpc: vi.fn(async () => ({ data: null, error: null })),
     };
 
-    const result = await processSessionTimeouts({
-      adminClient: client,
-      employeeId: "emp-1",
-      now,
-    });
+    const prevTimeoutEnv = process.env.INACTIVITY_TIMEOUT_MINUTES;
+    process.env.INACTIVITY_TIMEOUT_MINUTES = "20";
+    try {
+      const result = await processSessionTimeouts({
+        adminClient: client,
+        employeeId: "emp-1",
+        now,
+      });
 
-    expect(result.timedOutCount).toBe(0);
-    expect(sessions[0].check_out_at).toBeNull();
+      expect(result.timedOutCount).toBe(0);
+      expect(sessions[0].check_out_at).toBeNull();
+    } finally {
+      if (prevTimeoutEnv === undefined) {
+        delete process.env.INACTIVITY_TIMEOUT_MINUTES;
+      } else {
+        process.env.INACTIVITY_TIMEOUT_MINUTES = prevTimeoutEnv;
+      }
+    }
   });
 
   it("POST /api/attendance/check-in initializes UTC last_seen_at even if status column is absent, and immediate processSessionTimeouts leaves session open", async () => {
@@ -244,6 +261,7 @@ describe("Check-in & auto-sign-out false positive prevention", () => {
           },
           eq: () => chain,
           is: () => chain,
+          not: () => chain,
           limit: () => chain,
           single: async () => {
             if (table === "attendance_sessions" && mode === "insert") {

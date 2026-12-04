@@ -51,7 +51,7 @@ interface HolidayTemplateOption {
 }
 
 function HolidaysPageContent() {
-  const { userRole } = useAppSession();
+  const { userRole, organizationId } = useAppSession();
   const isHrOrAdmin = userRole === "hr" || userRole === "admin";
   const isAdmin = userRole === "admin";
   const supabase = React.useMemo(() => createClient(), []);
@@ -95,6 +95,7 @@ function HolidaysPageContent() {
   const [savingPolicy, setSavingPolicy] = React.useState(false);
 
   const loadHolidaysAndTemplates = React.useCallback(async () => {
+    if (!organizationId && !isDemoModeEnabled()) return;
     setLoading(true);
     try {
       const yearStart = `${selectedYear}-01-01`;
@@ -106,12 +107,14 @@ function HolidaysPageContent() {
         (supabase as any)
           .from("holidays")
           .select("id, date, name, local_name, region, holiday_type, is_active")
+          .eq("organization_id", organizationId)
           .gte("date", yearStart)
           .lte("date", yearEnd)
           .order("date", { ascending: true }),
         (supabase as any)
           .from("holidays")
           .select("id", { count: "exact", head: true })
+          .eq("organization_id", organizationId)
           .gte("date", nextYearStart)
           .lte("date", nextYearEnd)
           .eq("is_active", true),
@@ -125,7 +128,7 @@ function HolidaysPageContent() {
           .maybeSingle(),
       ]);
 
-      const storedHols = getStoredHolidays();
+      const storedHols = isDemoModeEnabled() ? getStoredHolidays() : [];
       if (!holRes.error && holRes.data && holRes.data.length > 0) {
         setHolidays(
           holRes.data.map((item: any) => ({
@@ -188,7 +191,7 @@ function HolidaysPageContent() {
     } finally {
       setLoading(false);
     }
-  }, [supabase, selectedYear, nextYear, importTemplateCode]);
+  }, [supabase, organizationId, selectedYear, nextYear, importTemplateCode]);
 
   React.useEffect(() => {
     loadHolidaysAndTemplates();
@@ -241,15 +244,25 @@ function HolidaysPageContent() {
       if (error) throw error;
 
       toast.success(`Holiday "${newName.trim()}" added.`);
-      fetch("/api/holidays/notify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "create",
-          holidayName: newName.trim(),
-          holidayDate: newDate,
-        }),
-      }).catch(() => {});
+      try {
+        const notifyHeaders: Record<string, string> = { "Content-Type": "application/json" };
+        if (organizationId) notifyHeaders["x-organization-id"] = organizationId;
+        const notifyRes = await fetch("/api/holidays/notify", {
+          method: "POST",
+          headers: notifyHeaders,
+          body: JSON.stringify({
+            action: "create",
+            holidayName: newName.trim(),
+            holidayDate: newDate,
+          }),
+        });
+        const notifyJson = await notifyRes.json().catch(() => null);
+        if (!notifyRes.ok || notifyJson?.success === false) {
+          toast.warning(notifyJson?.error || "Holiday added, but employee notification delivery failed.");
+        }
+      } catch {
+        toast.warning("Holiday added, but employee notification delivery failed.");
+      }
       setNewName("");
       setNewLocalName("");
       await loadHolidaysAndTemplates();
@@ -355,18 +368,28 @@ function HolidaysPageContent() {
         `Imported ${inserted} holiday(s) for ${year}${skipped > 0 ? ` (${skipped} duplicates skipped)` : ""}.`
       );
       if (inserted > 0) {
-        fetch("/api/holidays/notify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "import",
-            count: inserted,
-          }),
-        }).catch(() => {});
+        try {
+          const notifyHeaders: Record<string, string> = { "Content-Type": "application/json" };
+          if (organizationId) notifyHeaders["x-organization-id"] = organizationId;
+          const notifyRes = await fetch("/api/holidays/notify", {
+            method: "POST",
+            headers: notifyHeaders,
+            body: JSON.stringify({
+              action: "import",
+              count: inserted,
+            }),
+          });
+          const notifyJson = await notifyRes.json().catch(() => null);
+          if (!notifyRes.ok || notifyJson?.success === false) {
+            toast.warning(notifyJson?.error || "Holidays imported, but notification delivery failed.");
+          }
+        } catch {
+          toast.warning("Holidays imported, but notification delivery failed.");
+        }
       }
       setImportModalOpen(false);
       setSelectedYear(year);
-      await loadHolidaysAndTemplates();
+      if (selectedYear === year) await loadHolidaysAndTemplates();
     } catch (err: any) {
       toast.error(err?.message || "Failed to import holiday template.");
     } finally {

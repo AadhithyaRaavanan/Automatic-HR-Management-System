@@ -9,23 +9,38 @@ const resendApiKey = process.env.RESEND_API_KEY;
 
 export const resend = resendApiKey ? new Resend(resendApiKey) : null;
 
+export function isSmtpTransportConfigured(): boolean {
+  const host = process.env.SMTP_HOST?.trim() || "";
+  if (!host) return false;
+  if (process.env.SMTP_USER && process.env.SMTP_PASS) return true;
+  if (
+    process.env.SMTP_ALLOW_UNAUTHENTICATED === "true" ||
+    host === "127.0.0.1" ||
+    host === "localhost"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function getSmtpTransporter() {
-  const host = process.env.SMTP_HOST || "smtp.hostinger.com";
+  if (!isSmtpTransportConfigured() || !nodemailer) return null;
+
+  const host = process.env.SMTP_HOST!.trim();
   const port = Number(process.env.SMTP_PORT || "465");
   const secure = process.env.SMTP_SECURE === "true" || port === 465;
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
 
-  if (!user || !pass) return null;
-
   return nodemailer.createTransport({
     host,
     port,
     secure,
-    auth: {
-      user,
-      pass,
-    },
+    ...(user && pass ? { auth: { user, pass } } : {}),
+    family: 4, // Force IPv4 to prevent serverless IPv6 connection hangs on Vercel/AWS
+    connectionTimeout: 10000,
+    greetingTimeout: 5000,
+    socketTimeout: 10000,
   });
 }
 
@@ -60,11 +75,10 @@ export function buildWelcomeEmailHtml(params: SendInviteEmailParams): string {
     temporaryPassword,
     shiftStartTime = "09:00 AM",
     shiftEndTime = "05:00 PM",
-    loginUrl = `${getSiteUrl()}/login`,
+    loginUrl = `${getSiteUrl()}/login?redirect=%2Fonboarding`,
   } = params;
 
-  const actionUrl = inviteLink || loginUrl;
-  const siteUrl = getSiteUrl();
+  const actionUrl = temporaryPassword ? loginUrl : inviteLink || loginUrl;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -278,11 +292,11 @@ export function buildWelcomeEmailHtml(params: SendInviteEmailParams): string {
 
           <div class="cta-container">
             <a href="${actionUrl}" class="cta-button" target="_blank" rel="noopener noreferrer">
-              Accept Invitation &amp; Complete Onboarding
+              Sign in to start onboarding
             </a>
           </div>
           <p style="font-size: 12px; color: #64748b; text-align: center; margin-top: -16px; margin-bottom: 24px;">
-            You can either click the button above to begin onboarding immediately, or sign in at <strong>${siteUrl}/login</strong> using your email and temporary password.
+            ${temporaryPassword ? "Use your work email and temporary password to sign in." : "Open your invitation to begin onboarding."}
           </p>
 
           <div class="security-box">
@@ -338,7 +352,7 @@ export async function sendWelcomeCredentialsEmail(params: SendInviteEmailParams)
   const htmlContent = buildWelcomeEmailHtml(params);
 
   // 1. Prioritize Hostinger / Custom SMTP if configured
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -394,12 +408,11 @@ export async function sendWelcomeCredentialsEmail(params: SendInviteEmailParams)
 
 export interface SendPasswordResetParams {
   to: string;
-  otpCode?: string;
-  resetLink?: string;
+  otpCode: string;
 }
 
 export function buildPasswordResetEmailHtml(params: SendPasswordResetParams): string {
-  const { otpCode, resetLink } = params;
+  const { otpCode } = params;
   return `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -419,8 +432,6 @@ export function buildPasswordResetEmailHtml(params: SendPasswordResetParams): st
       .otp-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
       .otp-label { font-size: 11px; font-weight: 600; color: #000000; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px; }
       .otp-number { font-size: 32px; font-weight: 700; font-family: monospace; letter-spacing: 6px; color: #000000; }
-      .cta-box { text-align: center; margin: 28px 0; }
-      .cta-btn { display: inline-block; background: #000000; color: #ffffff !important; text-decoration: none; font-size: 14px; font-weight: 600; padding: 12px 28px; border-radius: 8px; }
       .notice { background: #f1f5f9; border-radius: 8px; padding: 16px; font-size: 12px; color: #64748b; line-height: 1.5; margin-top: 24px; }
       .footer { text-align: center; padding: 24px 32px; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
     </style>
@@ -435,27 +446,13 @@ export function buildPasswordResetEmailHtml(params: SendPasswordResetParams): st
         <div class="body">
           <h1 class="title">Password Reset Verification</h1>
           <p class="paragraph">
-            We received a request to reset the password for your Pulse account. You can verify your identity using the verification code below or click the direct button.
+            We received a request to reset the password for your Pulse account. Enter this 6-digit verification code on the password reset screen to continue.
           </p>
 
-          ${
-            otpCode
-              ? `<div class="otp-box">
-                  <div class="otp-label">Your Verification Code</div>
-                  <div class="otp-number">${otpCode}</div>
-                </div>`
-              : ""
-          }
-
-          ${
-            resetLink
-              ? `<div class="cta-box">
-                  <a href="${resetLink}" class="cta-btn" target="_blank" rel="noopener noreferrer">
-                    Reset My Password
-                  </a>
-                </div>`
-              : ""
-          }
+          <div class="otp-box">
+            <div class="otp-label">Your 6-digit verification code</div>
+            <div class="otp-number">${otpCode}</div>
+          </div>
 
           <div class="notice">
             If you did not initiate this request, you can safely disregard this email. Your account credentials will remain secure and unchanged.
@@ -470,8 +467,70 @@ export function buildPasswordResetEmailHtml(params: SendPasswordResetParams): st
 </html>`;
 }
 
+export interface SendMfaResetParams {
+  to: string;
+  otpCode: string;
+}
+
+export function buildMfaResetEmailHtml(params: SendMfaResetParams): string {
+  const { otpCode } = params;
+  return `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Reset Authenticator - Pulse</title>
+    <style>
+      body { margin: 0; padding: 0; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; }
+      .wrapper { width: 100%; padding: 40px 0; background-color: #f8fafc; }
+      .card { max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden; }
+      .header { background: #000000; padding: 28px 32px; text-align: center; }
+      .brand { font-size: 20px; font-weight: 700; color: #ffffff; letter-spacing: -0.5px; }
+      .badge { display: inline-block; background: rgba(99, 85, 220, 0.25); color: #c4b5fd; font-size: 11px; font-weight: 600; padding: 4px 12px; border-radius: 9999px; text-transform: uppercase; margin-top: 8px; }
+      .body { padding: 32px; }
+      .title { font-size: 20px; font-weight: 700; color: #0f172a; margin: 0 0 12px; line-height: 1.3; }
+      .paragraph { font-size: 14px; line-height: 1.6; color: #475569; margin: 0 0 24px; }
+      .otp-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; text-align: center; margin: 24px 0; }
+      .otp-label { font-size: 11px; font-weight: 600; color: #000000; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px; }
+      .otp-number { font-size: 32px; font-weight: 700; font-family: monospace; letter-spacing: 6px; color: #000000; }
+      .notice { background: #f1f5f9; border-radius: 8px; padding: 16px; font-size: 12px; color: #64748b; line-height: 1.5; margin-top: 24px; }
+      .footer { text-align: center; padding: 24px 32px; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; }
+    </style>
+  </head>
+  <body>
+    <div class="wrapper">
+      <div class="card">
+        <div class="header">
+          <div class="brand">Pulse</div>
+          <div class="badge">Two-Factor Recovery</div>
+        </div>
+        <div class="body">
+          <h1 class="title">Reset Two-Factor Authentication</h1>
+          <p class="paragraph">
+            We received a request to reset your authenticator app for Pulse. Enter this 6-digit recovery code on the verification screen to disconnect your previous device and set up a new one.
+          </p>
+
+          <div class="otp-box">
+            <div class="otp-label">Your recovery code</div>
+            <div class="otp-number">${otpCode}</div>
+          </div>
+
+          <div class="notice">
+            This code expires in 10 minutes. If you did not request to reset your authenticator, please change your password immediately.
+          </div>
+        </div>
+        <div class="footer">
+          Delivered securely via Hostinger SMTP &bull; Pulse Automated Platform
+        </div>
+      </div>
+    </div>
+  </body>
+</html>`;
+}
+
 export interface SendOnboardingSubmittedParams {
-  to?: string;
+  to?: string | string[];
+  organizationName?: string;
   candidateName: string;
   candidateEmail: string;
   candidateType: string;
@@ -481,10 +540,28 @@ export async function sendOnboardingSubmittedEmail(params: SendOnboardingSubmitt
   success: boolean;
   messageId?: string;
   error?: string;
-  simulated?: boolean;
+  code?: "MISSING_RECIPIENT" | "EMAIL_NOT_CONFIGURED" | "EMAIL_DELIVERY_FAILED";
 }> {
-  const hrRecipient = params.to || process.env.SMTP_USER || "hr@zenxea.com";
-  const subject = `New Candidate Onboarding Submission: ${params.candidateName}`;
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const rawRecipients = Array.isArray(params.to) ? params.to : params.to ? [params.to] : [];
+  const recipients = Array.from(
+    new Set(
+      rawRecipients
+        .map((r) => String(r || "").trim())
+        .filter((r) => emailRegex.test(r))
+    )
+  );
+
+  if (recipients.length === 0) {
+    return {
+      success: false,
+      code: "MISSING_RECIPIENT",
+      error: "No authorized HR or Admin email recipient configured in the selected organization.",
+    };
+  }
+
+  const orgPrefix = params.organizationName ? `[${params.organizationName}] ` : "";
+  const subject = `${orgPrefix}New Candidate Onboarding Submission: ${params.candidateName}`;
   const siteUrl = getSiteUrl();
 
   const html = `<!DOCTYPE html>
@@ -532,22 +609,26 @@ export async function sendOnboardingSubmittedEmail(params: SendOnboardingSubmitt
   </body>
 </html>`;
 
-  // 1. Prioritize Hostinger / Custom SMTP if configured
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  const deliveryErrors: string[] = [];
+
+  // 1. Prioritize Custom SMTP if configured
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "onboarding@remotehr.io"}>`;
         const info = await transporter.sendMail({
           from: fromAddress,
-          to: hrRecipient,
+          to: recipients.join(", "),
           subject,
           html,
         });
         return { success: true, messageId: info.messageId };
       }
+      deliveryErrors.push("SMTP transporter could not be initialized.");
     } catch (smtpErr: any) {
-      console.warn("[SMTP Error, falling back to Resend]:", smtpErr?.message || smtpErr);
+      const msg = smtpErr?.message || String(smtpErr);
+      deliveryErrors.push(`SMTP delivery failed: ${msg}`);
     }
   }
 
@@ -558,22 +639,34 @@ export async function sendOnboardingSubmittedEmail(params: SendOnboardingSubmitt
       const fromAddress = process.env.RESEND_FROM_EMAIL || "Pulse <onboarding@remotehr.io>";
       const response = await client.emails.send({
         from: fromAddress,
-        to: [hrRecipient],
+        to: recipients,
         subject,
         html,
       });
 
       if (response.error) {
-        return { success: false, error: response.error.message };
+        deliveryErrors.push(`Resend delivery failed: ${response.error.message}`);
+      } else {
+        return { success: true, messageId: response.data?.id };
       }
-
-      return { success: true, messageId: response.data?.id };
     } catch (err: any) {
-      return { success: false, error: err.message || String(err) };
+      deliveryErrors.push(`Resend delivery failed: ${err?.message || String(err)}`);
     }
   }
 
-  return { success: true, simulated: true, messageId: `sim_${Date.now()}` };
+  if (deliveryErrors.length > 0) {
+    return {
+      success: false,
+      code: "EMAIL_DELIVERY_FAILED",
+      error: deliveryErrors.join(" | "),
+    };
+  }
+
+  return {
+    success: false,
+    code: "EMAIL_NOT_CONFIGURED",
+    error: "Onboarding notification email was not sent because neither SMTP nor RESEND_API_KEY is configured.",
+  };
 }
 
 export async function sendPasswordResetEmail(params: SendPasswordResetParams): Promise<{
@@ -586,7 +679,7 @@ export async function sendPasswordResetEmail(params: SendPasswordResetParams): P
   const htmlContent = buildPasswordResetEmailHtml(params);
 
   // 1. Prioritize Hostinger SMTP if configured
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -626,7 +719,71 @@ export async function sendPasswordResetEmail(params: SendPasswordResetParams): P
     }
   }
 
-  return { success: true, messageId: `sim_${Date.now()}` };
+  return { success: false, error: "Email delivery failed. Check the configured mail transport." };
+}
+
+export async function sendMfaResetEmail(params: SendMfaResetParams): Promise<{
+  success: boolean;
+  messageId?: string;
+  error?: string;
+}> {
+  const { to, otpCode } = params;
+  const subject = `Your 6-Digit Two-Factor Authentication Recovery Code: ${otpCode}`;
+  const htmlContent = buildMfaResetEmailHtml(params);
+  const textContent = `Your Pulse two-factor authentication recovery code is: ${otpCode}\n\nThis 6-digit code expires in 10 minutes. Enter this code on the screen to unbind your lost device and configure a replacement.\n\nIf you did not initiate this request, please contact your workplace administrator immediately.`;
+
+  // 1. Prioritize Hostinger SMTP if configured
+  if (isSmtpTransportConfigured()) {
+    try {
+      const transporter = getSmtpTransporter();
+      if (transporter) {
+        // Guarantee from address matches authenticated mailbox to avoid SPF/DMARC rejection
+        const authenticatedUser = process.env.SMTP_USER || "business@zenxea.com";
+        const fromAddress = `Pulse <${authenticatedUser}>`;
+        const info = await transporter.sendMail({
+          from: fromAddress,
+          replyTo: authenticatedUser,
+          to,
+          subject,
+          text: textContent,
+          html: htmlContent,
+        });
+        return { success: true, messageId: info.messageId };
+      }
+    } catch (smtpErr: any) {
+      console.warn("[SMTP Error, falling back to Resend]:", smtpErr?.message || smtpErr);
+    }
+  }
+
+  // 2. Fall back to Resend if configured
+  if (process.env.RESEND_API_KEY) {
+    const client = resend || new Resend(process.env.RESEND_API_KEY);
+    try {
+      const fromAddress = process.env.RESEND_FROM_EMAIL || "Pulse <onboarding@remotehr.io>";
+      const response = await client.emails.send({
+        from: fromAddress,
+        to: [to],
+        subject,
+        text: textContent,
+        html: htmlContent,
+      });
+
+      if (response.error) {
+        return { success: false, error: response.error.message };
+      }
+
+      return { success: true, messageId: response.data?.id };
+    } catch (err: any) {
+      return { success: false, error: err.message || String(err) };
+    }
+  }
+
+  if (process.env.NODE_ENV !== "production") {
+    console.warn(`[Simulated MFA Reset Email to ${to}] OTP: ${params.otpCode}`);
+    return { success: true, messageId: `sim_mfa_${Date.now()}` };
+  }
+
+  return { success: false, error: "Email delivery failed. Check the configured mail transport." };
 }
 
 export interface SendNotificationEmailParams {
@@ -688,7 +845,7 @@ export async function sendNotificationEmail(params: SendNotificationEmailParams)
   const htmlContent = buildNotificationEmailHtml(params);
 
   // 1. Hostinger SMTP
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -834,7 +991,7 @@ export async function sendEarlyCheckoutEmail(params: SendEarlyCheckoutEmailParam
   const subject = `[Pulse] Early Sign-Out Alert: ${employeeName} (${workedFormatted} / ${targetFormatted})`;
   const htmlContent = buildEarlyCheckoutEmailHtml(params);
 
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -971,7 +1128,7 @@ export async function sendBreakTimeoutEmail(params: SendBreakTimeoutEmailParams)
   const subject = `[Pulse] Reminder: Auto Logged Out After Exceeding Break Limit`;
   const htmlContent = buildBreakTimeoutEmailHtml(params);
 
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -1107,7 +1264,7 @@ export async function sendInactivityAutoLogoutEmail(
   const subject = `[Pulse] Automatic Sign-Out Notice`;
   const htmlContent = buildInactivityAutoLogoutEmailHtml(params);
 
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -1359,7 +1516,7 @@ export async function sendOnboardingApprovalEmail(params: SendApprovalEmailParam
   const htmlContent = buildApprovalEmailHtml(params);
 
   // 1. Hostinger / SMTP
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -1581,7 +1738,7 @@ export async function sendAdminOnboardingDossierEmail(params: SendAdminDossierEm
   const htmlContent = buildAdminDossierEmailHtml(params);
 
   // 1. Hostinger / SMTP
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -1636,12 +1793,11 @@ export async function sendAdminOnboardingDossierEmail(params: SendAdminDossierEm
 
 export interface SendMagicLinkParams {
   to: string;
-  magicLink?: string;
-  otpCode?: string;
+  magicLink: string;
 }
 
 export function buildMagicLinkEmailHtml(params: SendMagicLinkParams): string {
-  const { magicLink, otpCode } = params;
+  const { magicLink } = params;
   return `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -1677,7 +1833,7 @@ export function buildMagicLinkEmailHtml(params: SendMagicLinkParams): string {
         <div class="body">
           <h1 class="title">Sign In With Your Magic Link</h1>
           <p class="paragraph">
-            You requested passwordless sign-in for your Pulse workplace account. Click the button below to sign in instantly, or enter the verification code on the sign-in page.
+            You requested passwordless sign-in for your Pulse workplace account. Open the link below and choose Continue to finish signing in.
           </p>
 
           ${
@@ -1690,17 +1846,8 @@ export function buildMagicLinkEmailHtml(params: SendMagicLinkParams): string {
               : ""
           }
 
-          ${
-            otpCode
-              ? `<div class="otp-box">
-                  <div class="otp-label">Or Use Your Verification Code</div>
-                  <div class="otp-number">${otpCode}</div>
-                </div>`
-              : ""
-          }
-
           <div class="notice">
-            This secure sign-in link is valid for 15 minutes and can only be used once. If you did not request this login, please contact your workplace administrator.
+            This secure sign-in link can only be used once. If you did not request this login, please contact your workplace administrator.
           </div>
         </div>
         <div class="footer">
@@ -1722,7 +1869,7 @@ export async function sendMagicLinkEmail(params: SendMagicLinkParams): Promise<{
   const htmlContent = buildMagicLinkEmailHtml(params);
 
   // 1. Hostinger SMTP
-  if (process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS) {
+  if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
@@ -1762,5 +1909,6 @@ export async function sendMagicLinkEmail(params: SendMagicLinkParams): Promise<{
     }
   }
 
-  return { success: true, messageId: `sim_${Date.now()}` };
+  return { success: false, error: "Email delivery failed. Check the configured mail transport." };
 }
+

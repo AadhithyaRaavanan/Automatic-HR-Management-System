@@ -22,6 +22,13 @@ export async function GET(
   if ("response" in approvedCheck) {
     return approvedCheck.response;
   }
+  const callerOrgId = approvedCheck.organizationId;
+  const callerRole = approvedCheck.role;
+  const callerUserId = approvedCheck.user.id;
+  if (!callerOrgId) {
+    return NextResponse.json({ error: "Forbidden: Active organization context required." }, { status: 403 });
+  }
+
   const rawId = params?.id || "";
   const cleanId = decodeURIComponent(rawId).trim().replace(/\s+/g, "-");
   if (!cleanId) {
@@ -29,7 +36,7 @@ export async function GET(
   }
 
   try {
-    // 1. Employee Core Details
+    // 1. Employee Core Details strictly within caller's organization
     let emp: any = null;
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
     if (isUuid) {
@@ -42,6 +49,7 @@ export async function GET(
           manager:manager_id(id, full_name, email)
         `)
         .eq("id", cleanId)
+        .eq("organization_id", callerOrgId)
         .maybeSingle();
       if (!empErr) {
         emp = data;
@@ -50,6 +58,7 @@ export async function GET(
           .from("employees")
           .select("*")
           .eq("id", cleanId)
+          .eq("organization_id", callerOrgId)
           .maybeSingle();
         emp = baseEmp;
       }
@@ -62,6 +71,7 @@ export async function GET(
           job_titles:job_title_id(id, title_name),
           manager:manager_id(id, full_name, email)
         `)
+        .eq("organization_id", callerOrgId)
         .ilike("id", `${cleanId}%`)
         .maybeSingle();
       if (!empErr) {
@@ -70,13 +80,40 @@ export async function GET(
         const { data: baseEmp } = await (supabaseAdmin as any)
           .from("employees")
           .select("*")
+          .eq("organization_id", callerOrgId)
           .ilike("id", `${cleanId}%`)
           .maybeSingle();
         emp = baseEmp;
       }
     }
 
-    const targetUserId = emp?.id || cleanId;
+    if (!emp) {
+      return NextResponse.json({ error: "Employee not found in your organization." }, { status: 404 });
+    }
+
+    const isSelf = emp.id === callerUserId;
+    const isPrivileged = callerRole === "admin" || callerRole === "hr";
+    let isScopedManager = callerRole === "manager" && emp.manager_id === callerUserId;
+    if (callerRole === "manager" && !isSelf && !isScopedManager && emp.department_id) {
+      const { data: headedDept } = await (supabaseAdmin as any)
+        .from("departments")
+        .select("id")
+        .eq("organization_id", callerOrgId)
+        .eq("id", emp.department_id)
+        .eq("department_head_id", callerUserId)
+        .maybeSingle();
+      isScopedManager = Boolean(headedDept?.id);
+    }
+
+    if (!isSelf && !isPrivileged && !isScopedManager) {
+      return NextResponse.json(
+        { error: "Forbidden: You do not have permission to view this employee profile." },
+        { status: 403 }
+      );
+    }
+
+    const canViewSensitivePii = isSelf || isPrivileged;
+    const targetUserId = emp.id;
 
     // 2. Onboarding profile & documents
     let { data: onb } = await (supabaseAdmin as any)
@@ -148,11 +185,31 @@ export async function GET(
     );
 
     // 3. Internship details if any
-    const { data: internship } = await (supabaseAdmin as any)
-      .from("internships")
-      .select("*, mentor:mentor_id(id, full_name, email)")
-      .eq("employee_id", targetUserId)
-      .maybeSingle();
+    let internship: any = null;
+    try {
+      const { data } = await (supabaseAdmin as any)
+        .from("internships")
+        .select("*, mentor:mentor_id(id, full_name, email)")
+        .eq("employee_id", targetUserId)
+        .maybeSingle();
+      internship = data;
+    } catch {}
+
+    if (!internship && emp && /intern/i.test(emp.job_titles?.title_name || "")) {
+      internship = {
+        id: `intern-${emp.id}`,
+        employee_id: emp.id,
+        mentor: emp.manager
+          ? { id: emp.manager.id, full_name: emp.manager.full_name, email: emp.manager.email }
+          : null,
+        start_date: emp.joined_on || emp.created_at?.slice(0, 10),
+        end_date: null,
+        duration_months: 3,
+        status: emp.status === "active" ? "Active" : emp.status || "Active",
+        certificate_issued: false,
+        job_title: emp.job_titles?.title_name || "Intern",
+      };
+    }
 
     // 4. Career History (from table if available, otherwise from education_details.career_timeline)
     let careerHistory: any[] = [];
@@ -229,31 +286,35 @@ export async function GET(
       permissions = onb.education_details.hourly_permissions;
     }
 
-    // 8. Tasks
+    // 8. Tasks scoped to caller's org
     let tasks: any[] = [];
     try {
       const { data: t } = await (supabaseAdmin as any)
         .from("tasks")
         .select("*")
+        .eq("organization_id", callerOrgId)
         .eq("assignee_id", targetUserId)
         .order("created_at", { ascending: false });
       tasks = t || [];
     } catch {}
 
-    // 9. Department and Job Title Lists for Edit Form
+    // 9. Department and Job Title Lists for Edit Form scoped to caller's org
     const { data: allDepartments } = await (supabaseAdmin as any)
       .from("departments")
       .select("id, name, code, parent_department_id")
+      .eq("organization_id", callerOrgId)
       .order("name", { ascending: true });
 
     const { data: allJobTitles } = await (supabaseAdmin as any)
       .from("job_titles")
       .select("id, title_name, department_id")
+      .eq("organization_id", callerOrgId)
       .order("title_name", { ascending: true });
 
     const { data: allManagers } = await (supabaseAdmin as any)
       .from("employees")
       .select("id, full_name, email")
+      .eq("organization_id", callerOrgId)
       .eq("status", "active")
       .order("full_name", { ascending: true });
 
@@ -261,14 +322,15 @@ export async function GET(
     const enhancedEmp = emp
       ? {
           ...emp,
+          emergency_contact: canViewSensitivePii ? emp.emergency_contact : null,
           employment_category: emp.employment_category || resolvedCategory,
         }
       : null;
 
     return NextResponse.json({
       employee: enhancedEmp,
-      onboarding: onb,
-      documents: docs || [],
+      onboarding: canViewSensitivePii ? onb : null,
+      documents: canViewSensitivePii ? (docs || []) : [],
       internship: internship || null,
       careerHistory: careerHistory || [],
       recentAttendance: recentAttendance || [],
@@ -315,12 +377,14 @@ export async function PATCH(
         .from("employees")
         .select("*, job_titles:job_title_id(title_name), departments:department_id(name)")
         .eq("id", cleanId)
+        .eq("organization_id", authResult.context.organizationId)
         .maybeSingle();
       emp = data;
     } else {
       const { data } = await adminClient
         .from("employees")
         .select("*, job_titles:job_title_id(title_name), departments:department_id(name)")
+        .eq("organization_id", authResult.context.organizationId)
         .ilike("id", `${cleanId}%`)
         .maybeSingle();
       emp = data;
@@ -378,6 +442,33 @@ export async function PATCH(
       body.department_id !== undefined ? body.department_id : body.departmentId;
     const effectiveJobTitleInput =
       body.job_title_id !== undefined ? body.job_title_id : body.jobTitleId;
+
+    const ALLOWED_ROLES = new Set(["employee", "team_lead", "manager", "hr", "admin"]);
+    let resolvedNextRole: string | null = null;
+    if (body.role !== undefined) {
+      const normalizedRole = String(body.role || "").trim().toLowerCase();
+      if (!ALLOWED_ROLES.has(normalizedRole)) {
+        return NextResponse.json({ error: "Invalid role value." }, { status: 400 });
+      }
+      if (normalizedRole !== String(emp.role || "employee").toLowerCase()) {
+        if (authResult.context.role !== "admin") {
+          return NextResponse.json(
+            { error: "Forbidden: Only Admins can change employee roles." },
+            { status: 403 }
+          );
+        }
+        if (targetUserId === authResult.context.userId && normalizedRole !== "admin") {
+          return NextResponse.json(
+            { error: "You cannot demote your own Admin role." },
+            { status: 400 }
+          );
+        }
+        empUpdates.role = normalizedRole;
+        memberUpdates.role = normalizedRole;
+        shouldSyncMembership = true;
+        resolvedNextRole = normalizedRole;
+      }
+    }
 
     if (body.full_name !== undefined) empUpdates.full_name = body.full_name.trim();
     if (effectiveDeptInput !== undefined) {
@@ -445,6 +536,28 @@ export async function PATCH(
       }
     }
 
+    if (resolvedNextRole) {
+      try {
+        const { data: authUserRes } = await adminClient.auth.admin.getUserById(targetUserId);
+        const existingAppMeta = authUserRes?.user?.app_metadata || {};
+        const existingUserMeta = authUserRes?.user?.user_metadata || {};
+        await adminClient.auth.admin.updateUserById(targetUserId, {
+          app_metadata: {
+            ...existingAppMeta,
+            role: resolvedNextRole,
+            user_role: resolvedNextRole,
+          },
+          user_metadata: {
+            ...existingUserMeta,
+            role: resolvedNextRole,
+            user_role: resolvedNextRole,
+          },
+        });
+      } catch (metaErr) {
+        console.warn("[PATCH /api/employees/[id]] Auth metadata role sync warning:", metaErr);
+      }
+    }
+
     if (effectiveDeptInput !== undefined) {
       await clearStaleDepartmentHeadReferences({
         adminClient,
@@ -484,6 +597,7 @@ export async function PATCH(
 
     // Check for designation or department change to automatically append to Career Timeline
     if (
+      resolvedNextRole ||
       (body.job_title_id && body.job_title_id !== emp.job_title_id) ||
       (body.department_id && body.department_id !== emp.department_id)
     ) {
@@ -491,8 +605,10 @@ export async function PATCH(
       timeline.unshift({
         id: `car-${Date.now()}`,
         effective_date: new Date().toISOString().slice(0, 10),
-        event_type: "Role / Department Updated",
-        notes: `Parameters adjusted by HR Admin (${authResult.context.email || "Admin"}).`,
+        event_type: resolvedNextRole ? "System Role Updated" : "Role / Department Updated",
+        notes: resolvedNextRole
+          ? `Role changed from ${emp.role || "employee"} to ${resolvedNextRole} by ${authResult.context.email || "Admin"}.`
+          : `Parameters adjusted by HR Admin (${authResult.context.email || "Admin"}).`,
         created_at: new Date().toISOString(),
       });
       edu.career_timeline = timeline;

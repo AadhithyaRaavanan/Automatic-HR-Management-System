@@ -1,47 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@supabase/ssr";
-import { Database } from "@/types/database.types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { listCandidateDocs } from "@/features/onboarding/storage";
+import { resolveOnboardingCaller } from "@/features/auth/tenant-context";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    let response = NextResponse.next();
-    const supabase = createServerClient<Database>(
-      process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dummy-project.supabase.co",
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "dummy-anon-key",
-      {
-        cookies: {
-          getAll() {
-            return request.cookies.getAll();
-          },
-          setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
-            cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-            response = NextResponse.next();
-            cookiesToSet.forEach(({ name, value, options }) =>
-              response.cookies.set(name, value, options)
-            );
-          },
-        },
-      }
-    );
-
-    const authHeader = request.headers.get("Authorization");
-    let user = null;
-    if (authHeader?.startsWith("Bearer ")) {
-      const token = authHeader.substring(7);
-      const { data: tokenUser } = await supabaseAdmin.auth.getUser(token);
-      user = tokenUser?.user || null;
+    const authResult = await resolveOnboardingCaller(request);
+    if ("response" in authResult) {
+      return authResult.response;
     }
-    if (!user) {
-      const { data: cookieUser } = await supabase.auth.getUser();
-      user = cookieUser?.user || null;
-    }
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const { user, context } = authResult;
 
     // Check profiles completion status
     const { data: profile } = await (supabaseAdmin as any)
@@ -50,43 +20,33 @@ export async function GET(request: NextRequest) {
       .eq("id", user.id)
       .maybeSingle();
 
-    // Fetch onboarding profile data
-    const { data: onboardingProfile } = await (supabaseAdmin as any)
+    // Fetch onboarding profile data (strictly scoped to selected organization)
+    let onbProfQ = (supabaseAdmin as any)
       .from("onboarding_profiles")
       .select("*")
-      .eq("user_id", user.id)
-      .maybeSingle();
+      .eq("user_id", user.id);
+    if (context.organizationId) {
+      onbProfQ = onbProfQ.eq("organization_id", context.organizationId);
+    }
+    const { data: onboardingProfile } = await onbProfQ.maybeSingle();
 
-    // Fetch employee data joined with department and job title
-    const { data: employee } = await (supabaseAdmin.from("employees") as any)
-      .select(`
-        id,
-        full_name,
-        email,
-        phone,
-        emergency_contact,
-        avatar_url,
-        department_id,
-        job_title_id,
-        status,
-        onboarding_completed,
-        departments:department_id(name),
-        job_titles:job_title_id(title_name)
-      `)
-      .eq("id", user.id)
-      .maybeSingle();
+    const employee = context.employee;
 
-    // Fetch uploaded documents with signed URLs and status (with direct DB fallback)
+    // Fetch uploaded documents with signed URLs and status (strictly org-scoped)
     let documents: any[] = [];
     try {
-      documents = await listCandidateDocs(user.id);
+      documents = await listCandidateDocs(user.id, context.organizationId);
     } catch (docErr: any) {
       console.warn("[GET /api/onboarding/profile] listCandidateDocs failed, trying direct db fallback:", docErr?.message);
       try {
-        const { data: rawDocs } = await (supabaseAdmin as any)
+        let fbDocsQ = (supabaseAdmin as any)
           .from("onboarding_documents")
           .select("*")
           .eq("user_id", user.id);
+        if (context.organizationId) {
+          fbDocsQ = fbDocsQ.eq("organization_id", context.organizationId);
+        }
+        const { data: rawDocs } = await fbDocsQ;
         if (rawDocs && rawDocs.length > 0) {
           documents = rawDocs.map((d: any) => ({
             id: d.id,
@@ -109,7 +69,7 @@ export async function GET(request: NextRequest) {
       ? `EMP-${employee.id.slice(0, 6).toUpperCase()}`
       : `EMP-${user.id.slice(0, 6).toUpperCase()}`;
 
-    const userRole = (user.app_metadata?.user_role || user.user_metadata?.role || "employee").toLowerCase();
+    const userRole = context.role;
 
     return NextResponse.json(
       {
@@ -127,9 +87,12 @@ export async function GET(request: NextRequest) {
           avatarUrl: employee?.avatar_url || null,
           storage_folder: onboardingProfile?.storage_folder || null,
         },
+        organization: context.organizationId
+          ? { id: context.organizationId, name: context.organizationName || "Organization" }
+          : null,
+        organizations: context.memberships,
         profile: {
           onboarding_completed: Boolean(
-            (profile?.onboarding_completed || employee?.onboarding_completed) &&
             onboardingProfile?.status === "approved" &&
             employee?.status === "active"
           ),
@@ -156,40 +119,11 @@ export async function GET(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    let response = NextResponse.next();
-    const supabase = createServerClient<Database>(
-      process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dummy-project.supabase.co",
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "dummy-anon-key",
-      {
-        cookies: {
-          getAll() {
-            return request.cookies.getAll();
-          },
-          setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
-            cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-            response = NextResponse.next();
-            cookiesToSet.forEach(({ name, value, options }) =>
-              response.cookies.set(name, value, options)
-            );
-          },
-        },
-      }
-    );
-
-    const authHeader = request.headers.get("Authorization");
-    let user = null;
-    if (authHeader?.startsWith("Bearer ")) {
-      const token = authHeader.substring(7);
-      const { data: tokenUser } = await supabaseAdmin.auth.getUser(token);
-      user = tokenUser?.user || null;
+    const authResult = await resolveOnboardingCaller(request);
+    if ("response" in authResult) {
+      return authResult.response;
     }
-    if (!user) {
-      const { data: cookieUser } = await supabase.auth.getUser();
-      user = cookieUser?.user || null;
-    }
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const { user, context } = authResult;
 
     const body = await request.json().catch(() => ({}));
     const { fullName, phone, emergencyContact } = body;
@@ -199,33 +133,60 @@ export async function PATCH(request: NextRequest) {
     if (typeof phone === "string") empUpdates.phone = phone.trim() || null;
     if (typeof emergencyContact === "string") empUpdates.emergency_contact = emergencyContact.trim() || null;
 
-    await ((supabaseAdmin as any).from("employees"))
+    let empUpdateQuery = ((supabaseAdmin as any).from("employees"))
       .update(empUpdates)
       .eq("id", user.id);
+    if (context.organizationId) {
+      empUpdateQuery = empUpdateQuery.eq("organization_id", context.organizationId);
+    }
+    const { error: empUpdateErr } = await empUpdateQuery;
+
+    if (empUpdateErr) {
+      return NextResponse.json(
+        { error: empUpdateErr.message || "Failed to update employee profile." },
+        { status: 500 }
+      );
+    }
 
     const onbUpdates: Record<string, any> = { updated_at: new Date().toISOString() };
     if (empUpdates.full_name) onbUpdates.full_name = empUpdates.full_name;
-    if (empUpdates.phone) onbUpdates.phone = empUpdates.phone;
-    if (typeof emergencyContact === "string" && emergencyContact.trim()) {
-      // Parse "Name (Relationship) • Phone" or "Name - Phone"
+    if (typeof phone === "string") onbUpdates.phone = empUpdates.phone;
+    if (typeof emergencyContact === "string") {
       const cleanEm = emergencyContact.trim();
-      const relMatch = cleanEm.match(/^(.*?)\s*\((.*?)\)\s*[•\-]\s*(.*?)$/);
-      const dashMatch = cleanEm.match(/^(.*?)\s*[•\-]\s*(.*?)$/);
-      if (relMatch) {
-        onbUpdates.emergency_contact_name = relMatch[1]?.trim() || null;
-        onbUpdates.emergency_contact_relationship = relMatch[2]?.trim() || null;
-        onbUpdates.emergency_contact_phone = relMatch[3]?.trim() || null;
-      } else if (dashMatch) {
-        onbUpdates.emergency_contact_name = dashMatch[1]?.trim() || null;
-        onbUpdates.emergency_contact_phone = dashMatch[2]?.trim() || null;
+      if (!cleanEm) {
+        onbUpdates.emergency_contact_name = null;
+        onbUpdates.emergency_contact_relationship = null;
+        onbUpdates.emergency_contact_phone = null;
       } else {
-        onbUpdates.emergency_contact_name = cleanEm;
+        // Parse "Name (Relationship) • Phone" or "Name - Phone"
+        const relMatch = cleanEm.match(/^(.*?)\s*\((.*?)\)\s*[•\-]\s*(.*?)$/);
+        const dashMatch = cleanEm.match(/^(.*?)\s*[•\-]\s*(.*?)$/);
+        if (relMatch) {
+          onbUpdates.emergency_contact_name = relMatch[1]?.trim() || null;
+          onbUpdates.emergency_contact_relationship = relMatch[2]?.trim() || null;
+          onbUpdates.emergency_contact_phone = relMatch[3]?.trim() || null;
+        } else if (dashMatch) {
+          onbUpdates.emergency_contact_name = dashMatch[1]?.trim() || null;
+          onbUpdates.emergency_contact_relationship = null;
+          onbUpdates.emergency_contact_phone = dashMatch[2]?.trim() || null;
+        } else {
+          onbUpdates.emergency_contact_name = cleanEm;
+          onbUpdates.emergency_contact_relationship = null;
+          onbUpdates.emergency_contact_phone = null;
+        }
       }
     }
 
-    await ((supabaseAdmin as any).from("onboarding_profiles"))
+    const { error: onbUpdateErr } = await ((supabaseAdmin as any).from("onboarding_profiles"))
       .update(onbUpdates)
       .eq("user_id", user.id);
+
+    if (onbUpdateErr) {
+      return NextResponse.json(
+        { error: onbUpdateErr.message || "Failed to persist onboarding profile changes." },
+        { status: 500 }
+      );
+    }
 
     return NextResponse.json({ success: true, updates: empUpdates });
   } catch (err: any) {

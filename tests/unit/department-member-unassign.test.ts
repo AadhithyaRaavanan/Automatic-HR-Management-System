@@ -13,6 +13,10 @@ vi.mock("@/features/auth/admin-guard", () => ({
   verifyAdminRouteCaller: (...args: any[]) => mockVerifyAdminRouteCaller(...args),
 }));
 
+vi.mock("@/features/auth/tenant-context", () => ({
+  verifyTargetEmployeeInOrg: vi.fn(async () => ({ allowed: true })),
+}));
+
 vi.mock("@/features/auth/require-approved-user", () => ({
   requireApprovedUser: vi.fn(),
 }));

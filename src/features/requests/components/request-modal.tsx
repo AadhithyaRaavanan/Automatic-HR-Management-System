@@ -49,6 +49,9 @@ export function RequestModal({
   });
 
   React.useEffect(() => {
+    if (open && initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+      setValue("workDate", initialDate, { shouldValidate: true });
+    }
     if (!open) {
       setSelectedFile(null);
       setFileError(null);
@@ -56,7 +59,7 @@ export function RequestModal({
         fileInputRef.current.value = "";
       }
     }
-  }, [open]);
+  }, [open, initialDate, setValue]);
 
   if (!open) return null;
 

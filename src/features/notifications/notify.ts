@@ -8,6 +8,7 @@ import {
 
 export interface NotifyParams {
   userIds: string[];
+  organizationId?: string | null;
   type: string;
   typeGroup?: NotificationTypeGroup;
   title: string;
@@ -54,6 +55,7 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
   try {
     const {
       userIds,
+      organizationId,
       type,
       typeGroup: explicitGroup,
       title,
@@ -70,10 +72,24 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
       return { success: true, inAppCount: 0, emailCount: 0 };
     }
 
-    // 1. Filter out the actor (never notify yourself for your own action)
-    const targetUserIds = Array.from(
+    // 1. Filter out the actor and optionally enforce active membership within organizationId
+    let targetUserIds = Array.from(
       new Set(userIds.filter((id) => id && id !== actorId))
     );
+
+    if (organizationId && targetUserIds.length > 0) {
+      try {
+        const { data: orgMembers } = await (supabaseAdmin.from("organization_members") as any)
+          .select("user_id")
+          .eq("organization_id", organizationId)
+          .eq("status", "active")
+          .in("user_id", targetUserIds);
+        if (Array.isArray(orgMembers)) {
+          const validSet = new Set(orgMembers.map((m: any) => m.user_id));
+          targetUserIds = targetUserIds.filter((uid) => validSet.has(uid));
+        }
+      } catch {}
+    }
 
     if (targetUserIds.length === 0) {
       return { success: true, inAppCount: 0, emailCount: 0 };
@@ -130,9 +146,11 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
 
     // 4. Batch Insert In-App Notifications
     let inAppCount = 0;
+    let insertErrorMessage: string | undefined;
     if (allowedInAppUserIds.length > 0) {
       try {
         const rows = allowedInAppUserIds.map((uid) => ({
+          ...(organizationId ? { organization_id: organizationId } : {}),
           user_id: uid,
           type,
           title,
@@ -144,36 +162,35 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
           dedupe_key: dedupeKey || null,
         }));
 
-        let insertSuccess = false;
-        try {
-          const { data, error } = await (supabaseAdmin.from("notifications") as any)
-            .upsert(rows, {
-              onConflict: "user_id,dedupe_key",
-              ignoreDuplicates: true,
-            })
-            .select("id");
+        const { data, error } = await (supabaseAdmin.from("notifications") as any)
+          .upsert(rows, {
+            onConflict: "user_id,dedupe_key",
+            ignoreDuplicates: true,
+          })
+          .select("id");
 
-          if (!error && data) {
-            inAppCount = data.length;
-            insertSuccess = true;
+        if (!error) {
+          inAppCount = Array.isArray(data) ? data.length : 0;
+        } else {
+          // Only fall back to direct insert if conflict target isn't applicable (never strip org or coerce type)
+          const errMsg = String(error?.message || "");
+          if (/on conflict|no unique or exclusion constraint/i.test(errMsg)) {
+            const { data: insData, error: insErr } = await (supabaseAdmin.from("notifications") as any)
+              .insert(rows)
+              .select("id");
+            if (!insErr) {
+              inAppCount = Array.isArray(insData) ? insData.length : rows.length;
+            } else {
+              insertErrorMessage = insErr.message;
+              console.error("[notify] Direct notification insert failed:", insErr);
+            }
+          } else {
+            insertErrorMessage = errMsg || "Failed to insert notifications";
+            console.error("[notify] Notification upsert failed:", error);
           }
-        } catch {}
-
-        if (!insertSuccess) {
-          // Fallback to minimal compatible row structure supported by all schemas
-          const safeRows = allowedInAppUserIds.map((uid) => ({
-            user_id: uid,
-            type: ["missed_checkout", "request_status", "policy_update", "reminder"].includes(type)
-              ? type
-              : "reminder",
-            title,
-            body,
-            link: link || null,
-          }));
-          const { error: insErr } = await (supabaseAdmin.from("notifications") as any).insert(safeRows);
-          if (!insErr) inAppCount = safeRows.length;
         }
-      } catch (insertErr) {
+      } catch (insertErr: any) {
+        insertErrorMessage = insertErr?.message || "Failed to insert notifications";
         console.error("[notify] Failed to insert notifications:", insertErr);
       }
     }
@@ -183,10 +200,14 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
     if (allowedEmailUserIds.length > 0) {
       (async () => {
         try {
-          // Fetch employee emails and names
-          const { data: emps } = await (supabaseAdmin.from("employees") as any)
+          // Fetch employee emails and names scoped to organizationId when provided
+          let empQuery = (supabaseAdmin.from("employees") as any)
             .select("id, email, full_name")
             .in("id", allowedEmailUserIds);
+          if (organizationId && typeof empQuery.eq === "function") {
+            empQuery = empQuery.eq("organization_id", organizationId);
+          }
+          const { data: emps } = await empQuery;
 
           const emailMap = new Map<string, { email: string; name?: string }>();
           if (emps) {
@@ -209,19 +230,32 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
             } catch {}
           }
 
-          // Dispatch emails
+          // Dispatch emails with single transient retry
           for (const [, recipient] of Array.from(emailMap.entries())) {
             if (recipient.email) {
-              await sendNotificationEmail({
+              const payload = {
                 to: recipient.email,
                 recipientName: recipient.name,
                 title,
                 body,
                 link,
-              }).catch((err) => {
-                console.error(`[notify] Failed to send email to ${recipient.email}:`, err);
-              });
-              emailCount++;
+              };
+              let res = await sendNotificationEmail(payload).catch((err) => ({
+                success: false,
+                error: err?.message || String(err),
+              }));
+              if (!res?.success) {
+                await new Promise((r) => setTimeout(r, 250));
+                res = await sendNotificationEmail(payload).catch((err) => ({
+                  success: false,
+                  error: err?.message || String(err),
+                }));
+              }
+              if (res?.success) {
+                emailCount++;
+              } else {
+                console.error(`[notify] Email delivery failed for ${recipient.email}:`, (res as any)?.error || "unknown error");
+              }
             }
           }
         } catch (emailErr) {
@@ -231,9 +265,10 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
     }
 
     return {
-      success: true,
+      success: !insertErrorMessage,
       inAppCount,
       emailCount,
+      ...(insertErrorMessage ? { error: insertErrorMessage } : {}),
     };
   } catch (globalErr: any) {
     console.error("[notify] Unhandled error during notification processing:", globalErr);

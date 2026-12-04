@@ -260,6 +260,7 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
   });
 
   it("closes sessions inactive >= 20m using last_seen_at, keeps active breaks within grace open, and prevents duplicates", async () => {
+    process.env.INACTIVITY_TIMEOUT_MINUTES = "20";
     const now = new Date("2026-11-27T12:00:00.000Z");
     const lastSeen25mAgo = new Date(now.getTime() - 25 * 60_000).toISOString();
     const lastSeen10mAgo = new Date(now.getTime() - 10 * 60_000).toISOString();
@@ -457,6 +458,7 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
   });
 
   it("heartbeat refreshes active session last_seen_at and closes stale sessions before reviving them", async () => {
+    process.env.INACTIVITY_TIMEOUT_MINUTES = "20";
     const activeTime = new Date(Date.now() - 3 * 60_000).toISOString();
     const sessions: MockSessionRow[] = [
       {

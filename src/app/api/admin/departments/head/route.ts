@@ -27,13 +27,14 @@ export async function GET(request: NextRequest) {
   }
 
   try {
+    const orgId = authResult.context.organizationId;
     const adminConfigError = getSupabaseAdminConfigError();
     if (adminConfigError) {
       return NextResponse.json({ error: adminConfigError }, { status: 500 });
     }
     const adminClient = getAdminClient() as any;
 
-    // 1. Fetch Department & Current Head
+    // 1. Fetch Department & Current Head scoped to caller's organization
     const { data: dept, error: deptErr } = await adminClient
       .from("departments")
       .select(`
@@ -50,6 +51,7 @@ export async function GET(request: NextRequest) {
         )
       `)
       .eq("id", departmentId)
+      .eq("organization_id", orgId)
       .maybeSingle();
 
     if (deptErr || !dept) {
@@ -60,20 +62,24 @@ export async function GET(request: NextRequest) {
     const { data: auditRecords } = await adminClient
       .from("audit_logs")
       .select("*")
+      .eq("organization_id", orgId)
       .eq("table_name", "departments")
       .eq("record_id", departmentId)
       .in("action", ["DEPARTMENT_HEAD_ASSIGNED", "DEPARTMENT_HEAD_REASSIGNED", "DEPARTMENT_HEAD_REMOVED"])
       .order("created_at", { ascending: false });
 
-    // 3. Resolve actors for history
+    // 3. Resolve actors for history within organization
     const actorIds = new Set<string>();
     for (const r of auditRecords || []) {
       if (r.actor_id) actorIds.add(r.actor_id);
     }
-    const { data: actors } = await adminClient
-      .from("employees")
-      .select("id, full_name, email")
-      .in("id", Array.from(actorIds));
+    const { data: actors } = actorIds.size > 0
+      ? await adminClient
+          .from("employees")
+          .select("id, full_name, email")
+          .eq("organization_id", orgId)
+          .in("id", Array.from(actorIds))
+      : { data: [] };
 
     const actorMap = new Map<string, string>();
     for (const a of actors || []) {
@@ -150,7 +156,7 @@ export async function POST(request: NextRequest) {
     }
     const adminClient = getAdminClient() as any;
 
-    // 1. Validate employee: must exist and be ACTIVE
+    // 1. Validate employee: must exist in caller's org and be ACTIVE
     const { data: emp, error: empErr } = await adminClient
       .from("employees")
       .select(`
@@ -167,7 +173,7 @@ export async function POST(request: NextRequest) {
       .maybeSingle();
 
     if (empErr || !emp) {
-      return NextResponse.json({ error: "Employee not found." }, { status: 404 });
+      return NextResponse.json({ error: "Employee not found in your organization." }, { status: 404 });
     }
 
     if (emp.status !== "active") {
@@ -177,7 +183,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Validate department
+    // 2. Validate department in caller's org
     const { data: dept, error: deptErr } = await adminClient
       .from("departments")
       .select(`
@@ -336,7 +342,7 @@ export async function DELETE(request: NextRequest) {
       .maybeSingle();
 
     if (fetchErr || !dept) {
-      return NextResponse.json({ error: "Department not found." }, { status: 404 });
+      return NextResponse.json({ error: "Department not found in your organization." }, { status: 404 });
     }
 
     if (!dept.department_head_id) {

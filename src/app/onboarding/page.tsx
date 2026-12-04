@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { PhoneCountryInput, validateCombinedPhone } from "@/components/shared/phone-country-input";
 import {
   CheckCircle2,
   Upload,
@@ -59,6 +60,10 @@ export default function OnboardingPage() {
   const [savingDraft, setSavingDraft] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [uploadingDocKey, setUploadingDocKey] = React.useState<string | null>(null);
+  const [activeOrg, setActiveOrg] = React.useState<{ id: string; name: string } | null>(null);
+  const [orgChoices, setOrgChoices] = React.useState<Array<{ organizationId: string; organizationName: string; role: string }>>([]);
+  const [requiresOrgSelection, setRequiresOrgSelection] = React.useState(false);
+  const [switchingOrg, setSwitchingOrg] = React.useState(false);
 
   // Workflow State & Current Step (1 to 5, and 6 for Review)
   const [workflowStatus, setWorkflowStatus] = React.useState<OnboardingWorkflowStatus>("NOT_STARTED");
@@ -170,6 +175,14 @@ export default function OnboardingPage() {
         headers,
         cache: "no-store",
       });
+      if (res.status === 409) {
+        const conflictData = await res.json().catch(() => ({}));
+        if (conflictData?.code === "ORG_SELECTION_REQUIRED" && Array.isArray(conflictData.organizations)) {
+          setOrgChoices(conflictData.organizations);
+          setRequiresOrgSelection(true);
+          return;
+        }
+      }
       if (!res.ok) {
         if (res.status === 401) {
           router.replace("/login");
@@ -179,6 +192,11 @@ export default function OnboardingPage() {
       }
 
       const data = await res.json();
+      setRequiresOrgSelection(false);
+      setActiveOrg(data.organization || null);
+      if (Array.isArray(data.organizations)) {
+        setOrgChoices(data.organizations);
+      }
       if (data.user) {
         setEmployeeMeta({
           fullName: data.user.fullName || "",
@@ -460,12 +478,9 @@ export default function OnboardingPage() {
         toast.error("Date of birth is required.");
         return false;
       }
-      if (!phone.trim()) {
-        toast.error("Personal mobile number is required.");
-        return false;
-      }
-      if (!/^\+?[0-9]{7,15}$/.test(phone.trim())) {
-        toast.error("Personal mobile number must contain only numbers, optionally starting with '+'.");
+      const mobileErr = validateCombinedPhone(phone, "Personal mobile number");
+      if (mobileErr) {
+        toast.error(mobileErr);
         return false;
       }
       if (!personalEmail.trim()) {
@@ -492,26 +507,31 @@ export default function OnboardingPage() {
         toast.error("Emergency contact name must only contain alphabet letters and spaces.");
         return false;
       }
-      if (!/^\+?[0-9]{7,15}$/.test(emergencyContactPhone.trim())) {
-        toast.error("Emergency contact phone must contain only numbers, optionally starting with '+'.");
+      const emergencyPhoneErr = validateCombinedPhone(emergencyContactPhone, "Emergency contact phone");
+      if (emergencyPhoneErr) {
+        toast.error(emergencyPhoneErr);
         return false;
       }
-      const isUserAdmin = employeeMeta.role === "admin";
-      if (!isUserAdmin) {
-        if (!getDoc("photo")) {
-          toast.error("Passport-size photo (PDF, JPG, or PNG) is required in Step 1.");
-          return false;
-        }
-        if (!getDoc("resume")) {
-          toast.error("Candidate Resume / CV (PDF, JPG, or PNG) is required in Step 1.");
-          return false;
-        }
+      if (!gender.trim()) {
+        toast.error("Gender is required.");
+        return false;
+      }
+      if (!bloodGroup.trim()) {
+        toast.error("Blood group is required.");
+        return false;
+      }
+      if (!getDoc("photo")) {
+        toast.error("Passport-size photo (PDF, JPG, or PNG) is required in Step 1.");
+        return false;
+      }
+      if (!getDoc("resume")) {
+        toast.error("Candidate Resume / CV (PDF, JPG, or PNG) is required in Step 1.");
+        return false;
       }
       return true;
     }
 
     if (step === 2) {
-      if (employeeMeta.role === "admin") return true;
       const requiredQualDocType = QUALIFICATION_DOC_MAP[highestQualification]?.docType;
       if (!getDoc(requiredQualDocType)) {
         toast.error(`Please upload your ${QUALIFICATION_DOC_MAP[highestQualification]?.label || "qualification certificate"} (PDF, JPG, or PNG).`);
@@ -521,7 +541,6 @@ export default function OnboardingPage() {
     }
 
     if (step === 3) {
-      if (employeeMeta.role === "admin") return true;
       if (hasExperience) {
         if (!prevCompany.trim()) {
           toast.error("Previous company name is required.");
@@ -542,7 +561,6 @@ export default function OnboardingPage() {
     }
 
     if (step === 4) {
-      if (employeeMeta.role === "admin") return true;
       if (!panNumber.trim() || panNumber.trim().length !== 10) {
         toast.error("A valid 10-character PAN number is required.");
         return false;
@@ -563,7 +581,6 @@ export default function OnboardingPage() {
     }
 
     if (step === 5) {
-      if (employeeMeta.role === "admin") return true;
       if (!bankAccountHolder.trim()) {
         toast.error("Bank account holder name is required.");
         return false;
@@ -609,6 +626,12 @@ export default function OnboardingPage() {
 
   // Final Submit Handler
   const handleSubmitForVerification = async () => {
+    for (let s = 1; s <= 5; s++) {
+      if (!validateStep(s)) {
+        setCurrentStep(s);
+        return;
+      }
+    }
     if (!declarationAgreed) {
       toast.error("You must check the declaration box before submitting.");
       return;
@@ -671,6 +694,9 @@ export default function OnboardingPage() {
 
       const resData = await res.json();
       toast.success("Onboarding submitted successfully! Your documents are being reviewed by HR.");
+      if (Array.isArray(resData.warnings) && resData.warnings.length > 0) {
+        toast.warning(String(resData.warnings[0]));
+      }
       setWorkflowStatus(resData.onboarding_status || "SUBMITTED");
       await fetchProfileData();
       router.push("/onboarding/pending");
@@ -681,12 +707,130 @@ export default function OnboardingPage() {
     }
   };
 
+  const handleSelectOrganization = React.useCallback(
+    async (organizationId: string) => {
+      if (!organizationId || switchingOrg) return;
+      setSwitchingOrg(true);
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (sessionData?.session?.access_token) {
+          headers["Authorization"] = `Bearer ${sessionData.session.access_token}`;
+        }
+        const res = await fetch("/api/auth/organizations", {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: JSON.stringify({ organizationId }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err?.error || "Unable to select organization.");
+        }
+        setLoading(true);
+        await fetchProfileData();
+      } catch (err: any) {
+        toast.error(err?.message || "Unable to select organization.");
+      } finally {
+        setSwitchingOrg(false);
+      }
+    },
+    [supabase, switchingOrg, fetchProfileData]
+  );
+
   if (loading) {
     return (
       <div className="min-h-screen bg-surface-ground flex items-center justify-center p-6">
         <div className="flex flex-col items-center gap-3">
           <div className="w-10 h-10 border-4 border-brand-purple border-t-transparent rounded-full animate-spin" />
           <p className="text-sm font-bold text-text-secondary">Loading onboarding portal...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (requiresOrgSelection && orgChoices.length > 1) {
+    return (
+      <div className="min-h-screen bg-surface-ground flex items-center justify-center p-6">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="onboarding-org-select-heading"
+          className="max-w-md w-full bg-white rounded-2xl border border-[#E6E6E6] p-6 shadow-xl space-y-4"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-black text-[#B7FF00] flex items-center justify-center">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 id="onboarding-org-select-heading" className="text-base font-bold text-black">
+                Select Active Organization
+              </h2>
+              <p className="text-xs text-[#666666]">
+                Choose which organization workspace to complete onboarding for.
+              </p>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {orgChoices.map((org) => (
+              <button
+                key={org.organizationId}
+                type="button"
+                disabled={switchingOrg}
+                onClick={() => handleSelectOrganization(org.organizationId)}
+                className="w-full flex items-center justify-between px-4 py-3 rounded-xl border border-[#E6E6E6] hover:border-black hover:bg-[#F5F5F5] text-left transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <span className="text-sm font-semibold text-black">{org.organizationName}</span>
+                <span className="text-[11px] font-medium uppercase px-2 py-0.5 rounded bg-black text-[#B7FF00]">
+                  {org.role}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Admin Exemption View (Admins do not require employee onboarding to unlock workspace access)
+  if (employeeMeta.role === "admin" && !["SUBMITTED", "UNDER_REVIEW", "RESUBMITTED", "COMPLETED", "VERIFIED"].includes(workflowStatus)) {
+    return (
+      <div className="min-h-screen bg-surface-ground flex flex-col justify-center items-center p-6">
+        <div className="max-w-xl w-full bg-card rounded-3xl border border-border-light shadow-float p-8 sm:p-10 text-center space-y-6">
+          <div className="w-16 h-16 rounded-full bg-status-success/10 text-status-success flex items-center justify-center mx-auto shadow-md">
+            <ShieldCheck className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <span className="px-3 py-1 rounded-full text-xs font-extrabold uppercase tracking-wider bg-status-success/15 text-status-success">
+              Admin Account · Onboarding Exempt
+            </span>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-text-primary tracking-tight">
+              Organization Admin Access Ready
+            </h1>
+            <p className="text-sm text-text-secondary">
+              Administrator accounts are exempt from candidate onboarding. Use Onboarding Reviews to verify team submissions or head straight to your dashboard.
+            </p>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                window.location.href = "/hr/onboarding";
+              }}
+              className="flex-1 py-3 px-5 rounded-xl bg-brand-navy hover:bg-brand-navy-hover text-white text-sm font-bold transition-all cursor-pointer"
+            >
+              Manage Onboarding Reviews
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.location.href = "/";
+              }}
+              className="flex-1 py-3 px-5 rounded-xl bg-card border border-border-light hover:bg-card-subtle text-text-primary text-sm font-bold transition-all cursor-pointer"
+            >
+              Go to Dashboard
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -714,7 +858,7 @@ export default function OnboardingPage() {
               Profile Verified & Activated
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-text-primary tracking-tight">
-              Welcome to the ZEN XEA Team!
+              Welcome to {activeOrg?.name || "your workspace"}!
             </h1>
             <p className="text-sm text-text-secondary">
               Your employee onboarding has been verified and approved by HR Admin. Your workspace access is now fully active.
@@ -761,6 +905,26 @@ export default function OnboardingPage() {
         </div>
 
         <div className="flex items-center gap-3">
+          {orgChoices.length > 1 ? (
+            <select
+              aria-label="Onboarding organization"
+              value={activeOrg?.id || ""}
+              disabled={switchingOrg}
+              onChange={(e) => handleSelectOrganization(e.target.value)}
+              className="h-8 max-w-[200px] rounded-xl border border-border-light bg-card px-2.5 text-xs font-semibold text-text-primary cursor-pointer"
+            >
+              {orgChoices.map((org) => (
+                <option key={org.organizationId} value={org.organizationId}>
+                  {org.organizationName}
+                </option>
+              ))}
+            </select>
+          ) : activeOrg?.name ? (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-border-light bg-card-subtle px-2.5 py-1 text-xs font-semibold text-text-primary">
+              <Building2 className="w-3.5 h-3.5 text-brand-purple" />
+              <span className="max-w-[160px] truncate">{activeOrg.name}</span>
+            </span>
+          ) : null}
           <button
             type="button"
             disabled={savingDraft}
@@ -920,13 +1084,11 @@ export default function OnboardingPage() {
                 <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
                   Personal Mobile Number <span className="text-status-danger">*</span>
                 </label>
-                <input
-                  type="tel"
-                  required
+                <PhoneCountryInput
                   value={phone}
-                  onChange={(e) => setPhone(sanitizePhone(e.target.value))}
-                  placeholder="+919876543210"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple"
+                  onChange={setPhone}
+                  required
+                  ariaLabel="Personal Mobile Number"
                 />
               </div>
 
@@ -962,9 +1124,10 @@ export default function OnboardingPage() {
 
               <div>
                 <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
-                  Blood Group (Optional)
+                  Blood Group <span className="text-status-danger">*</span>
                 </label>
                 <select
+                  required
                   value={bloodGroup}
                   onChange={(e) => setBloodGroup(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple"
@@ -1070,13 +1233,11 @@ export default function OnboardingPage() {
                   <label className="block text-xs font-bold text-text-primary uppercase tracking-wider mb-1.5">
                     Emergency Phone <span className="text-status-danger">*</span>
                   </label>
-                  <input
-                    type="tel"
-                    required
+                  <PhoneCountryInput
                     value={emergencyContactPhone}
-                    onChange={(e) => setEmergencyContactPhone(sanitizePhone(e.target.value))}
-                    placeholder="+919876500000"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-card-subtle border border-border-light text-xs font-semibold text-text-primary focus:outline-none focus:border-brand-purple"
+                    onChange={setEmergencyContactPhone}
+                    required
+                    ariaLabel="Emergency Phone"
                   />
                 </div>
               </div>
@@ -1100,10 +1261,14 @@ export default function OnboardingPage() {
                       Upload a recent, clear passport-style color photograph (PDF, JPG, or PNG format, max 10MB).
                     </p>
                   </div>
-                  {getDoc("photo") && (
+                  {getDoc("photo") ? (
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                       <Check className="w-3 h-3" />
                       Uploaded
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                      Required
                     </span>
                   )}
                 </div>
@@ -1171,10 +1336,14 @@ export default function OnboardingPage() {
                       Upload your updated professional resume in PDF, JPG, or PNG format (max 10MB).
                     </p>
                   </div>
-                  {getDoc("resume") && (
+                  {getDoc("resume") ? (
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                       <Check className="w-3 h-3" />
                       Uploaded
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                      Required
                     </span>
                   )}
                 </div>
@@ -1277,10 +1446,14 @@ export default function OnboardingPage() {
                         Please upload your genuine {highestQualification} certificate or provisional proof in PDF, JPG, or PNG format (max 10MB).
                       </p>
                     </div>
-                    {getDoc(QUALIFICATION_DOC_MAP[highestQualification]?.docType) && (
+                    {getDoc(QUALIFICATION_DOC_MAP[highestQualification]?.docType) ? (
                       <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                         <Check className="w-3 h-3" />
                         Uploaded
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                        Required
                       </span>
                     )}
                   </div>
@@ -1747,10 +1920,14 @@ export default function OnboardingPage() {
                   <h4 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
                     PAN Card (Permanent Account Number) <span className="text-status-danger">*</span>
                   </h4>
-                  {getDoc("pan_card") && (
+                  {getDoc("pan_card") ? (
                     <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                       <Check className="w-3 h-3" />
                       Uploaded
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                      Required
                     </span>
                   )}
                 </div>
@@ -1970,7 +2147,8 @@ export default function OnboardingPage() {
                   Bank Account Number <span className="text-status-danger">*</span>
                 </label>
                 <input
-                  type="password"
+                  type="text"
+                  inputMode="numeric"
                   required
                   value={bankAccountNumber}
                   onChange={(e) => setBankAccountNumber(e.target.value.replace(/\D/g, ""))}
@@ -2047,10 +2225,14 @@ export default function OnboardingPage() {
                     Document must clearly display your account number, account holder name, and IFSC code.
                   </p>
                 </div>
-                {getDoc("bank_proof") && (
+                {getDoc("bank_proof") ? (
                   <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-success/15 text-status-success flex items-center gap-1">
                     <Check className="w-3 h-3" />
                     Uploaded
+                  </span>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-status-danger/15 text-status-danger">
+                    Required
                   </span>
                 )}
               </div>
@@ -2150,6 +2332,7 @@ export default function OnboardingPage() {
                   </>
                 )}
                 <p><strong>PAN Number:</strong> {panNumber || "Not entered"}</p>
+                <p><strong>Aadhaar Number:</strong> {aadhaarNumber ? `•••• •••• ${aadhaarNumber.slice(-4)}` : "Not entered"}</p>
               </div>
 
               {/* Bank Summary */}
@@ -2210,6 +2393,20 @@ export default function OnboardingPage() {
                 <div className="p-3 rounded-xl bg-card border border-border-light flex items-center justify-between text-xs">
                   <span className="font-bold">PAN Card PDF</span>
                   {getDoc("pan_card") ? (
+                    <span className="text-status-success font-bold flex items-center gap-1">
+                      <Check className="w-3.5 h-3.5" /> Uploaded
+                    </span>
+                  ) : (
+                    <span className="text-status-danger font-bold flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5" /> Missing
+                    </span>
+                  )}
+                </div>
+
+                {/* 4. Aadhaar */}
+                <div className="p-3 rounded-xl bg-card border border-border-light flex items-center justify-between text-xs">
+                  <span className="font-bold">Aadhaar Card</span>
+                  {getDoc("aadhaar_card") ? (
                     <span className="text-status-success font-bold flex items-center gap-1">
                       <Check className="w-3.5 h-3.5" /> Uploaded
                     </span>

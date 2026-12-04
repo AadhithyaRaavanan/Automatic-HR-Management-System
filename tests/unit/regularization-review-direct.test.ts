@@ -12,6 +12,19 @@ vi.mock("@/features/auth/require-approved-user", () => ({
   })),
 }));
 
+vi.mock("@/features/auth/tenant-context", () => ({
+  resolveTenantCaller: vi.fn(async () => ({
+    user: { id: "admin-1" },
+    context: {
+      userId: "admin-1",
+      organizationId: "org-1",
+      role: "admin",
+      aal: "aal2",
+    },
+    supabase: {},
+  })),
+}));
+
 const mockNotify = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/features/notifications/notify", () => ({
   notify: (...args: any[]) => mockNotify(...args),
@@ -334,9 +347,23 @@ describe("POST /api/requests/review route", () => {
     vi.clearAllMocks();
     mockCheckIdempotency.mockResolvedValue(null);
     mockAdminDb = createMockDb({ recalculateRpcError: true });
+    mockAdminDb.rpc = vi.fn(async (fnName: string, params: any) => {
+      mockAdminDb.calls.rpc.push({ fnName, params });
+      return {
+        data: {
+          status: "approved",
+          review_note: params.p_review_note,
+          employee_id: "emp-1",
+          work_date: "2026-11-30",
+          total_minutes: 480,
+          idempotent_replay: false,
+        },
+        error: null,
+      };
+    });
   });
 
-  it("returns clean JSON response, notifies employee, and records idempotency without calling missing RPC", async () => {
+  it("returns clean JSON response, notifies employee, and forwards idempotency key to service RPC", async () => {
     const req = new NextRequest("http://localhost:3000/api/requests/review", {
       method: "POST",
       headers: {
@@ -359,14 +386,19 @@ describe("POST /api/requests/review route", () => {
       status: "approved",
       review_note: "Approved by HR admin",
       total_minutes: 480,
+      idempotentReplay: false,
+    });
+    expect(mockAdminDb.calls.rpc[0]).toEqual({
+      fnName: "service_review_regularization_request",
+      params: expect.objectContaining({
+        p_actor_id: "admin-1",
+        p_organization_id: "org-1",
+        p_request_id: "req-1",
+        p_action: "approve",
+        p_review_note: "Approved by HR admin",
+        p_idempotency_key: "idem-123",
+      }),
     });
     expect(mockNotify).toHaveBeenCalledTimes(1);
-    expect(mockRecordIdempotency).toHaveBeenCalledWith(
-      "idem-123",
-      "admin-1",
-      "/api/requests/review",
-      json,
-      200
-    );
   });
 });

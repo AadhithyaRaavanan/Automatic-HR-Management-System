@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { TrendingUp, Award, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { FEATURES } from "@/lib/features";
+import { isKpiEnabledForUser } from "@/lib/features";
+import { useAppSession } from "@/components/shell/app-shell";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { createClient } from "@/lib/supabase/client";
 
@@ -22,10 +23,12 @@ export function KpiBadge({
   showIcon = true,
   linkable = true,
 }: KpiBadgeProps) {
+  const { userEmail } = useAppSession();
+  const kpiEnabled = isKpiEnabledForUser(userEmail);
   const supabase = React.useMemo(() => createClient(), []);
   const shouldFetch = Boolean(
     employeeId &&
-      FEATURES.KPI &&
+      kpiEnabled &&
       !(isDemoModeEnabled() && employeeId.startsWith("emp-"))
   );
 
@@ -54,7 +57,7 @@ export function KpiBadge({
     retry: false,
   });
 
-  if (!FEATURES.KPI) {
+  if (!kpiEnabled) {
     return null;
   }
 

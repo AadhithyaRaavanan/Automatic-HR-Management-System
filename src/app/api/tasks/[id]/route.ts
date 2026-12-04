@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireApprovedUser } from "@/features/auth/require-approved-user";
+import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
 import { getAdminClient } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
@@ -9,73 +9,45 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> | { id: string } }
 ) {
   try {
-    const authResult = await requireApprovedUser(request);
+    const authResult = await verifyAdminRouteCaller(request, ["admin"]);
     if ("response" in authResult) {
       return authResult.response;
     }
 
-    const { user, employee, role } = authResult;
-    const adminClient = getAdminClient() as any;
-
-    // Resolve authoritative organization_id and role for the caller (admin exempts employee lookup in requireApprovedUser)
-    const [{ data: memberRow }, { data: empRow }] = await Promise.all([
-      adminClient
-        .from("organization_members")
-        .select("organization_id, role, status")
-        .eq("user_id", user.id)
-        .eq("status", "active")
-        .maybeSingle(),
-      adminClient
-        .from("employees")
-        .select("organization_id")
-        .eq("id", user.id)
-        .maybeSingle(),
-    ]);
-
-    const normalizedRole = String(
-      memberRow?.role ||
-        role ||
-        (user?.app_metadata as any)?.user_role ||
-        (user?.user_metadata as any)?.role ||
-        "employee"
-    )
-      .trim()
-      .toLowerCase()
-      .replace(/[\s_-]+/g, "");
-
-    if (normalizedRole !== "admin" && normalizedRole !== "superadmin") {
-      return NextResponse.json(
-        { error: "Forbidden: Only administrators can delete tasks." },
-        { status: 403 }
-      );
-    }
-
-    const orgId =
-      memberRow?.organization_id ||
-      empRow?.organization_id ||
-      employee?.organization_id ||
-      (user?.app_metadata as any)?.organization_id ||
-      (user?.user_metadata as any)?.organization_id ||
-      "00000000-0000-0000-0000-000000000001";
+    const { organizationId: orgId, userId } = authResult.context;
     const { id } = await params;
 
     if (!id || typeof id !== "string") {
       return NextResponse.json({ error: "Task ID is required." }, { status: 400 });
     }
 
-    const { data: existing, error: fetchError } = await adminClient
+    const { data, error } = await (authResult.supabase as any).rpc("delete_task", { p_task_id: id });
+    if (!error) {
+      return NextResponse.json(data);
+    }
+
+    const errMsg = String(error.message || "");
+    const errCode = String(error.code || "").toUpperCase();
+    const isMissingRpc =
+      errCode === "PGRST202" ||
+      errCode === "42883" ||
+      errMsg.includes("Could not find the function") ||
+      errMsg.includes("schema cache") ||
+      errMsg.includes("does not exist") ||
+      errMsg.includes("delete_task");
+
+    if (!isMissingRpc) {
+      const status = error.code === "42501" ? 403 : error.code === "P0002" ? 404 : error.code === "22P02" ? 400 : 500;
+      return NextResponse.json({ error: error.message }, { status });
+    }
+
+    const adminClient = getAdminClient() as any;
+    const { data: existing } = await adminClient
       .from("tasks")
-      .select("*")
+      .select("id, title, organization_id")
       .eq("id", id)
       .eq("organization_id", orgId)
       .maybeSingle();
-
-    if (fetchError) {
-      return NextResponse.json(
-        { error: fetchError.message || "Failed to look up task." },
-        { status: 500 }
-      );
-    }
 
     if (!existing) {
       return NextResponse.json(
@@ -124,7 +96,7 @@ export async function DELETE(
     try {
       await adminClient.from("audit_logs").insert({
         organization_id: orgId,
-        actor_id: user.id,
+        actor_id: userId,
         action: "TASK_DELETED",
         table_name: "tasks",
         record_id: id,

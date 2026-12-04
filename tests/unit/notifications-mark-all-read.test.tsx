@@ -75,33 +75,47 @@ let mockUnreadRows = [
 
 const mockServerAdmin = {
   from: vi.fn(() => ({
-    update: vi.fn((payload: any) => ({
-      eq: vi.fn((_col: string, uid: string) => ({
+    update: vi.fn((payload: any) => {
+      let uidFilter: string | null = null;
+      const chain: any = {
+        eq: vi.fn((col: string, val: string) => {
+          if (col === "user_id") uidFilter = val;
+          return chain;
+        }),
+        in: vi.fn(() => chain),
+        is: vi.fn(() => chain),
+        select: vi.fn(async () => {
+          const updated: any[] = [];
+          mockUnreadRows = mockUnreadRows.map((r) => {
+            if (r.user_id === uidFilter && !r.read_at) {
+              updated.push({ id: r.id });
+              return { ...r, read_at: payload.read_at };
+            }
+            return r;
+          });
+          return { data: updated, error: null };
+        }),
+      };
+      return chain;
+    }),
+    select: vi.fn(() => {
+      let uidFilter: string | null = null;
+      const makeResult = async () => ({
+        count: mockUnreadRows.filter((r) => r.user_id === uidFilter && !r.read_at).length,
+        error: null,
+      });
+      const chain: any = {
+        eq: vi.fn((col: string, val: string) => {
+          if (col === "user_id") uidFilter = val;
+          return chain;
+        }),
         is: vi.fn(() => ({
-          select: vi.fn(async () => {
-            const updated: any[] = [];
-            mockUnreadRows = mockUnreadRows.map((r) => {
-              if (r.user_id === uid && !r.read_at) {
-                updated.push({ id: r.id });
-                return { ...r, read_at: payload.read_at };
-              }
-              return r;
-            });
-            return { data: updated, error: null };
-          }),
+          then: (resolve: any, reject: any) => makeResult().then(resolve, reject),
+          not: vi.fn(makeResult),
         })),
-      })),
-    })),
-    select: vi.fn(() => ({
-      eq: vi.fn((_c: string, uid: string) => ({
-        is: vi.fn(() => ({
-          not: vi.fn(async () => ({
-            count: mockUnreadRows.filter((r) => r.user_id === uid && !r.read_at).length,
-            error: null,
-          })),
-        })),
-      })),
-    })),
+      };
+      return chain;
+    }),
   })),
 };
 
@@ -109,6 +123,7 @@ vi.mock("@/features/notifications/auth", () => ({
   getNotificationAuth: vi.fn(async () => ({
     user: mockAuthUser,
     supabase: mockServerAdmin,
+    organizationId: "org-1",
   })),
 }));
 

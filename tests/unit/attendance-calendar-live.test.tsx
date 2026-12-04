@@ -1,6 +1,6 @@
 import * as React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("next/navigation", () => ({
@@ -9,7 +9,10 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/supabase/client", () => ({
-  createClient: () => ({}),
+  createClient: () => ({
+    channel: () => ({ on: () => ({ subscribe: () => ({}) }) }),
+    removeChannel: vi.fn(),
+  }),
 }));
 
 vi.mock("@/features/requests/hooks/use-regularizations", () => ({
@@ -134,4 +137,76 @@ describe("/attendance Details & SESSION INTERVALS live open session sync", () =>
     // Both Logged Duration card and session interval row show 00h 02m instead of 00h 00m
     expect(screen.getAllByText("00h 02m").length).toBeGreaterThanOrEqual(2);
   });
+  it("loads a manager's selected employee in the current workspace and retries a failed read", async () => {
+    const employee = { id: "report-2", full_name: "Selected employee", timezone: "Asia/Kolkata" };
+    let failSelected = true;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      expect(options?.headers).toEqual({ "x-organization-id": "org-1" });
+      const selected = String(url).includes("employeeId=report-2");
+      if (selected && failSelected) {
+        return { ok: false, status: 503, json: async () => ({ error: "Attendance unavailable" }) } as Response;
+      }
+      return { ok: true, json: async () => ({
+        callerRole: "manager", accessibleEmployees: [employee],
+        targetEmployee: selected ? employee : { id: "emp-1", full_name: "Manager" },
+        liveSessions: selected ? [{
+          id: "selected-session", work_date: "2026-11-30", check_in_at: activeCheckInIso,
+          check_out_at: null, breaks: [{ id: "break-1", type: "lunch_break", status: "active", startTime: activeCheckInIso }],
+        }] : [],
+      }) } as Response;
+    });
+    render(<AttendanceCalendarPage />);
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: employee.id } });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByText("Not Checked In")).toBeNull();
+    expect(screen.queryByText("Total hours")).toBeNull();
+    failSelected = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("On Lunch Break")).toBeTruthy();
+    expect(screen.getByText("Lunch Break Started")).toBeTruthy();
+    expect(screen.queryByText("Regularize This Day")).toBeNull();
+  });
+
+  it("opens an imported holiday in the next year from an empty month", async () => {
+    const holiday = { date: "2027-01-01", name: "New Year's Day", region: "IN_TN" };
+    vi.mocked(fetch).mockImplementation(async input => {
+      const importedYear = String(input).includes("year=2027");
+      return { ok: true, json: async () => ({
+        holidays: importedYear ? [holiday] : [],
+        nextHoliday: importedYear ? null : holiday,
+      }) } as Response;
+    });
+    render(<AttendanceCalendarPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Next New Year's Day/ }));
+    expect(await screen.findByText("Details for 2027-01-01")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /View New Year's Day/ })).toBeTruthy();
+  });
+
+  it("keeps all seven directory employees selectable when the calendar only knows two admins", async () => {
+    const employees = Array.from({ length: 7 }, (_, index) => ({
+      id: `emp-${index + 1}`, full_name: `Person ${index + 1}`, role: index < 2 ? "admin" : "employee",
+    }));
+    const directoryRead = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (input, options) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/employees") {
+        expect(url.searchParams.get("view")).toBe("attendance");
+        expect(options?.headers).toEqual({ "x-organization-id": "org-1" });
+        directoryRead();
+        return { ok: true, json: async () => ({ employees }) } as Response;
+      }
+      const target = employees.find(e => e.id === url.searchParams.get("employeeId")) || employees[0];
+      return { ok: true, json: async () => ({
+        callerRole: "admin", accessibleEmployees: employees.slice(0, 2), targetEmployee: target,
+      }) } as Response;
+    });
+    render(<AttendanceCalendarPage />);
+    await screen.findByRole("option", { name: "Person 7 (EMPLOYEE)" });
+    expect(screen.getAllByRole("option")).toHaveLength(7);
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "emp-7" } });
+    expect(await screen.findByText("Viewing: Person 7")).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(7);
+    expect(directoryRead).toHaveBeenCalledTimes(1);
+  });
+
 });

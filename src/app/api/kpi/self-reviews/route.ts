@@ -3,8 +3,11 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
-import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
+import {
+  canViewSelfReviewOfTarget,
+  getKpiCallerContext,
+  verifyEmployeeAccess,
+} from "@/features/kpi/auth-helper";
 import { getAdminClient, getSupabaseAdminConfigError, supabaseAdmin } from "@/lib/supabase/admin";
 import { notify } from "@/features/notifications/notify";
 import { getManagersOf } from "@/features/notifications/recipients";
@@ -245,10 +248,6 @@ async function checkHasManagerReview(
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -267,11 +266,24 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  const canViewSelfReview = await canViewSelfReviewOfTarget(caller, employeeId);
+  if (!canViewSelfReview) {
+    const admin = resolveAdminClient();
+    const hasManagerReview = await checkHasManagerReview(admin, employeeId, periodStart, periodEnd);
+    return NextResponse.json({
+      selfReview: null,
+      canEdit: false,
+      hasManagerReview,
+      hiddenByPolicy: true,
+    });
+  }
+
   try {
     const admin = resolveAdminClient();
     let query = admin
       .from("kpi_self_reviews")
       .select("id, employee_id, period_type, period_start, period_end, reflection, created_at, updated_at")
+      .eq("organization_id", caller.organizationId)
       .eq("employee_id", employeeId);
 
     if (periodStart && periodEnd) {
@@ -319,10 +331,6 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -333,6 +341,12 @@ export async function POST(request: NextRequest) {
 
     if (!period_start || !period_end) {
       return NextResponse.json({ error: "period_start and period_end are required" }, { status: 400 });
+    }
+    if (period_start > period_end) {
+      return NextResponse.json({ error: "period_start must be on or before period_end" }, { status: 400 });
+    }
+    if (!caller.organizationId) {
+      return NextResponse.json({ error: "Organization context is missing" }, { status: 403 });
     }
 
     const trimmed = (reflection || "").trim();

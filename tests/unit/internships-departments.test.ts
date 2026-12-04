@@ -2,21 +2,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
 const {
-  mockRequireApprovedUser,
+  mockVerifyAdminRouteCaller,
   mockAdminFrom,
-  mockResolveUserOrganizationId,
 } = vi.hoisted(() => ({
-  mockRequireApprovedUser: vi.fn(),
+  mockVerifyAdminRouteCaller: vi.fn(),
   mockAdminFrom: vi.fn(),
-  mockResolveUserOrganizationId: vi.fn(),
-}));
-
-vi.mock("@/features/auth/require-approved-user", () => ({
-  requireApprovedUser: (...args: any[]) => mockRequireApprovedUser(...args),
 }));
 
 vi.mock("@/features/auth/admin-guard", () => ({
-  verifyAdminRouteCaller: vi.fn(),
+  verifyAdminRouteCaller: (...args: any[]) => mockVerifyAdminRouteCaller(...args),
 }));
 
 vi.mock("@/lib/supabase/admin", () => ({
@@ -26,10 +20,6 @@ vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: {
     from: (...args: any[]) => mockAdminFrom(...args),
   },
-}));
-
-vi.mock("@/features/ems/teams-store", () => ({
-  resolveUserOrganizationId: (...args: any[]) => mockResolveUserOrganizationId(...args),
 }));
 
 import { GET } from "@/app/api/ems/internships/route";
@@ -142,12 +132,13 @@ function createFakeSupabaseForDepartments(options: {
 describe("Missing organization departments script & internships filter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockRequireApprovedUser.mockResolvedValue({
-      user: { id: "admin-1" },
-      role: "admin",
-      userId: "admin-1",
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      context: {
+        organizationId: ORG_ID,
+        role: "admin",
+        userId: "admin-1",
+      },
     });
-    mockResolveUserOrganizationId.mockResolvedValue(ORG_ID);
   });
 
   it("requires explicit valid organization_id and parses CLI flags safely", async () => {

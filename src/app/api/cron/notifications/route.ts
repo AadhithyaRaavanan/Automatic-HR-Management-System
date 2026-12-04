@@ -5,24 +5,19 @@ import { getManagersOf, getHrUsers } from "@/features/notifications/recipients";
 import { dispatchBirthdayNotifications } from "@/features/notifications/birthdays";
 import { enforceBreakTimeouts } from "@/features/attendance/break-timeout";
 import { processSessionTimeouts } from "@/features/attendance/session-timeout";
+import { processShiftNotifications } from "@/features/attendance/shift-notifications";
 import { calculateWorkingDaysAhead, countWorkingDaysBetween } from "@/lib/date/working-days";
+import { requireCronAuthorization } from "@/features/auth/tenant-context";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  try {
-    // 1. Authorize via CRON_SECRET if configured
-    const cronSecret = process.env.CRON_SECRET;
-    const authHeader = request.headers.get("authorization");
-    const secretHeader = request.headers.get("x-cron-secret");
+  const authError = requireCronAuthorization(request);
+  if (authError) {
+    return authError;
+  }
 
-    if (cronSecret) {
-      const isAuthorized =
-        authHeader === `Bearer ${cronSecret}` || secretHeader === cronSecret;
-      if (!isAuthorized) {
-        return NextResponse.json({ error: "Unauthorized cron execution" }, { status: 401 });
-      }
-    }
+  try {
 
     const now = new Date();
     // Resolve date in Asia/Kolkata
@@ -71,7 +66,7 @@ export async function GET(request: NextRequest) {
     // ------------------------------------------------------------------------
     try {
       const { data: tasks } = await (supabaseAdmin.from("tasks") as any)
-        .select("id, title, assignee_id, creator_id, due_date, status")
+        .select("id, organization_id, title, assignee_id, creator_id, due_date, status")
         .in("status", ["todo", "in_progress"])
         .not("due_date", "is", null);
 
@@ -84,6 +79,7 @@ export async function GET(request: NextRequest) {
             // Due within 24h
             await notify({
               userIds: [t.assignee_id],
+              organizationId: t.organization_id,
               type: "reminder_task_due",
               typeGroup: "reminders",
               title: "Task Due Today",
@@ -98,6 +94,7 @@ export async function GET(request: NextRequest) {
             // Overdue -> Assignee
             await notify({
               userIds: [t.assignee_id],
+              organizationId: t.organization_id,
               type: "reminder_task_overdue",
               typeGroup: "reminders",
               title: "Task Overdue",
@@ -108,11 +105,12 @@ export async function GET(request: NextRequest) {
               dedupeKey: `task-overdue-emp:${t.id}:${kolkataDate}`,
             });
 
-            // Overdue -> Manager (once per task)
-            const managers = await getManagersOf(t.assignee_id);
+            // Overdue -> Manager (scoped strictly to task's organization)
+            const managers = await getManagersOf(t.assignee_id, t.organization_id);
             if (managers.length > 0) {
               await notify({
                 userIds: managers,
+                organizationId: t.organization_id,
                 type: "reminder_task_overdue_manager",
                 typeGroup: "reminders",
                 title: "Team Task Overdue Notice",
@@ -139,19 +137,20 @@ export async function GET(request: NextRequest) {
 
       // Pending Leave Requests
       const { data: pendingLeaves } = await (supabaseAdmin.from("leave_requests") as any)
-        .select("id, employee_id, start_date, end_date, created_at")
+        .select("id, organization_id, employee_id, start_date, end_date, created_at")
         .eq("status", "pending")
         .lt("created_at", twoDaysAgoIso);
 
       if (pendingLeaves) {
         for (const lr of pendingLeaves) {
-          const managers = await getManagersOf(lr.employee_id);
-          const hrUsers = await getHrUsers();
+          const managers = await getManagersOf(lr.employee_id, lr.organization_id);
+          const hrUsers = await getHrUsers(lr.organization_id);
           const reviewers = Array.from(new Set([...managers, ...hrUsers]));
 
           if (reviewers.length > 0) {
             await notify({
               userIds: reviewers,
+              organizationId: lr.organization_id,
               type: "reminder_leave_pending_48h",
               typeGroup: "reminders",
               title: "Leave Request Awaiting Review (>48h)",
@@ -168,19 +167,20 @@ export async function GET(request: NextRequest) {
 
       // Pending Regularization Requests
       const { data: pendingRegs } = await (supabaseAdmin.from("regularization_requests") as any)
-        .select("id, employee_id, work_date, created_at")
+        .select("id, organization_id, employee_id, work_date, created_at")
         .eq("status", "pending")
         .lt("created_at", twoDaysAgoIso);
 
       if (pendingRegs) {
         for (const rr of pendingRegs) {
-          const managers = await getManagersOf(rr.employee_id);
-          const hrUsers = await getHrUsers();
+          const managers = await getManagersOf(rr.employee_id, rr.organization_id);
+          const hrUsers = await getHrUsers(rr.organization_id);
           const reviewers = Array.from(new Set([...managers, ...hrUsers]));
 
           if (reviewers.length > 0) {
             await notify({
               userIds: reviewers,
+              organizationId: rr.organization_id,
               type: "reminder_reg_pending_48h",
               typeGroup: "reminders",
               title: "Attendance Regularization Awaiting Review (>48h)",
@@ -199,95 +199,22 @@ export async function GET(request: NextRequest) {
     }
 
     // ------------------------------------------------------------------------
-    // Rule 3: Shift Start Passed with No Check-In
+    // Rules 3 & 4: Shift Start (2m before / late beyond grace) & Shift End (2m before / 5m after)
     // ------------------------------------------------------------------------
     try {
-      const { data: activeEmployees } = await (supabaseAdmin.from("employees") as any)
-        .select("id, shift_start_time, shift_end_time, status")
-        .eq("status", "active")
-        .not("shift_start_time", "is", null);
-
-      if (activeEmployees) {
-        for (const emp of activeEmployees) {
-          const [sh = 9, sm = 0] = (emp.shift_start_time || "09:00:00").split(":").map(Number);
-          const shiftStartMins = sh * 60 + sm;
-
-          // Check if shift start + 30 mins has passed in Kolkata time
-          if (currentTotalMins > shiftStartMins + 30) {
-            // Check if checked in today:
-            // 1. Check if an active or completed session exists for today
-            const { data: todaySession } = await (supabaseAdmin.from("attendance_sessions") as any)
-              .select("id")
-              .eq("employee_id", emp.id)
-              .eq("work_date", kolkataDate)
-              .limit(1)
-              .maybeSingle();
-
-            if (todaySession) {
-              // Employee already has a session logged for today, do not remind
-              continue;
-            }
-
-            // 2. Fallback check on attendance_days
-            const { data: attDay } = await (supabaseAdmin.from("attendance_days") as any)
-              .select("id, status, is_present")
-              .eq("employee_id", emp.id)
-              .eq("work_date", kolkataDate)
-              .maybeSingle();
-
-            if (!attDay || attDay.status === "absent" || attDay.is_present === false) {
-              await notify({
-                userIds: [emp.id],
-                type: "reminder_shift_missed_checkin",
-                typeGroup: "reminders",
-                title: "Shift Check-in Reminder",
-                body: `Your shift started at ${emp.shift_start_time.slice(0, 5)}. You have not logged your check-in for today yet.`,
-                link: "/",
-                entityType: "attendance_days",
-                dedupeKey: `shift-missed-checkin:${emp.id}:${kolkataDate}`,
-              });
-              stats.shiftMissedCheckIn++;
-            }
-          }
+      const shiftResult = await processShiftNotifications({
+        adminClient: supabaseAdmin,
+        now,
+      });
+      for (const item of shiftResult.sent) {
+        if (item.kind === "shift_starting_soon" || item.kind === "shift_late") {
+          stats.shiftMissedCheckIn++;
+        } else if (item.kind === "shift_ending_soon" || item.kind === "shift_ended") {
+          stats.shiftLateCheckOut++;
         }
       }
     } catch (err) {
-      console.error("[Cron: Shift Missed Checkin Error]:", err);
-    }
-
-    // ------------------------------------------------------------------------
-    // Rule 4: Still Checked In After Shift End + 30 Min
-    // ------------------------------------------------------------------------
-    try {
-      const { data: openSessions } = await (supabaseAdmin.from("attendance_sessions") as any)
-        .select("id, employee_id, work_date, employees:employee_id(shift_end_time)")
-        .eq("work_date", kolkataDate)
-        .is("punch_out", null);
-
-      if (openSessions) {
-        for (const sess of openSessions) {
-          const shiftEndTime = sess.employees?.shift_end_time || "17:00:00";
-          const [eh = 17, em = 0] = shiftEndTime.split(":").map(Number);
-          const shiftEndMins = eh * 60 + em;
-
-          if (currentTotalMins > shiftEndMins + 30) {
-            await notify({
-              userIds: [sess.employee_id],
-              type: "reminder_shift_late_checkout",
-              typeGroup: "reminders",
-              title: "Shift Check-out Reminder",
-              body: `Your shift concluded at ${shiftEndTime.slice(0, 5)}. You are currently still clocked in. Please remember to check out.`,
-              link: "/",
-              entityType: "attendance_sessions",
-              entityId: sess.id,
-              dedupeKey: `shift-late-checkout:${sess.id}:${kolkataDate}`,
-            });
-            stats.shiftLateCheckOut++;
-          }
-        }
-      }
-    } catch (err) {
-      console.error("[Cron: Late Checkout Error]:", err);
+      console.error("[Cron: Shift Notifications Error]:", err);
     }
 
     // ------------------------------------------------------------------------
@@ -352,11 +279,17 @@ export async function GET(request: NextRequest) {
     }
 
     // ------------------------------------------------------------------------
-    // Rule 7: Daily Birthday Celebration & Announcements
+    // Rule 7: Daily Birthday Celebration & Announcements per Active Organization
     // ------------------------------------------------------------------------
     try {
-      const bdayResult = await dispatchBirthdayNotifications(kolkataDate);
-      stats.birthdaysCelebrated = bdayResult.birthdaysCount;
+      const { data: activeOrgs } = await (supabaseAdmin.from("organizations") as any)
+        .select("id")
+        .in("status", ["active", "trial"]);
+
+      for (const org of activeOrgs || []) {
+        const bdayResult = await dispatchBirthdayNotifications(kolkataDate, org.id);
+        stats.birthdaysCelebrated += bdayResult.birthdaysCount;
+      }
     } catch (err) {
       console.error("[Cron: Birthday Dispatch Error]:", err);
     }
@@ -597,21 +530,14 @@ export async function GET(request: NextRequest) {
     }
 
     // ------------------------------------------------------------------------
-    // Rule 9: Auto Check-Out & Notify Employees on Inactivity (20m) or Break Timeout
+    // Rule 9: Auto Check-Out & Notify Employees 20m After Shift Ends
     // ------------------------------------------------------------------------
     try {
-      const [sessionTimeoutResult, breakTimeoutResult] = await Promise.all([
-        processSessionTimeouts({
-          adminClient: getAdminClient(),
-          now,
-        }),
-        enforceBreakTimeouts({
-          adminClient: getAdminClient(),
-          now,
-        }),
-      ]);
-      stats.breakTimeoutAutoLogouts =
-        sessionTimeoutResult.timedOutCount + breakTimeoutResult.timedOutCount;
+      const sessionTimeoutResult = await processSessionTimeouts({
+        adminClient: getAdminClient(),
+        now,
+      });
+      stats.breakTimeoutAutoLogouts = sessionTimeoutResult.timedOutCount;
     } catch (err) {
       console.error("[Cron: Attendance Timeout Enforcement Error]:", err);
     }

@@ -162,6 +162,7 @@ describe("/api/ems/teams fallback when public.teams is missing in schema cache",
       user: { id: "admin-1", app_metadata: {}, user_metadata: {} },
       role: "admin",
       userId: "admin-1",
+      organizationId: "org-1",
     });
   });
 

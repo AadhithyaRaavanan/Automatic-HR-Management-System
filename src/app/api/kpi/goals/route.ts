@@ -3,10 +3,10 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
 import { notify } from "@/features/notifications/notify";
 import { getManagersOf } from "@/features/notifications/recipients";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
+import { getKolkataToday } from "@/features/kpi/date-helper";
 import {
   createFallbackGoalInAuditLogs,
   getFallbackGoalById,
@@ -21,16 +21,15 @@ export const dynamic = "force-dynamic";
 const ALLOWED_GOAL_STATUSES = new Set(["not_started", "on_track", "at_risk", "done"]);
 
 export async function GET(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { searchParams } = new URL(request.url);
   const targetEmployeeId = searchParams.get("employee_id") || caller.userId;
+  const from = searchParams.get("from");
+  const to = searchParams.get("to");
+  const scope = searchParams.get("scope");
 
   const isAllowed = await verifyEmployeeAccess(caller, targetEmployeeId);
   if (!isAllowed) {
@@ -38,13 +37,26 @@ export async function GET(request: NextRequest) {
   }
 
   const admin = resolveKpiAdminClient();
-  const { data: primaryGoals, error } = await admin
+  let goalsQuery = admin
     .from("kpi_goals")
     .select("id, employee_id, set_by, period_start, period_end, title, status, note, updated_at")
     .eq("employee_id", targetEmployeeId)
     .order("period_start", { ascending: false });
 
+  if (scope !== "all" && from && to) {
+    goalsQuery = goalsQuery.lte("period_start", to).gte("period_end", from);
+  }
+
+  const [{ data: primaryGoals, error }, allCountRes] = await Promise.all([
+    goalsQuery,
+    admin
+      .from("kpi_goals")
+      .select("id", { count: "exact", head: true })
+      .eq("employee_id", targetEmployeeId),
+  ]);
+
   let goals = primaryGoals;
+  let allTimeCount = allCountRes?.count ?? (goals?.length || 0);
   if (error) {
     if (!isKpiMissingTableError(error)) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -53,19 +65,24 @@ export async function GET(request: NextRequest) {
     if (fallback.error) {
       return NextResponse.json({ error: fallback.error }, { status: 500 });
     }
-    goals = fallback.goals;
+    allTimeCount = fallback.goals.length;
+    goals =
+      scope !== "all" && from && to
+        ? fallback.goals.filter((g: any) => g.period_start <= to && g.period_end >= from)
+        : fallback.goals;
   }
 
   if (!goals || goals.length === 0) {
-    return NextResponse.json({ goals: [] });
+    return NextResponse.json({ goals: [], allTimeCount });
   }
 
-  // Count linked tasks from tasks table for each goal
+  // Count linked tasks from tasks table for each goal (org-scoped)
   try {
     const goalIds = goals.map((g: any) => g.id);
     const { data: linkedTasks } = await admin
       .from("tasks")
       .select("id, goal_id, status")
+      .eq("organization_id", caller.organizationId)
       .in("goal_id", goalIds);
 
     const countsByGoal: Record<string, { total: number; done: number }> = {};
@@ -84,17 +101,13 @@ export async function GET(request: NextRequest) {
       linked_tasks_done: countsByGoal[g.id]?.done || 0,
     }));
 
-    return NextResponse.json({ goals: enhancedGoals });
+    return NextResponse.json({ goals: enhancedGoals, allTimeCount });
   } catch {
-    return NextResponse.json({ goals });
+    return NextResponse.json({ goals, allTimeCount });
   }
 }
 
 export async function POST(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -116,11 +129,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden: Employee is outside your management scope" }, { status: 403 });
     }
 
-    const today = new Date().toISOString().slice(0, 10);
+    const todayIso = getKolkataToday();
     const trimmedTitle = title.trim();
     const trimmedNote = note ? note.trim() : null;
-    const resolvedPeriodStart = period_start || today;
-    const resolvedPeriodEnd = period_end || today;
+    const resolvedPeriodStart = period_start || todayIso;
+    const resolvedPeriodEnd = period_end || todayIso;
 
     const admin = resolveKpiAdminClient();
     const { data: primaryGoal, error } = await admin
@@ -157,7 +170,7 @@ export async function POST(request: NextRequest) {
       newGoal = fallback.goal;
     }
 
-    if (FEATURES.KPI && employee_id) {
+    if (employee_id) {
       try {
         await notify({
           userIds: [employee_id],
@@ -180,10 +193,6 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -265,7 +274,7 @@ export async function PATCH(request: NextRequest) {
       updatedGoal = primaryUpdated;
     }
 
-    if (FEATURES.KPI && validStatus === "at_risk") {
+    if (validStatus === "at_risk") {
       try {
         const managers = await getManagersOf(existingGoal.employee_id);
         if (managers.length > 0) {

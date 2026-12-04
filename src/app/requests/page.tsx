@@ -1,11 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { RequestCard } from "@/features/requests/components/request-card";
 import { RequestModal } from "@/features/requests/components/request-modal";
+import { ApplyLeaveModal } from "@/features/leave/components/apply-leave-modal";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/shared/empty-state";
@@ -64,10 +65,18 @@ function RequestsPageContent() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { userId, userRole } = useAppSession();
+  const searchParams = useSearchParams();
   const isManagerOrAbove = userRole === "manager" || userRole === "hr" || userRole === "admin";
   const isHrOrAdmin = userRole === "hr" || userRole === "admin";
   const supabase = React.useMemo(() => createClient(), []);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+
+  const requestedDateParam = searchParams.get("date");
+  const requestedEmpParam = searchParams.get("employee_id");
+  const initialWorkDate =
+    requestedDateParam && /^\d{4}-\d{2}-\d{2}$/.test(requestedDateParam)
+      ? requestedDateParam
+      : undefined;
 
   const [inboxModule, setInboxModule] = React.useState<"regularization" | "leave" | "delegations">(
     "regularization"
@@ -102,7 +111,25 @@ function RequestsPageContent() {
   const [savingDelegation, setSavingDelegation] = React.useState(false);
 
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [leaveModalOpen, setLeaveModalOpen] = React.useState(false);
   const [statusFilter, setStatusFilter] = React.useState<"all" | RegularizationStatus>("all");
+
+  // Auto-open punch correction modal when arriving from KPI with ?date=YYYY-MM-DD (for self)
+  const autoOpenedDateRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!initialWorkDate) return;
+    if (autoOpenedDateRef.current === initialWorkDate) return;
+    const isTargetingOtherEmp = Boolean(requestedEmpParam && userId && requestedEmpParam !== userId);
+    if (!isTargetingOtherEmp) {
+      autoOpenedDateRef.current = initialWorkDate;
+      setInboxModule("regularization");
+      setModalOpen(true);
+    } else {
+      autoOpenedDateRef.current = initialWorkDate;
+      setInboxModule("regularization");
+      setStatusFilter("pending");
+    }
+  }, [initialWorkDate, requestedEmpParam, userId]);
 
   // Mandatory Decision Note Modal State
   const [reviewTarget, setReviewTarget] = React.useState<{
@@ -205,8 +232,14 @@ function RequestsPageContent() {
   }, [loadDelegations]);
 
   const filteredRequests = (requests || []).filter((req) => {
-    if (statusFilter === "all") return true;
-    return req.status === statusFilter;
+    if (statusFilter !== "all" && req.status !== statusFilter) return false;
+    if (requestedEmpParam && isManagerOrAbove && req.employee_id !== requestedEmpParam) {
+      return false;
+    }
+    if (initialWorkDate && requestedEmpParam && req.work_date !== initialWorkDate) {
+      return false;
+    }
+    return true;
   });
 
   const filteredLeaves = leaveRequests.filter((l) => {
@@ -376,6 +409,15 @@ function RequestsPageContent() {
             >
               <Plus className="w-3.5 h-3.5" />
               <span>New delegation</span>
+            </button>
+          ) : inboxModule === "leave" ? (
+            <button
+              type="button"
+              onClick={() => setLeaveModalOpen(true)}
+              className="px-3.5 py-1.5 rounded-lg bg-brand-navy hover:bg-brand-navy-hover text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New leave request</span>
             </button>
           ) : (
             <button
@@ -774,6 +816,7 @@ function RequestsPageContent() {
       <RequestModal
         open={modalOpen}
         onOpenChange={setModalOpen}
+        initialDate={initialWorkDate}
         onSubmitRequest={async (data) => {
           await submitMutation.mutateAsync(data);
         }}
@@ -907,6 +950,10 @@ function RequestsPageContent() {
         </form>
       </Modal>
 
+      {leaveModalOpen && (
+        <ApplyLeaveModal open={leaveModalOpen} onOpenChange={setLeaveModalOpen} />
+      )}
+
       {/* Mandatory Decision Note Modal for Requests Inbox */}
       <Modal
         open={!!reviewTarget}
@@ -956,7 +1003,9 @@ function RequestsPageContent() {
 export default function RequestsPage() {
   return (
     <AppShell>
-      <RequestsPageContent />
+      <React.Suspense fallback={<div className="p-6 text-xs text-text-secondary">Loading requests...</div>}>
+        <RequestsPageContent />
+      </React.Suspense>
     </AppShell>
   );
 }

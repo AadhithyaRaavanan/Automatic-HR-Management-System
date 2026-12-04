@@ -31,6 +31,7 @@ import {
   useSubmitRegularization,
 } from "@/features/requests/hooks/use-regularizations";
 import { createClient } from "@/lib/supabase/client";
+import { FEATURES, isTasksEnabledForUser } from "@/lib/features";
 import { formatDurationMinutes, formatTimeInTimezone, evaluatePreCheckInLock } from "@/lib/date/timezone";
 import { getTamilMonthInfo } from "@/lib/date/holidays-tn";
 import { EarlyCheckOutDialog } from "@/features/attendance/components/early-checkout-dialog";
@@ -71,7 +72,7 @@ function DashboardContent({
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { userId, fullName, timezone, userRole } = useAppSession();
+  const { userId, fullName, timezone, userRole, userEmail } = useAppSession();
   const isPrivileged = userRole === "admin" || userRole === "hr" || userRole === "manager";
   const { data, isLoading, refetch: refetchAttendance } = useAttendanceToday();
   const checkInMutation = useCheckIn();
@@ -160,7 +161,9 @@ function DashboardContent({
   const weekProgress = Math.min(Math.round((weekMinutes / weeklyTarget) * 100), 100);
 
   const firstName = fullName ? fullName.split(/\s+/)[0] : "there";
-  const topNotifications = (Array.isArray(notifications) ? notifications : []).filter(Boolean).slice(0, 3);
+  const topNotifications = (Array.isArray(notifications) ? notifications : [])
+    .filter((n) => Boolean(n) && !n.read_at)
+    .slice(0, 3);
   const recentRegularizations = (Array.isArray(regularizations) ? regularizations : []).filter(Boolean).slice(0, 2);
 
   // Authoritative shift & lock status matching the check-in card
@@ -342,29 +345,6 @@ function DashboardContent({
           >
             <RefreshCw className={cn("w-4 h-4 text-text-secondary", isRefreshing && "animate-spin text-black")} />
           </button>
-
-          {/* Synchronized Header Action Button */}
-          <button
-            type="button"
-            disabled={(!isCheckedIn && lockStatus.isLocked) || checkInMutation.isPending || isCheckingOut || checkOutMutation.isPending}
-            onClick={onTogglePunch}
-            title={!isCheckedIn && lockStatus.isLocked ? lockStatus.message : undefined}
-            className={cn(
-              "px-4 py-2 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5",
-              (!isCheckedIn && lockStatus.isLocked) || checkInMutation.isPending || isCheckingOut || checkOutMutation.isPending
-                ? "bg-card-subtle text-text-tertiary border border-border-light cursor-not-allowed opacity-75"
-                : "bg-brand-navy hover:bg-brand-navy-hover text-white cursor-pointer"
-            )}
-          >
-            {!isCheckedIn && lockStatus.isLocked && <Lock className="w-3.5 h-3.5" />}
-            {checkInMutation.isPending || isCheckingOut || checkOutMutation.isPending
-              ? "Updating..."
-              : isCheckedIn
-              ? "Check out"
-              : lockStatus.isLocked
-                ? "Outside shift hours"
-                : "Check in"}
-          </button>
         </div>
       </section>
 
@@ -400,6 +380,7 @@ function DashboardContent({
           <div data-tour="punch-card">
             <HeroCheckInCard
               isCheckedIn={isCheckedIn}
+              hasCheckedOutToday={Boolean(data?.hasCheckedOutToday)}
               isOnBreak={timer.isOnBreak}
               activeTime={timer.formattedTime}
               workDate={data?.workDate || "Today"}
@@ -415,41 +396,6 @@ function DashboardContent({
           <div data-tour="attendance-breaks">
             <BreakControlCard isCheckedIn={isCheckedIn} />
           </div>
-        </div>
-
-        {/* RIGHT COLUMN (6 cols): Fills the space with actionable data */}
-        <div className="col-span-1 lg:col-span-6 min-w-0 space-y-5">
-          {/* (a) Weekly Worked Hours Bar Chart */}
-          <SectionCard
-            title="This Week's Worked Hours"
-            subtitle="Daily performance vs 8h shift target"
-            icon={<BarChart3 className="w-4 h-4 text-black" />}
-          >
-            <WeeklyHoursChart
-              days={weeklyBars}
-              targetHours={Math.round(targetMinutes / 60)}
-            />
-          </SectionCard>
-
-          {/* (b) Today's Punch Timeline */}
-          <SectionCard
-            title="Today's Timeline"
-            subtitle={(() => {
-              const evtCount = buildTodayTimelineEvents(
-                data?.sessions || [],
-                data?.activeSession || null,
-                userTimezone
-              ).length;
-              return `${evtCount} recorded ${evtCount === 1 ? "event" : "events"}`;
-            })()}
-            icon={<Clock className="w-4 h-4 text-black" />}
-          >
-            <TodayTimeline
-              sessions={data?.sessions || []}
-              activeSession={data?.activeSession || null}
-              timezone={userTimezone}
-            />
-          </SectionCard>
 
           {/* (c) Next Holiday & Shift Information */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
@@ -487,6 +433,41 @@ function DashboardContent({
               </div>
             </div>
           </div>
+        </div>
+
+        {/* RIGHT COLUMN (6 cols): Fills the space with actionable data */}
+        <div className="col-span-1 lg:col-span-6 min-w-0 space-y-5">
+          {/* (a) Weekly Worked Hours Bar Chart */}
+          <SectionCard
+            title="This Week's Worked Hours"
+            subtitle="Daily performance vs 8h shift target"
+            icon={<BarChart3 className="w-4 h-4 text-black" />}
+          >
+            <WeeklyHoursChart
+              days={weeklyBars}
+              targetHours={Math.round(targetMinutes / 60)}
+            />
+          </SectionCard>
+
+          {/* (b) Today's Punch Timeline */}
+          <SectionCard
+            title="Today's Timeline"
+            subtitle={(() => {
+              const evtCount = buildTodayTimelineEvents(
+                data?.sessions || [],
+                data?.activeSession || null,
+                userTimezone
+              ).length;
+              return `${evtCount} recorded ${evtCount === 1 ? "event" : "events"}`;
+            })()}
+            icon={<Clock className="w-4 h-4 text-black" />}
+          >
+            <TodayTimeline
+              sessions={data?.sessions || []}
+              activeSession={data?.activeSession || null}
+              timezone={userTimezone}
+            />
+          </SectionCard>
         </div>
       </div>
 
@@ -550,7 +531,7 @@ function DashboardContent({
             <EmptyState
               className="py-6 border-dashed shadow-none bg-card-subtle/40"
               icon={<Bell className="w-5 h-5" />}
-              title="No new notifications"
+              title="No unread notifications for now"
               description="Leave updates, approvals, and missed checkout alerts will appear here."
             />
           )}
@@ -648,9 +629,11 @@ function DashboardContent({
       </BentoGrid>
 
       {/* Row 4: My Tasks Widget */}
-      <BentoGrid>
-        <DashboardTasksCard userId={userId} userRole={userRole} />
-      </BentoGrid>
+      {isTasksEnabledForUser(userEmail) && (
+        <BentoGrid>
+          <DashboardTasksCard userId={userId} userRole={userRole} />
+        </BentoGrid>
+      )}
 
       <RequestModal
         open={requestModalOpen}
@@ -667,6 +650,7 @@ export default function EmployeeDashboardPage() {
   const { data } = useAttendanceToday();
   const checkInMutation = useCheckIn();
   const isCheckedIn = Boolean(data?.activeSession);
+  const hasCheckedOutToday = Boolean(data?.hasCheckedOutToday);
 
   const [earlyCheckOutData, setEarlyCheckOutData] = React.useState<{
     open: boolean;
@@ -692,6 +676,8 @@ export default function EmployeeDashboardPage() {
     if (checkInMutation.isPending || checkOutMutation.isPending) return;
     if (isCheckedIn) {
       checkOutMutation.mutate();
+    } else if (hasCheckedOutToday) {
+      toast.error("You have already checked out for today's shift.");
     } else {
       checkInMutation.mutate("Regular day shift");
     }
@@ -710,7 +696,7 @@ export default function EmployeeDashboardPage() {
 
   return (
     <AppShell
-      primaryActionLabel={isCheckedIn ? "Check Out" : "Quick Check-in"}
+      primaryActionLabel={isCheckedIn ? "Check Out" : hasCheckedOutToday ? "Shift Completed" : "Quick Check-in"}
       onPrimaryAction={handleTogglePunch}
     >
       <DashboardContent

@@ -84,17 +84,11 @@ interface HistoryItem {
   createdAt: string;
 }
 
-export default function EmsDepartmentsPage() {
+function EmsDepartmentsContent() {
   const router = useRouter();
-  const { userRole, jobTitleName } = useAppSession();
+  const { userRole, isLoaded, organizationName } = useAppSession();
   const [canDeleteFromServer, setCanDeleteFromServer] = React.useState(false);
-  const compactRole = String(userRole || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
-  const compactJobTitle = String(jobTitleName || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
-  const isAdmin =
-    canDeleteFromServer ||
-    compactRole === "admin" ||
-    compactRole === "superadmin" ||
-    compactJobTitle === "superadmin";
+  const isAdmin = isLoaded && (canDeleteFromServer || userRole === "admin" || userRole === "hr");
   const [departments, setDepartments] = React.useState<DepartmentRecord[]>([]);
   const [activeEmployees, setActiveEmployees] = React.useState<ActiveEmployee[]>([]);
   const [designations, setDesignations] = React.useState<string[]>([]);
@@ -503,8 +497,7 @@ export default function EmsDepartmentsPage() {
   };
 
   return (
-    <AppShell>
-      <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto overflow-x-clip pb-12">
+    <div className="space-y-6 w-full max-w-7xl min-w-0 mx-auto overflow-x-clip pb-12">
         <EmsNavigationHeader />
 
         {/* Toolbar */}
@@ -540,7 +533,10 @@ export default function EmsDepartmentsPage() {
               const hasHead = Boolean(dept.headName || dept.head?.full_name);
               const headDisplayName = dept.headName || dept.head?.full_name || "Vacant";
               const headDesignation = dept.headDesignation || dept.head?.designation || (hasHead ? "Department Head" : null);
-              const parentTreeName = dept.parentName || dept.parent?.name || "ZEN XEA Root";
+              const parentTreeName =
+                dept.parentName ||
+                dept.parent?.name ||
+                `${organizationName?.trim() || "Organization"} Root`;
               const isChild = Boolean(dept.parentId || dept.parent_department_id);
               const isProtectedRoot =
                 dept.name.trim().toLowerCase() === "zen xea root" ||
@@ -1062,8 +1058,8 @@ export default function EmsDepartmentsPage() {
                                 isRemoval
                                   ? "bg-status-danger/15 text-status-danger border-status-danger/20"
                                   : isReassignment
-                                  ? "bg-status-warning/15 text-status-warning border-status-warning/20"
-                                  : "bg-status-success/15 text-status-success border-status-success/20"
+                                    ? "bg-status-warning/15 text-status-warning border-status-warning/20"
+                                    : "bg-status-success/15 text-status-success border-status-success/20"
                               )}
                             >
                               {isRemoval ? "Removed" : isReassignment ? "Reassigned" : "Assigned"}
@@ -1253,14 +1249,12 @@ export default function EmsDepartmentsPage() {
           itemName={deleteDeptTarget?.name || ""}
           itemMeta={
             deleteDeptTarget
-              ? `${deleteDeptTarget.code} • ${deleteDeptTarget.memberCount || 0} ${
-                  deleteDeptTarget.memberCount === 1 ? "member" : "members"
-                } • ${deleteDeptTarget.rolesCount || 0} ${
-                  deleteDeptTarget.rolesCount === 1 ? "role" : "roles"
-                }`
+              ? `${deleteDeptTarget.code} • ${deleteDeptTarget.memberCount || 0} ${deleteDeptTarget.memberCount === 1 ? "member" : "members"
+              } • ${deleteDeptTarget.rolesCount || 0} ${deleteDeptTarget.rolesCount === 1 ? "role" : "roles"
+              }`
               : null
           }
-          description="Deleting this department is permanent. Any assigned members, child subdepartments, or linked roles must be reassigned or removed before deletion."
+          description="Deleting this department unassigns its members and roles. Members keep their accounts and roles. Its child departments become top-level departments."
           confirmLabel="Delete Department"
           deleting={deletingDept}
           onClose={() => {
@@ -1291,6 +1285,13 @@ export default function EmsDepartmentsPage() {
           }}
         />
       </div>
+  );
+}
+
+export default function EmsDepartmentsPage() {
+  return (
+    <AppShell>
+      <EmsDepartmentsContent />
     </AppShell>
   );
 }

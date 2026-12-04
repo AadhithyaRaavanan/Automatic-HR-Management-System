@@ -55,7 +55,7 @@ export async function GET(request: NextRequest) {
 
     const { data: emp } = await (supabaseAdmin as any)
       .from("employees")
-      .select("tutorial_completed, onboarding_completed, onboarding_completed_at")
+      .select("tutorial_completed, organization_id, status")
       .eq("id", user.id)
       .maybeSingle();
 
@@ -63,23 +63,12 @@ export async function GET(request: NextRequest) {
       prof?.tutorial_completed === true || emp?.tutorial_completed === true;
     const tutorial_version = Number(prof?.tutorial_version) || 0;
 
-    const userRole = (user.app_metadata?.user_role || user.user_metadata?.role || "employee").toLowerCase();
-    const isExempt = userRole === "admin" || userRole === "hr";
-
-    // Walkthrough gate: only starts when onboarding status is ALLOWED (approved profile + active employee)
-    let isAllowed = isExempt;
-    if (!isExempt) {
-      if (user.app_metadata?.onboarding_approved === true) {
-        isAllowed = true;
-      } else {
-        const { data: onbProf } = await (supabaseAdmin as any)
-          .from("onboarding_profiles")
-          .select("status")
-          .eq("user_id", user.id)
-          .maybeSingle();
-        isAllowed = onbProf?.status === "approved" && emp?.status === "active";
-      }
-    }
+    const organizationId = request.cookies.get("pulse_org_id")?.value || emp?.organization_id;
+    const { data: onboarding } = organizationId
+      ? await (supabaseAdmin as any).from("onboarding_profiles").select("status")
+          .eq("user_id", user.id).eq("organization_id", organizationId).maybeSingle()
+      : { data: null };
+    const isAllowed = onboarding?.status === "approved" && emp?.status === "active" && emp.organization_id === organizationId;
 
     return NextResponse.json({
       tutorial_completed,

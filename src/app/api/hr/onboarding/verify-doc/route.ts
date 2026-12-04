@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
+import { verifyTargetEmployeeInOrg } from "@/features/auth/tenant-context";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { notify } from "@/features/notifications/notify";
 
@@ -31,22 +32,34 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 1. Fetch document record
+    const orgId = authResult.context.organizationId;
+
+    // 1. Fetch document record (scoped to caller's organization)
     const { data: doc, error: fetchErr } = await (supabaseAdmin as any)
       .from("onboarding_documents")
       .select("*")
       .eq("id", documentId)
+      .eq("organization_id", orgId)
       .maybeSingle();
 
     if (fetchErr || !doc) {
       return NextResponse.json({ error: "Document not found." }, { status: 404 });
     }
 
-    // Block modifying documents if candidate profile is already approved
+    const targetCheck = await verifyTargetEmployeeInOrg(authResult.context, doc.user_id, { allowSelf: false });
+    if (!targetCheck.allowed) {
+      return NextResponse.json(
+        { error: "Forbidden: Document belongs to another organization." },
+        { status: 403 }
+      );
+    }
+
+    // Block modifying documents if candidate profile is already approved in this org
     const { data: profile } = await (supabaseAdmin as any)
       .from("onboarding_profiles")
       .select("status")
       .eq("user_id", doc.user_id)
+      .eq("organization_id", orgId)
       .maybeSingle();
 
     if (profile?.status === "approved") {
@@ -72,12 +85,13 @@ export async function POST(request: NextRequest) {
         .eq("id", documentId);
     } catch {}
 
-    // Store verified document state inside profile JSONB so it is guaranteed to persist regardless of schema column migrations
+    // Store verified document state inside profile JSONB scoped to caller organization
     try {
       const { data: currentProf } = await (supabaseAdmin as any)
         .from("onboarding_profiles")
         .select("education_details")
         .eq("user_id", doc.user_id)
+        .eq("organization_id", orgId)
         .maybeSingle();
 
       const existingVerified = currentProf?.education_details?.verified_docs || {};
@@ -101,7 +115,8 @@ export async function POST(request: NextRequest) {
           updated_at: nowIso,
           ...(action === "reject" ? { status: "changes_requested" } : {}),
         })
-        .eq("user_id", doc.user_id);
+        .eq("user_id", doc.user_id)
+        .eq("organization_id", orgId);
     } catch (profErr) {
       console.warn("[verify-doc] profile verified_docs update warning:", profErr);
     }
@@ -115,12 +130,14 @@ export async function POST(request: NextRequest) {
             status: "changes_requested",
             updated_at: nowIso,
           })
-          .eq("user_id", doc.user_id);
+          .eq("user_id", doc.user_id)
+          .eq("organization_id", orgId);
       } catch {}
 
       // Audit Log
       try {
         await (supabaseAdmin as any).from("employee_onboarding_audit").insert({
+          organization_id: authResult.context.organizationId,
           employee_id: doc.user_id,
           action: "DOCUMENT_REJECTED",
           performed_by: reviewerId,
@@ -150,6 +167,7 @@ export async function POST(request: NextRequest) {
       // Document Approved
       try {
         await (supabaseAdmin as any).from("employee_onboarding_audit").insert({
+          organization_id: authResult.context.organizationId,
           employee_id: doc.user_id,
           action: "DOCUMENT_APPROVED",
           performed_by: reviewerId,

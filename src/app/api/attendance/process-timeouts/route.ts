@@ -27,11 +27,11 @@ async function handleProcessTimeouts(request: NextRequest) {
         return approvedCheck.response;
       }
       callerUserId = approvedCheck.user.id;
+      organizationId = approvedCheck.organizationId;
       fallbackClient = approvedCheck.supabase;
 
-      // Resolve organization scope cleanly without failing on missing/restricted tables
       const lookupClient = adminClient || fallbackClient;
-      if (lookupClient) {
+      if (!organizationId && lookupClient) {
         try {
           const { data: emp } = await lookupClient
             .from("employees")
@@ -58,7 +58,6 @@ async function handleProcessTimeouts(request: NextRequest) {
 
     const result = await processSessionTimeouts({
       adminClient: adminClient || fallbackClient,
-      fallbackClient,
       organizationId,
       employeeId: organizationId || isCron ? undefined : callerUserId,
     });

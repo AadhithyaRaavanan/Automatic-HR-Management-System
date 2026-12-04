@@ -3,18 +3,27 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
+import { getKolkataToday } from "@/features/kpi/date-helper";
 import { isKpiMissingTableError, resolveKpiAdminClient } from "@/features/kpi/goals-store";
 import { saveFallbackAdjustmentToAuditLogs } from "@/features/kpi/adjustments-store";
+
+const ALLOWED_ADJUSTMENT_METRICS = new Set([
+  "on_time_check_in_rate",
+  "days_worked_vs_expected",
+  "early_check_outs",
+  "auto_closed_check_outs",
+  "regularization_requests",
+  "worked_hours_vs_target",
+  "tasks_completed_vs_assigned",
+  "task_on_time_rate",
+  "task_average_cycle_time",
+  "task_overdue_count",
+]);
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -34,9 +43,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (!ALLOWED_ADJUSTMENT_METRICS.has(metric)) {
+      return NextResponse.json({ error: "Unknown KPI metric key" }, { status: 400 });
+    }
+
     const numericOverride = Number(override_value);
-    if (Number.isNaN(numericOverride)) {
-      return NextResponse.json({ error: "override_value must be a valid number" }, { status: 400 });
+    if (!Number.isFinite(numericOverride) || numericOverride < 0) {
+      return NextResponse.json({ error: "override_value must be a non-negative number" }, { status: 400 });
     }
 
     if (caller.userId === employee_id) {
@@ -59,9 +72,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const today = new Date().toISOString().slice(0, 10);
-    const resolvedPeriodStart = period_start || today;
-    const resolvedPeriodEnd = period_end || today;
+    const todayIso = getKolkataToday();
+    const resolvedPeriodStart = period_start || todayIso;
+    const resolvedPeriodEnd = period_end || todayIso;
 
     const admin = resolveKpiAdminClient();
     const { data: primaryAdj, error } = await admin

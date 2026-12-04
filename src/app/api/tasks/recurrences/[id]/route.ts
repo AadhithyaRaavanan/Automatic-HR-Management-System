@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
-import { getAdminClient } from "@/lib/supabase/admin";
+import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -14,12 +14,11 @@ export async function PATCH(
       return authResult.response;
     }
 
-    const { employee, user } = authResult;
-    const adminClient = getAdminClient() as any;
-    const orgId =
-      employee?.organization_id ||
-      (user?.app_metadata as any)?.organization_id ||
-      (user?.user_metadata as any)?.organization_id;
+    const { organizationId: orgId } = authResult;
+    if (!orgId) {
+      return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
+    }
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     const { id } = await params;
     const body = await request.json().catch(() => ({}));
 
@@ -82,13 +81,30 @@ export async function DELETE(
       return authResult.response;
     }
 
-    const { user, employee } = authResult;
-    const adminClient = getAdminClient() as any;
-    const orgId =
-      employee?.organization_id ||
-      (user?.app_metadata as any)?.organization_id ||
-      (user?.user_metadata as any)?.organization_id;
+    const { user, role, organizationId: orgId } = authResult;
+    if (!orgId) {
+      return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
+    }
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     const { id } = await params;
+
+    const { data: existingRec } = await adminClient
+      .from("task_recurrences")
+      .select("id, created_by")
+      .eq("id", id)
+      .eq("organization_id", orgId)
+      .maybeSingle();
+
+    if (!existingRec) {
+      return NextResponse.json({ error: "Recurrence not found." }, { status: 404 });
+    }
+
+    if (existingRec.created_by !== user.id && !["admin", "hr"].includes(role)) {
+      return NextResponse.json(
+        { error: "Forbidden: Only the creator, HR, or Admin can stop this recurrence." },
+        { status: 403 }
+      );
+    }
 
     // Soft delete / deactivate recurrence to preserve foreign keys
     const { data: rec, error } = await adminClient

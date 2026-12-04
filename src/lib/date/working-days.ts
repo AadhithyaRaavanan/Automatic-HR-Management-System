@@ -92,7 +92,7 @@ export function calculateWorkingDaysAhead(
 /**
  * Counts working days between two date strings (inclusive),
  * strictly following the ZEN XEA working calendar:
- * Monday through Saturday are working days; Sunday (0) is weekly off.
+ * Monday through Friday are working days; Saturday (6) and Sunday (0) are weekly off (weekend).
  * Also strictly excludes company holidays.
  * Supports half-day applications ('full' = 1.0, 'first_half'/'second_half' = 0.5).
  */
@@ -111,14 +111,14 @@ export function countWorkingDaysBetween(
 
   let workingDaysCount = 0;
   while (current <= end) {
-    const dow = current.getUTCDay(); // 0 = Sunday
+    const dow = current.getUTCDay(); // 0 = Sunday, 6 = Saturday
     const y = current.getUTCFullYear();
     const m = String(current.getUTCMonth() + 1).padStart(2, "0");
     const d = String(current.getUTCDate()).padStart(2, "0");
     const dStr = `${y}-${m}-${d}`;
 
-    // Sunday (0) is weekly off; Mon-Sat (1-6) are working days
-    if (dow !== 0 && !holidaySet.has(dStr)) {
+    // Saturday (6) and Sunday (0) are weekly off; Mon-Fri (1-5) are working days
+    if (dow !== 0 && dow !== 6 && !holidaySet.has(dStr)) {
       workingDaysCount++;
     }
     current.setUTCDate(current.getUTCDate() + 1);
@@ -129,4 +129,54 @@ export function countWorkingDaysBetween(
   }
 
   return workingDaysCount;
+}
+
+/**
+ * Automatically computes a realistic estimated duration (in minutes) from a due date.
+ * - Same-day (or past) due date: 240m (4h)
+ * - Future due date: max(1, workingDaysAfterToday) * 480m (8h per working day)
+ */
+export function computeAutoEstimatedMinutes(
+  dueDateStr: string | null | undefined,
+  holidays: Array<{ date: string }> = [],
+  startDate?: Date | string,
+  timeZone: string = "Asia/Kolkata"
+): number | null {
+  if (!dueDateStr) return null;
+  const normalizedDue = dueDateStr.slice(0, 10);
+
+  let todayStr: string;
+  if (typeof startDate === "string") {
+    todayStr = startDate.slice(0, 10);
+  } else {
+    const now = startDate instanceof Date ? startDate : new Date();
+    todayStr = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+  }
+
+  if (normalizedDue <= todayStr) {
+    return 240;
+  }
+
+  const [y, m, d] = todayStr.split("-").map(Number);
+  const nextDay = new Date(Date.UTC(y, m - 1, d + 1));
+  const ny = nextDay.getUTCFullYear();
+  const nm = String(nextDay.getUTCMonth() + 1).padStart(2, "0");
+  const nd = String(nextDay.getUTCDate()).padStart(2, "0");
+  const tomorrowStr = `${ny}-${nm}-${nd}`;
+
+  const workingDays = countWorkingDaysBetween(tomorrowStr, normalizedDue, holidays);
+  return Math.max(1, workingDays) * 480;
+}
+
+export function computeAutoEstimatedMinutesForWorkingDays(
+  workingDays: number | null | undefined
+): number | null {
+  if (workingDays == null || !Number.isFinite(workingDays)) return null;
+  if (workingDays <= 0) return 240;
+  return Math.round(workingDays) * 480;
 }

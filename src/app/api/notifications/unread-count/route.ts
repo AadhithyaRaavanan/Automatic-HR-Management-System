@@ -7,7 +7,10 @@ export const revalidate = 0;
 
 export async function GET(request: NextRequest) {
   try {
-    const { user, supabase } = await getNotificationAuth(request);
+    const { user, supabase, organizationId, errorResponse } = await getNotificationAuth(request);
+    if (errorResponse) {
+      return errorResponse;
+    }
     if (!user) {
       return NextResponse.json(
         { unreadCount: 0 },
@@ -20,20 +23,26 @@ export async function GET(request: NextRequest) {
         }
       );
     }
+    if (!organizationId) {
+      return NextResponse.json(
+        { error: "Forbidden: Active organization context is required." },
+        { status: 403 }
+      );
+    }
 
     const primaryClient: any = isSupabaseAdminConfigured() ? supabaseAdmin : supabase;
     let { count, error } = await (primaryClient.from("notifications") as any)
       .select("id", { count: "exact", head: true })
       .eq("user_id", user.id)
-      .is("read_at", null)
-      .not("body", "ilike", "%Example Notification%");
+      .eq("organization_id", organizationId)
+      .is("read_at", null);
 
     if (error && primaryClient === supabaseAdmin) {
       const fallback = await (supabase.from("notifications") as any)
         .select("id", { count: "exact", head: true })
         .eq("user_id", user.id)
-        .is("read_at", null)
-        .not("body", "ilike", "%Example Notification%");
+        .eq("organization_id", organizationId)
+        .is("read_at", null);
       count = fallback.count;
       error = fallback.error;
     }
@@ -43,7 +52,7 @@ export async function GET(request: NextRequest) {
     }
 
     return NextResponse.json(
-      { unreadCount: count || 0 },
+      { unreadCount: count || 0, organizationId },
       {
         headers: {
           "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",

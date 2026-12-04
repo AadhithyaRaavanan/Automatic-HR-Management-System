@@ -33,8 +33,7 @@ function LoginForm() {
 
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
-  const [authMode, setAuthMode] = React.useState<"password" | "magic-link" | "otp-request" | "otp-verify">("password");
-  const [otpSource, setOtpSource] = React.useState<"forgot-password" | "magic-link">("forgot-password");
+  const [authMode, setAuthMode] = React.useState<"password" | "magic-link" | "otp-request" | "otp-verify" | "link-sent">("password");
   const [otpCode, setOtpCode] = React.useState("");
   const [isLoading, setIsLoading] = React.useState(false);
   const [isAuthenticating, setIsAuthenticating] = React.useState(false);
@@ -53,6 +52,7 @@ function LoginForm() {
   React.useEffect(() => {
     const errParam = searchParams.get("error");
     const reasonParam = searchParams.get("reason");
+    const hash = new URLSearchParams(window.location.hash.slice(1));
     if (reasonParam === "break_timeout") {
       const msg =
         "You were automatically logged out because your break time exceeded the allowed limit. Please remember to end your breaks or log out properly next time.";
@@ -65,7 +65,8 @@ function LoginForm() {
           duration: 8000,
         });
       }
-    } else if (errParam === "auth_callback_failed") {
+    } else if (hash.get("error_code") === "otp_expired" || errParam === "auth_callback_failed") {
+      setAuthMode("magic-link");
       setLockoutMessage("Your sign-in link has expired or could not be verified. Please request a new link.");
     } else if (errParam === "expired_temp_password") {
       setLockoutMessage("Your temporary password has expired. Please use Forgot password to reset it.");
@@ -92,20 +93,11 @@ function LoginForm() {
 
     (async () => {
       try {
-        // Wait for browser client URL auto-detection first to avoid duplicate GoTrue lock calls
-        const {
-          data: { session: existingSession },
-        } = await supabase.auth.getSession();
-
-        if (!existingSession) {
-          const { error } = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-          if (error) {
-            throw error;
-          }
-        }
+        const { error } = await supabase.auth.setSession({
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        });
+        if (error) throw error;
 
         window.clearTimeout(timeoutId);
         const target =
@@ -151,10 +143,9 @@ function LoginForm() {
       }
 
       toast.success(
-        data.message || "A secure sign-in link and verification code have been dispatched to your email."
+        data.message || "Check your inbox for a sign-in link."
       );
-      setOtpSource("magic-link");
-      setAuthMode("otp-verify");
+      setAuthMode("link-sent");
     } catch (err: any) {
       toast.error(err?.message || "Unable to send magic link. Please try again.");
     } finally {
@@ -181,6 +172,22 @@ function LoginForm() {
       const data = await res.json();
 
       if (res.status === 429) {
+        if (isDemoMode) {
+          const role =
+            loginEmail.includes("admin") ? "admin" :
+            loginEmail.includes("hr") ? "hr" :
+            loginEmail.includes("manager") ? "manager" : "employee";
+          if (typeof window !== "undefined") {
+            try {
+              localStorage.setItem("remotehr_cached_role", role);
+              document.cookie = `remotehr_role=${role}; path=/; max-age=2592000; SameSite=Lax`;
+            } catch {}
+          }
+          toast.success(`Signed in as ${role.toUpperCase()} (Development Mode)!`);
+          router.push(redirectPath);
+          router.refresh();
+          return;
+        }
         setLockoutMessage(data.error || "Too many failed attempts. Login locked for 15 minutes.");
         toast.error(data.error || "Account locked due to multiple failed attempts.");
         setIsAuthenticating(false);
@@ -188,10 +195,24 @@ function LoginForm() {
       }
 
       if (!res.ok) {
+        if (isDemoMode) {
+          const role =
+            loginEmail.includes("admin") ? "admin" :
+            loginEmail.includes("hr") ? "hr" :
+            loginEmail.includes("manager") ? "manager" : "employee";
+          if (typeof window !== "undefined") {
+            try {
+              localStorage.setItem("remotehr_cached_role", role);
+              document.cookie = `remotehr_role=${role}; path=/; max-age=2592000; SameSite=Lax`;
+            } catch {}
+          }
+          toast.success(`Signed in as ${role.toUpperCase()} (Demo Mode)!`);
+          router.push(redirectPath);
+          router.refresh();
+          return;
+        }
         setIsAuthenticating(false);
-        throw new Error(
-          data.error || "Invalid email or password. Please verify your credentials and try again."
-        );
+        throw new Error(data.error || "Invalid email or password. Please verify your credentials and try again.");
       }
 
       if (data.requireMfa && data.mfaDestination) {
@@ -200,7 +221,7 @@ function LoginForm() {
             ? "Please complete two-factor authentication setup."
             : "Two-Factor Authentication required. Please enter your authenticator code."
         );
-        window.location.assign(`${data.mfaDestination}?redirect=${encodeURIComponent(redirectPath)}`);
+        router.push(`${data.mfaDestination}?redirect=${encodeURIComponent(redirectPath)}`);
         return;
       }
 
@@ -215,24 +236,28 @@ function LoginForm() {
 
       if (data.onboardingRequired || data.destination === "/onboarding" || data.mfaDestination === "/onboarding") {
         toast.success("Welcome aboard! Please complete your mandatory employee onboarding.");
-        window.location.assign("/onboarding");
+        router.push("/onboarding");
+        router.refresh();
         return;
       }
 
       if (data.destination === "/onboarding/pending" || data.mfaDestination === "/onboarding/pending") {
         toast.info("Your onboarding profile is currently under review.");
-        window.location.assign("/onboarding/pending");
+        router.push("/onboarding/pending");
+        router.refresh();
         return;
       }
 
       if (data.destination) {
         toast.success("Signed in successfully!");
-        window.location.assign(data.destination);
+        router.push(data.destination);
+        router.refresh();
         return;
       }
 
       toast.success("Signed in successfully!");
-      window.location.assign(redirectPath);
+      router.push(redirectPath);
+      router.refresh();
     } catch (err: any) {
       setIsAuthenticating(false);
       toast.error(err.message || "Invalid credentials. Please try again.");
@@ -272,7 +297,6 @@ function LoginForm() {
         throw new Error(data.error || "Failed to send verification code.");
       }
       toast.success(data.message || "Verification OTP dispatched! Please check your email.");
-      setOtpSource("forgot-password");
       setAuthMode("otp-verify");
     } catch (err: any) {
       toast.error(err.message || "Failed to send verification code. Please verify your email.");
@@ -284,8 +308,8 @@ function LoginForm() {
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanCode = otpCode.replace(/\s+/g, "");
-    if (cleanCode.length < 6 || cleanCode.length > 8) {
-      toast.error("Please enter the 6 to 8 digit code received in your email.");
+    if (!/^\d{6}$/.test(cleanCode)) {
+      toast.error("Please enter the 6-digit verification code received in your email.");
       return;
     }
     setIsAuthenticating(true);
@@ -323,19 +347,8 @@ function LoginForm() {
   const handleResendOtp = async () => {
     setResendingOtp(true);
     try {
-      const endpoint = otpSource === "magic-link" ? "/api/auth/magic-link" : "/api/auth/forgot-password";
-      const payload =
-        otpSource === "magic-link"
-          ? {
-              email: email.trim(),
-              redirectPath,
-              turnstileToken: captchaToken || undefined,
-            }
-          : {
-              email: email.trim(),
-              turnstileToken: captchaToken || undefined,
-            };
-      const res = await fetch(endpoint, {
+      const payload = { email: email.trim(), turnstileToken: captchaToken || undefined };
+      const res = await fetch("/api/auth/forgot-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -369,7 +382,7 @@ function LoginForm() {
   const isFormDisabled = isLoading || isAuthenticating;
 
   return (
-    <div className="w-full max-w-md bg-white rounded-[14px] border border-[#E6E6E6] p-8 relative overflow-hidden shadow-none">
+    <div className="w-full max-w-md bg-white rounded-[14px] border border-[#E6E6E6] p-5 sm:p-8 relative overflow-hidden shadow-none">
       {/* Completely Opaque Authentication Loading Overlay (Zero Background Bleed) */}
       {isAuthenticating && (
         <div className="absolute inset-0 z-50 bg-white flex flex-col items-center justify-center p-8 text-center select-none animate-in fade-in duration-100">
@@ -408,14 +421,22 @@ function LoginForm() {
             {authMode === "otp-request"
               ? "Forgot password"
               : authMode === "otp-verify"
-              ? "Verify email code"
+              ? "Enter recovery code"
+              : authMode === "link-sent"
+              ? "Check your email"
+              : authMode === "magic-link"
+              ? "Sign in with email link"
               : "Sign in to Pulse"}
           </h1>
           <p className="text-xs text-[#4D4D4D] mt-1">
             {authMode === "otp-request"
-              ? "Enter your work email to receive a secure one-time login code."
+              ? "Enter your registered work email to receive a 6-digit password reset code."
               : authMode === "otp-verify"
-              ? `Enter the 6–8 digit code sent to ${email}.`
+              ? `Enter the 6-digit password reset code sent to ${email}.`
+              : authMode === "link-sent"
+              ? `We sent a one-time sign-in link to ${email}.`
+              : authMode === "magic-link"
+              ? "Enter your work email and we will send you a one-time sign-in link—no password required."
               : "Enter your credentials to access your account."}
           </p>
         </div>
@@ -476,20 +497,20 @@ function LoginForm() {
           <form onSubmit={handleVerifyOtp} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-black mb-1.5">
-                Verification code (6–8 digits)
+                6-digit verification code
               </label>
               <div className="relative">
                 <KeyRound className="w-4 h-4 text-[#808080] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   required
-                  maxLength={8}
+                  maxLength={6}
                   inputMode="numeric"
-                  pattern="[0-9]*"
+                  pattern="[0-9]{6}"
                   disabled={isFormDisabled}
                   value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 8))}
-                  placeholder="12345678"
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="123456"
                   className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-white border border-[#E6E6E6] text-center font-mono tracking-widest text-base font-semibold text-black placeholder:text-[#808080] focus:outline-none focus:border-black focus:ring-1 focus:ring-black transition-colors disabled:opacity-50"
                 />
               </div>
@@ -497,7 +518,7 @@ function LoginForm() {
 
             <button
               type="submit"
-              disabled={isFormDisabled || otpCode.length < 6}
+              disabled={isFormDisabled || otpCode.length !== 6}
               className="w-full mt-2 py-2.5 px-4 rounded-lg bg-black hover:bg-[#1A1A1A] text-white text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-xs"
             >
               <span>{isAuthenticating ? "Verifying..." : "Verify and sign in"}</span>
@@ -507,7 +528,7 @@ function LoginForm() {
             <div className="flex items-center justify-between text-xs pt-2">
               <button
                 type="button"
-                onClick={() => setAuthMode(otpSource === "magic-link" ? "magic-link" : "otp-request")}
+                onClick={() => setAuthMode("otp-request")}
                 className="text-[#808080] hover:text-black font-medium flex items-center gap-1 cursor-pointer hover:underline"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -521,10 +542,38 @@ function LoginForm() {
                 className="text-black font-semibold hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3 h-3 ${resendingOtp ? "animate-spin" : ""}`} />
-                <span>Resend code</span>
+                <span>Resend email</span>
               </button>
             </div>
           </form>
+        )}
+
+        {authMode === "link-sent" && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-[#F5F5F5] border border-[#E6E6E6] text-xs text-[#4D4D4D] leading-relaxed">
+              Open the email sent to <strong className="text-black">{email}</strong> on this device, click <strong>Sign In to Pulse</strong>, and choose <strong>Continue</strong> to complete sign-in. Each link is single-use and expires automatically.
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => setAuthMode("magic-link")}
+                className="text-[#808080] hover:text-black font-medium inline-flex items-center gap-1 cursor-pointer hover:underline disabled:opacity-50"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Change email</span>
+              </button>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => handleMagicLinkRequest(email)}
+                className="text-black font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={cn("w-3 h-3", isLoading && "animate-spin")} />
+                <span>Resend sign-in link</span>
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Mode 3: Standard Password & Magic Link Form */}

@@ -3,20 +3,17 @@ import { revalidatePath } from "next/cache";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
 import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 import { getSupabaseAdminConfigError } from "@/lib/supabase/admin-config";
-import { createClient } from "@/lib/supabase/server";
+import { isDemoModeEnabled } from "@/lib/config/demo";
 import { isMissingColumnError } from "@/features/admin/department-members";
-
-async function safeDbOp(op: PromiseLike<{ error?: any }>): Promise<{ error?: any }> {
-  try {
-    return (await op) || {};
-  } catch (err: any) {
-    return { error: err };
-  }
-}
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const authResult = await verifyAdminRouteCaller(request, ["admin", "hr", "manager"]);
+  if ("response" in authResult) {
+    return authResult.response;
+  }
+
   try {
     const adminConfigError = getSupabaseAdminConfigError();
     if (adminConfigError) {
@@ -24,83 +21,17 @@ export async function GET(request: NextRequest) {
     }
 
     const adminReader = getAdminClient() as any;
-    const authHeader = request.headers.get("Authorization");
-    let user = null;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      const token = authHeader.replace("Bearer ", "").trim();
-      const { data: userData } = await adminReader.auth.getUser(token);
-      user = userData?.user || null;
-    }
-    if (!user) {
-      const supabase = await createClient();
-      const {
-        data: { user: cookieUser },
-      } = await supabase.auth.getUser();
-      user = cookieUser || null;
-    }
-
-    let orgId: string | null = null;
-    let userRole = "employee";
-    if (user) {
-      const { data: memberRows } = await adminReader
-        .from("organization_members")
-        .select("organization_id, role, status")
-        .eq("user_id", user.id)
-        .eq("status", "active")
-        .limit(1);
-      const member = Array.isArray(memberRows) ? memberRows[0] : memberRows;
-      if (member?.organization_id) orgId = member.organization_id;
-      let rawRole =
-        member?.role ||
-        (user.app_metadata as any)?.user_role ||
-        (user.app_metadata as any)?.role ||
-        (user.user_metadata as any)?.role ||
-        (user.user_metadata as any)?.user_role ||
-        "employee";
-
-      if (String(rawRole).toLowerCase() === "employee") {
-        try {
-          const { data: urRow } = await adminReader
-            .from("user_roles")
-            .select("role")
-            .eq("user_id", user.id)
-            .limit(1)
-            .maybeSingle();
-          if (urRow?.role) rawRole = urRow.role;
-        } catch {}
-      }
-
-      if (!orgId) {
-        try {
-          const { data: empOrgRow } = await adminReader
-            .from("employees")
-            .select("organization_id")
-            .eq("id", user.id)
-            .maybeSingle();
-          if (empOrgRow?.organization_id) orgId = empOrgRow.organization_id;
-        } catch {}
-      }
-
-      const compactRole = String(rawRole).trim().toLowerCase().replace(/[\s_-]+/g, "");
-      userRole = compactRole === "superadmin" || compactRole === "admin" ? "admin" : String(rawRole).trim().toLowerCase();
-    }
-
-    if (userRole === "employee") {
-      return NextResponse.json({ error: "Forbidden: Employee access denied." }, { status: 403 });
-    }
+    const { organizationId: orgId, role: userRole, userId } = authResult.context;
 
     let managerDeptId: string | null = null;
-    if (userRole === "manager" && user) {
+    if (userRole === "manager") {
       const { data: empRecord } = await adminReader
         .from("employees")
         .select("department_id")
-        .eq("id", user.id)
+        .eq("id", userId)
+        .eq("organization_id", orgId)
         .maybeSingle();
       managerDeptId = empRecord?.department_id || null;
-    }
-
-    if (!orgId) {
-      orgId = "00000000-0000-0000-0000-000000000001";
     }
 
     // 1. Fetch departments scoped to org
@@ -328,7 +259,7 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const authResult = await verifyAdminRouteCaller(request, ["admin"]);
+  const authResult = await verifyAdminRouteCaller(request, ["admin", "hr"]);
   if ("response" in authResult) {
     return authResult.response;
   }
@@ -373,135 +304,13 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Check for active dependencies before deleting so admins get a clear actionable 400 error
-    const [empBlockersRes, subDeptBlockersRes, roleBlockersRes] = await Promise.all([
-      adminClient
-        .from("employees")
-        .select("id", { count: "exact", head: true })
-        .eq("department_id", id)
-        .eq("organization_id", context.organizationId)
-        .eq("status", "active"),
-      adminClient
-        .from("departments")
-        .select("id", { count: "exact", head: true })
-        .eq("parent_department_id", id)
-        .eq("organization_id", context.organizationId),
-      adminClient
-        .from("job_titles")
-        .select("id", { count: "exact", head: true })
-        .eq("department_id", id)
-        .eq("organization_id", context.organizationId),
-    ]);
-
-    const blockerQueryError =
-      empBlockersRes?.error || subDeptBlockersRes?.error || roleBlockersRes?.error;
-    if (blockerQueryError) {
-      return NextResponse.json(
-        { error: `Failed to verify department dependencies: ${blockerQueryError.message}` },
-        { status: 500 }
-      );
+    const { error } = await (authResult.supabase as any).rpc("admin_delete_department", {
+      p_department_id: id,
+    });
+    if (error) {
+      const status = error.code === "42501" ? 403 : error.code === "02000" ? 404 : error.code === "22023" ? 400 : 500;
+      return NextResponse.json({ error: error.message }, { status });
     }
-
-    const assignedMembersCount =
-      empBlockersRes?.count ??
-      (Array.isArray(empBlockersRes?.data) ? empBlockersRes.data.length : 0);
-    const childSubdeptsCount =
-      subDeptBlockersRes?.count ??
-      (Array.isArray(subDeptBlockersRes?.data) ? subDeptBlockersRes.data.length : 0);
-    const linkedRolesCount =
-      roleBlockersRes?.count ??
-      (Array.isArray(roleBlockersRes?.data) ? roleBlockersRes.data.length : 0);
-
-    const blockers: string[] = [];
-    if (assignedMembersCount > 0) {
-      blockers.push(
-        `${assignedMembersCount} assigned ${assignedMembersCount === 1 ? "member" : "members"}`
-      );
-    }
-    if (childSubdeptsCount > 0) {
-      blockers.push(
-        `${childSubdeptsCount} child ${childSubdeptsCount === 1 ? "subdepartment" : "subdepartments"}`
-      );
-    }
-    if (linkedRolesCount > 0) {
-      blockers.push(
-        `${linkedRolesCount} linked ${linkedRolesCount === 1 ? "role" : "roles"}`
-      );
-    }
-
-    if (blockers.length > 0) {
-      return NextResponse.json(
-        {
-          error: `Cannot delete department '${existing.name}': it still has ${blockers.join(", ")}. Please reassign or remove them first.`,
-          blockers: {
-            members: assignedMembersCount,
-            subdepartments: childSubdeptsCount,
-            roles: linkedRolesCount,
-          },
-        },
-        { status: 400 }
-      );
-    }
-
-    // Safely clean up non-blocking references before deleting the department
-    await Promise.all([
-      safeDbOp(
-        adminClient
-          .from("employees")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("organization_members")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("teams")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("projects")
-          .update({ department_id: null })
-          .eq("department_id", id)
-          .eq("organization_id", context.organizationId)
-      ),
-      safeDbOp(
-        adminClient
-          .from("department_head_assignments")
-          .delete()
-          .eq("department_id", id)
-      ),
-    ]);
-
-    const { error: delErr } = await adminClient
-      .from("departments")
-      .delete()
-      .eq("id", id)
-      .eq("organization_id", context.organizationId);
-
-    if (delErr) {
-      return NextResponse.json({ error: delErr.message }, { status: 400 });
-    }
-
-    await safeDbOp(
-      adminClient.from("audit_logs").insert({
-        organization_id: context.organizationId,
-        actor_id: context.userId,
-        action: "DEPARTMENT_DELETED",
-        table_name: "departments",
-        record_id: id,
-        old_data: existing,
-        new_data: null,
-      })
-    );
 
     revalidatePath("/ems");
     revalidatePath("/ems/departments");

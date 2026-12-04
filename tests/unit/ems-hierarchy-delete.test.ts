@@ -114,66 +114,19 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
     expect(ops.some((o) => o.op === "delete")).toBe(false);
   });
 
-  it("returns 400 with clear blocker details when department still has assigned members, subdepartments, or roles", async () => {
-    const { client, ops } = createMockDb(
-      {
-        departments: { id: "dept-mkt", name: "Marketing", code: "MKT", organization_id: "org-1" },
-      },
-      {
-        employees: 2,
-        subdepartments: 1,
-        job_titles: 1,
-      }
-    );
-    mockGetAdminClient.mockReturnValue(client);
-
-    const req = new NextRequest("http://localhost:3000/api/admin/departments?id=dept-mkt", {
-      method: "DELETE",
-    });
-    const res = await deleteDepartment(req);
-    const json = await res.json();
-
-    expect(res.status).toBe(400);
-    expect(json.error).toContain("2 assigned members");
-    expect(json.error).toContain("1 child subdepartment");
-    expect(json.error).toContain("1 linked role");
-    expect(ops.some((o) => o.table === "departments" && o.op === "delete")).toBe(false);
-  });
-
-  it("cleans non-blocking links and deletes unblocked department cleanly", async () => {
-    const { client, ops } = createMockDb({
+  it("delegates deletion and unassignment to one authenticated database call", async () => {
+    const { client } = createMockDb({
       departments: { id: "dept-mkt", name: "Marketing", code: "MKT", organization_id: "org-1" },
     });
     mockGetAdminClient.mockReturnValue(client);
+    const rpc = vi.fn().mockResolvedValue({ error: null });
+    mockVerifyAdminRouteCaller.mockResolvedValue({ context: adminContext, supabase: { rpc } });
 
-    const req = new NextRequest("http://localhost:3000/api/admin/departments?id=dept-mkt", {
-      method: "DELETE",
-    });
-    const res = await deleteDepartment(req);
-    const json = await res.json();
-
+    const res = await deleteDepartment(new NextRequest("http://localhost/api/admin/departments?id=dept-mkt", { method: "DELETE" }));
     expect(res.status).toBe(200);
-    expect(json).toEqual({ success: true, deletedId: "dept-mkt" });
-    expect(ops).toContainEqual({
-      table: "organization_members",
-      op: "update",
-      payload: { department_id: null },
-      filters: [["department_id", "dept-mkt"], ["organization_id", "org-1"]],
-    });
-    expect(ops).toContainEqual({
-      table: "departments",
-      op: "delete",
-      payload: undefined,
-      filters: [["id", "dept-mkt"], ["organization_id", "org-1"]],
-    });
-    expect(ops).toContainEqual({
-      table: "department_head_assignments",
-      op: "delete",
-      payload: undefined,
-      filters: [["department_id", "dept-mkt"]],
-    });
+    expect(await res.json()).toEqual({ success: true, deletedId: "dept-mkt" });
+    expect(rpc).toHaveBeenCalledWith("admin_delete_department", { p_department_id: "dept-mkt" });
     expect(mockRevalidatePath).toHaveBeenCalledWith("/ems/departments");
-    expect(mockRevalidatePath).toHaveBeenCalledWith("/employees");
   });
 
   it("deletes team_members before deleting team and revalidating", async () => {
@@ -216,5 +169,25 @@ describe("EMS Hierarchy Admin DELETE endpoints", () => {
     expect(empUnlinkIdx).toBeGreaterThanOrEqual(0);
     expect(titleDelIdx).toBeGreaterThan(empUnlinkIdx);
     expect(mockRevalidatePath).toHaveBeenCalledWith("/ems/designations");
+  });
+
+  it("allows both admin and hr roles to delete departments, teams, and designations", async () => {
+    const { client } = createMockDb({
+      departments: { id: "dept-1", name: "Ops", code: "OPS", organization_id: "org-1" },
+      teams: { id: "team-1", name: "Core", code: "CORE", organization_id: "org-1" },
+      job_titles: { id: "jt-1", title_name: "Analyst", organization_id: "org-1" },
+    });
+    mockGetAdminClient.mockReturnValue(client);
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      context: { ...adminContext, role: "hr" },
+    });
+
+    await deleteDepartment(new NextRequest("http://localhost:3000/api/admin/departments?id=dept-1", { method: "DELETE" }));
+    await deleteTeam(new NextRequest("http://localhost:3000/api/ems/teams?id=team-1", { method: "DELETE" }));
+    await deleteJobTitle(new NextRequest("http://localhost:3000/api/admin/job-titles?id=jt-1", { method: "DELETE" }));
+
+    expect(mockVerifyAdminRouteCaller).toHaveBeenNthCalledWith(1, expect.anything(), ["admin", "hr"]);
+    expect(mockVerifyAdminRouteCaller).toHaveBeenNthCalledWith(2, expect.anything(), ["admin", "hr"]);
+    expect(mockVerifyAdminRouteCaller).toHaveBeenNthCalledWith(3, expect.anything(), ["admin", "hr"]);
   });
 });

@@ -27,7 +27,8 @@ import {
 import { toast } from "sonner";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { useSidebar } from "@/components/shell/sidebar-context";
-import { FEATURES } from "@/lib/features";
+import { FEATURES, isKpiEnabledForUser, isTasksEnabledForUser } from "@/lib/features";
+import { useAppSession } from "@/components/shell/app-shell";
 import { useOptionalAttendanceContext } from "@/features/attendance/context/attendance-context";
 
 interface CommandPaletteProps {
@@ -43,6 +44,9 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
   const router = useRouter();
   const { setTheme, theme } = useTheme();
   const { isCollapsed, toggleSidebar } = useSidebar();
+  const { userEmail } = useAppSession();
+  const tasksEnabled = isTasksEnabledForUser(userEmail);
+  const kpiEnabled = isKpiEnabledForUser(userEmail);
   const attendance = useOptionalAttendanceContext();
   const isCheckedIn = Boolean(attendance?.isCheckedIn);
   const dialogRef = React.useRef<HTMLDivElement | null>(null);
@@ -96,7 +100,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
       const key = e.key.toLowerCase();
 
       // "N" for new task
-      if (FEATURES.TASKS && key === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (tasksEnabled && key === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         router.push("/tasks?create=1");
         return;
@@ -123,7 +127,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
           router.push("/attendance");
         } else if (key === "t") {
           e.preventDefault();
-          if (FEATURES.TASKS) {
+          if (tasksEnabled) {
             router.push("/tasks");
           }
         } else if (key === "l") {
@@ -138,7 +142,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
       document.removeEventListener("keydown", handleKeyDown);
       if (gTimer) clearTimeout(gTimer);
     };
-  }, [open, onOpenChange, router]);
+  }, [open, onOpenChange, router, tasksEnabled]);
 
   const prevOpenRef = React.useRef(false);
   // Reset selection to the first visible item synchronously when opening
@@ -310,7 +314,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
                 </kbd>
               </Command.Item>
 
-              {FEATURES.TASKS && (
+              {tasksEnabled && (
                 <Command.Item
                   value="new task"
                   onSelect={() => navigate("/tasks?create=1")}
@@ -397,7 +401,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
                 </kbd>
               </Command.Item>
 
-              {FEATURES.TASKS && (
+              {tasksEnabled && (
                 <Command.Item
                   value="tasks"
                   onSelect={() => navigate("/tasks")}
@@ -471,7 +475,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
                 </div>
               </Command.Item>
 
-              {FEATURES.KPI && (
+              {kpiEnabled && (
                 <Command.Item
                   value="performance"
                   onSelect={() => navigate("/kpi")}
@@ -547,19 +551,22 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
                 </kbd>
               </Command.Item>
 
-              <Command.Item
-                value="export data"
-                onSelect={() => {
-                  toast.success("Exporting attendance data...");
-                  onOpenChange(false);
-                }}
-                className={COMMAND_ITEM_CLASS}
-              >
-                <div className="flex items-center gap-2.5">
-                  <FileSpreadsheet className="w-4 h-4 text-text-secondary" />
-                  <span>Export data</span>
-                </div>
-              </Command.Item>
+              {(userRole === "hr" || userRole === "admin") && (
+                <Command.Item
+                  value="export attendance xlsx"
+                  onSelect={() => {
+                    toast.success("Preparing attendance export (.xlsx)...");
+                    window.open("/api/attendance/export?format=xlsx", "_blank");
+                    onOpenChange(false);
+                  }}
+                  className={COMMAND_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <FileSpreadsheet className="w-4 h-4 text-text-secondary" />
+                    <span>Export attendance (.xlsx)</span>
+                  </div>
+                </Command.Item>
+              )}
 
               {isDemoModeEnabled() && (
                 <Command.Item

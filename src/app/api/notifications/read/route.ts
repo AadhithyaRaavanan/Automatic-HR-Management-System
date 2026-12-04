@@ -4,13 +4,13 @@ import { isSupabaseAdminConfigured, supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
-async function getRemainingUnreadCount(client: any, userId: string): Promise<number> {
+async function getRemainingUnreadCount(client: any, userId: string, organizationId: string): Promise<number> {
   try {
     const { count, error } = await (client.from("notifications") as any)
       .select("id", { count: "exact", head: true })
       .eq("user_id", userId)
-      .is("read_at", null)
-      .not("body", "ilike", "%Example Notification%");
+      .eq("organization_id", organizationId)
+      .is("read_at", null);
     if (!error && typeof count === "number") {
       return count;
     }
@@ -20,9 +20,18 @@ async function getRemainingUnreadCount(client: any, userId: string): Promise<num
 
 export async function POST(request: NextRequest) {
   try {
-    const { user, supabase } = await getNotificationAuth(request);
+    const { user, supabase, organizationId, errorResponse } = await getNotificationAuth(request);
+    if (errorResponse) {
+      return errorResponse;
+    }
     if (!user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!organizationId) {
+      return NextResponse.json(
+        { error: "Forbidden: Active organization context is required." },
+        { status: 403 }
+      );
     }
 
     const body = await request.json().catch(() => ({}));
@@ -42,6 +51,7 @@ export async function POST(request: NextRequest) {
       let { data, error } = await (primaryClient.from("notifications") as any)
         .update({ read_at: nowIso })
         .eq("user_id", user.id)
+        .eq("organization_id", organizationId)
         .is("read_at", null)
         .select("id");
 
@@ -50,6 +60,7 @@ export async function POST(request: NextRequest) {
         const fallback = await (supabase.from("notifications") as any)
           .update({ read_at: nowIso })
           .eq("user_id", user.id)
+          .eq("organization_id", organizationId)
           .is("read_at", null);
         data = fallback.data;
         error = fallback.error;
@@ -58,6 +69,7 @@ export async function POST(request: NextRequest) {
         const retry = await (supabase.from("notifications") as any)
           .update({ read_at: nowIso })
           .eq("user_id", user.id)
+          .eq("organization_id", organizationId)
           .is("read_at", null);
         data = retry.data;
         error = retry.error;
@@ -67,7 +79,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: error.message }, { status: 403 });
       }
 
-      const unreadCount = await getRemainingUnreadCount(activeClient, user.id);
+      const unreadCount = await getRemainingUnreadCount(activeClient, user.id, organizationId);
 
       return NextResponse.json(
         {
@@ -75,6 +87,7 @@ export async function POST(request: NextRequest) {
           count: Array.isArray(data) ? data.length : 0,
           unreadCount,
           readAt: nowIso,
+          organizationId,
         },
         { headers: noStoreHeaders }
       );
@@ -85,6 +98,7 @@ export async function POST(request: NextRequest) {
       let { data, error } = await (primaryClient.from("notifications") as any)
         .update({ read_at: nowIso })
         .eq("user_id", user.id)
+        .eq("organization_id", organizationId)
         .in("id", ids)
         .is("read_at", null)
         .select("id");
@@ -94,6 +108,7 @@ export async function POST(request: NextRequest) {
         const fallback = await (supabase.from("notifications") as any)
           .update({ read_at: nowIso })
           .eq("user_id", user.id)
+          .eq("organization_id", organizationId)
           .in("id", ids)
           .is("read_at", null);
         data = fallback.data;
@@ -102,6 +117,7 @@ export async function POST(request: NextRequest) {
         const retry = await (supabase.from("notifications") as any)
           .update({ read_at: nowIso })
           .eq("user_id", user.id)
+          .eq("organization_id", organizationId)
           .in("id", ids)
           .is("read_at", null);
         data = retry.data;
@@ -112,7 +128,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: error.message }, { status: 403 });
       }
 
-      const unreadCount = await getRemainingUnreadCount(activeClient, user.id);
+      const unreadCount = await getRemainingUnreadCount(activeClient, user.id, organizationId);
 
       return NextResponse.json(
         {
@@ -120,6 +136,7 @@ export async function POST(request: NextRequest) {
           count: Array.isArray(data) ? data.length : 0,
           unreadCount,
           readAt: nowIso,
+          organizationId,
         },
         { headers: noStoreHeaders }
       );

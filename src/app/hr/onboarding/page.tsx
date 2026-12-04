@@ -150,7 +150,8 @@ function HrOnboardingContent() {
         },
       });
       if (!res.ok) {
-        throw new Error("Failed to load candidates data.");
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.error || errData?.message || "Failed to load candidates data.");
       }
       const data = await res.json();
       setCandidates(data.candidates || []);

@@ -19,7 +19,9 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       title: "Welcome to Pulse",
       route: "/",
       selector: '[data-tour="dashboard-hero"]',
-      body: "Pulse helps you track shifts, log breaks, manage tasks, and submit leave requests. Here is a brief guide to the primary tools.",
+      body: FEATURES.TASKS
+        ? "Pulse helps you track shifts, log breaks, manage tasks, and submit leave requests. Here is a brief guide to the primary tools."
+        : "Pulse helps you track shifts, log breaks, and submit leave requests. Here is a brief guide to the primary tools.",
       tip: "Navigate with Next and Back or arrow keys. Press Esc to exit.",
     },
     {
@@ -35,7 +37,9 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       title: "Sidebar navigation",
       route: "/",
       selector: '[data-tour="nav-sidebar"]',
-      body: "Use the sidebar to open Attendance, Tasks, Leave, Requests, and Holidays. Press ⌘B or Ctrl+B to collapse it.",
+      body: FEATURES.TASKS
+        ? "Use the sidebar to open Attendance, Tasks, Leave, Requests, and Holidays. Press ⌘B or Ctrl+B to collapse it."
+        : "Use the sidebar to open Attendance, Leave, Requests, and Holidays. Press ⌘B or Ctrl+B to collapse it.",
       tip: "Use ⌘B on macOS or Ctrl+B on Windows to toggle the sidebar.",
     },
     {
@@ -219,7 +223,9 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       title: "Navigation",
       route: "/",
       selector: '[data-tour="nav-sidebar"]',
-      body: "Access Attendance, Tasks, Leave, Requests, Holidays, and Employees from the sidebar.",
+      body: FEATURES.TASKS
+        ? "Access Attendance, Tasks, Leave, Requests, Holidays, and Employees from the sidebar."
+        : "Access Attendance, Leave, Requests, Holidays, and Employees from the sidebar.",
       tip: "Press ⌘B or Ctrl+B to collapse or expand the sidebar.",
     },
     {
@@ -495,14 +501,6 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       tip: "Suggested estimates and due dates remain completely editable.",
     },
     {
-      id: "hr-task-types-settings",
-      title: "Task Types & Templates Settings",
-      route: "/admin/task-types",
-      selector: '[data-tour="nav-sidebar"]',
-      body: "Configure custom task types, default priorities, working day rules, sub-task checklists, and description templates for each department under Admin Settings > Task types & presets.",
-      tip: "HR and Admins can create and reorder templates anytime.",
-    },
-    {
       id: "hr-holidays",
       title: "Holiday calendar",
       route: "/holidays",
@@ -526,15 +524,6 @@ const RAW_ROLE_TUTORIAL_STEPS: Record<string, TutorialStep[]> = {
       selector: '[data-tour="kpi-team-tab"]',
       body: "Switch to the Team tab to view who needs attention across the company and inspect everyone alphabetically.",
       tip: "Filter by department or employee type, or export CSV reports.",
-      minVersion: 2,
-    },
-    {
-      id: "hr-kpi-settings",
-      title: "KPI settings & versioning",
-      route: "/admin/settings/kpi",
-      selector: '[data-tour="nav-sidebar"]',
-      body: "Configure metric weights with presets, targets per employee type, and effective dates under Admin Settings > KPI benchmarks & targets. Changes are versioned so past periods stay accurate.",
-      tip: "Weights must total exactly 100%.",
       minVersion: 2,
     },
     {
@@ -622,7 +611,8 @@ export function getTutorialStepsForUser(
   userTutorialVersion = 0,
   isCompleted = false
 ): TutorialStep[] {
-  const allRoleSteps = ROLE_TUTORIAL_STEPS[role] || [];
+  const normalizedRole = role === "team_lead" ? "employee" : role;
+  const allRoleSteps = ROLE_TUTORIAL_STEPS[normalizedRole] || [];
   if (isCompleted) {
     // Existing user mini-tour: only show steps added in newer versions when feature is on
     if (FEATURES.KPI && userTutorialVersion < TUTORIAL_VERSION) {

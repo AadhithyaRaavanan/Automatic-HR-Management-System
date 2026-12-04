@@ -15,7 +15,7 @@ Paths in this table start at the repository root. Within `src/app`, a page uses 
 | Employee directory, teams or EMS | `src/app/employees/`, `src/app/ems/`, `src/features/ems/`, `src/app/api/employees/`, `src/app/api/ems/` | `employee-management-system.test.ts` |
 | Employee invitations or administration | `src/app/admin/`, `src/features/admin/`, `src/app/api/admin/` | `admin-user-routes.test.ts` |
 | Candidate onboarding and HR approval | `src/app/onboarding/`, `src/features/onboarding/`, `src/app/api/onboarding/`, `src/app/api/hr/onboarding/` | `onboarding.test.ts` |
-| Tasks, due dates or recurrence | `src/features/tasks/`, `src/app/tasks/`, `src/app/api/tasks/` | `tasks-due-state.test.ts`, `tests/database/section3-tasks.test.ts` |
+| Tasks, due dates or recurrence | `src/features/tasks/components/tasks-workspace.tsx` (screen and forms), `src/features/tasks/components/task-views.tsx` (board cards and list rows), `src/features/tasks/hooks/use-tasks.ts` (queries and mutations), `src/app/api/tasks/` | `tasks-due-state.test.ts`, `tests/database/section3-tasks.test.ts` |
 | KPI scoring, goals or reviews | `src/features/kpi/compute.ts`, `src/features/kpi/components/`, `src/app/api/kpi/` | `kpi-formulas.test.ts` |
 | Notifications, preferences or reminders | `src/features/notifications/`, `src/app/api/notifications/`, `src/app/api/cron/notifications/` | Follow the emitting feature's test and the relevant delivery check in `docs/MANUAL_TESTING_GUIDE.md`. |
 | Reports or data export | `src/app/reports/` and the owning API, such as `src/app/api/attendance/export/` | `f10-reporting.test.ts` |

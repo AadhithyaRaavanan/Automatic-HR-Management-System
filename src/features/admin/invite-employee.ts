@@ -170,11 +170,11 @@ export async function inviteSingleEmployee(
     };
   }
 
-  if (!/^[A-Za-z\s]{2,60}$/.test(normalizedName)) {
+  if (!/^[A-Za-z\s'-]{2,60}$/.test(normalizedName)) {
     return {
       ok: false,
       status: 400,
-      error: "Validation Error: Full name must only contain alphabet letters and spaces.",
+      error: "Validation Error: Full name must only contain alphabet letters, spaces, hyphens, or apostrophes.",
     };
   }
 
@@ -366,9 +366,10 @@ export async function inviteSingleEmployee(
   const siteUrl = getSiteUrl();
   const inviteRedirectTo = `${siteUrl}/onboarding`;
   let invitedUserId: string;
-  let actionInviteLink = "";
+  const passwordLoginUrl = new URL("/login?redirect=%2Fonboarding", siteUrl).href;
   let createdNewAuthUser = false;
 
+  // Check if user already exists by email in Auth or employees/organization_members BEFORE mutating Auth state
   const { data: linkData, error: linkError } = await supabaseAdmin.auth.admin.generateLink({
     type: "invite",
     email: normalizedEmail,
@@ -386,46 +387,34 @@ export async function inviteSingleEmployee(
 
   if (!linkError && linkData?.user?.id) {
     invitedUserId = linkData.user.id;
-    actionInviteLink = linkData.properties?.action_link || "";
     createdNewAuthUser = true;
-  } else if (preExistingEmployee?.id) {
-    invitedUserId = preExistingEmployee.id;
-    const { data: recoveryData } = await supabaseAdmin.auth.admin.generateLink({
-      type: "magiclink",
-      email: normalizedEmail,
-      options: { redirectTo: inviteRedirectTo },
-    });
-    actionInviteLink = recoveryData?.properties?.action_link || "";
   } else {
-    let foundUser: any = null;
-    let page = 1;
-    const perPage = 100;
-    while (!foundUser) {
-      const { data: listData, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
-        page,
-        perPage,
-      });
-      if (listErr || !listData?.users || listData.users.length === 0) break;
-      foundUser = listData.users.find((u) => u.email?.toLowerCase() === normalizedEmail) || null;
-      if (listData.users.length < perPage) break;
-      page += 1;
-    }
+    if (preExistingEmployee?.id) {
+      invitedUserId = preExistingEmployee.id;
+    } else {
+      let foundUser: any = null;
+      let page = 1;
+      const perPage = 100;
+      while (!foundUser) {
+        const { data: listData, error: listErr } = await supabaseAdmin.auth.admin.listUsers({
+          page,
+          perPage,
+        });
+        if (listErr || !listData?.users || listData.users.length === 0) break;
+        foundUser = listData.users.find((u) => u.email?.toLowerCase() === normalizedEmail) || null;
+        if (listData.users.length < perPage) break;
+        page += 1;
+      }
 
-    if (!foundUser?.id) {
-      return {
-        ok: false,
-        status: 400,
-        error: `Auth invite failed: ${linkError?.message || "Unable to create or locate Supabase Auth user."}`,
-      };
+      if (!foundUser?.id) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Auth invite failed: ${linkError?.message || "Unable to create or locate Supabase Auth user."}`,
+        };
+      }
+      invitedUserId = foundUser.id;
     }
-
-    invitedUserId = foundUser.id;
-    const { data: recoveryData } = await supabaseAdmin.auth.admin.generateLink({
-      type: "magiclink",
-      email: normalizedEmail,
-      options: { redirectTo: inviteRedirectTo },
-    });
-    actionInviteLink = recoveryData?.properties?.action_link || "";
   }
 
   const rollbackNewlyCreatedAuthUser = async () => {
@@ -437,7 +426,10 @@ export async function inviteSingleEmployee(
       await (supabaseAdmin.from("employees") as any).delete().eq("id", invitedUserId);
     } catch {}
     try {
-      await (supabaseAdmin.from("organization_members") as any).delete().eq("user_id", invitedUserId);
+      await (supabaseAdmin.from("organization_members") as any)
+        .delete()
+        .eq("user_id", invitedUserId)
+        .eq("organization_id", context.organizationId);
     } catch {}
     try {
       await (supabaseAdmin.from("user_roles") as any).delete().eq("user_id", invitedUserId);
@@ -449,14 +441,64 @@ export async function inviteSingleEmployee(
     }
   };
 
-  if (actionInviteLink) {
-    try {
-      const parsedUrl = new URL(actionInviteLink);
-      parsedUrl.searchParams.set("redirect_to", inviteRedirectTo);
-      actionInviteLink = parsedUrl.toString().replace(/https?:\/\/localhost(:\d+)?/gi, "https://pulse.zenxea.com");
-    } catch {
-      actionInviteLink = actionInviteLink.replace(/https?:\/\/localhost(:\d+)?/gi, "https://pulse.zenxea.com");
-    }
+  // Verify cross-tenant boundaries BEFORE generating a magic link or updating Auth credentials/metadata
+  const { data: otherMembers, error: exMemErr } = await supabaseAdmin
+    .from("organization_members")
+    .select("id, organization_id, role, status")
+    .eq("user_id", invitedUserId);
+
+  const hasOrgMembersTable = !exMemErr || !isMissingRelationError(exMemErr);
+
+  if (exMemErr && !isMissingRelationError(exMemErr)) {
+    await rollbackNewlyCreatedAuthUser();
+    return {
+      ok: false,
+      status: 500,
+      error: `Failed to verify organization membership: ${exMemErr.message}`,
+    };
+  }
+
+  const conflictingMembership = (otherMembers || []).find(
+    (m: any) => m.organization_id && m.organization_id !== context.organizationId
+  );
+  if (conflictingMembership) {
+    await rollbackNewlyCreatedAuthUser();
+    return {
+      ok: false,
+      status: 409,
+      error: "Conflict: User already belongs to another organization.",
+    };
+  }
+
+  const existingSameOrgMember =
+    (otherMembers || []).find(
+      (m: any) => m.organization_id === context.organizationId
+    ) || null;
+
+  let existingEmployeeOrgId: string | null = null;
+  const existingEmpCheck = await supabaseAdmin
+    .from("employees")
+    .select("organization_id")
+    .eq("id", invitedUserId)
+    .maybeSingle();
+
+  if (existingEmpCheck.error && !isMissingColumnOrRelError(existingEmpCheck.error)) {
+    await rollbackNewlyCreatedAuthUser();
+    return {
+      ok: false,
+      status: 500,
+      error: `Failed to verify employee uniqueness: ${existingEmpCheck.error.message}`,
+    };
+  }
+  existingEmployeeOrgId = (existingEmpCheck.data as any)?.organization_id || null;
+
+  if (existingEmployeeOrgId && existingEmployeeOrgId !== context.organizationId) {
+    await rollbackNewlyCreatedAuthUser();
+    return {
+      ok: false,
+      status: 409,
+      error: "Conflict: Employee record already belongs to another organization.",
+    };
   }
 
   // Generate and set temporary password + metadata (including app_metadata.user_role) on user account
@@ -467,7 +509,7 @@ export async function inviteSingleEmployee(
       email_confirm: true,
       app_metadata: {
         user_role: role,
-        onboarding_approved: true,
+        onboarding_approved: false,
       },
       user_metadata: {
         full_name: normalizedName,
@@ -493,66 +535,6 @@ export async function inviteSingleEmployee(
       ok: false,
       status: 500,
       error: `Failed to initialize Auth credentials: ${pwdUpdateErr?.message || String(pwdUpdateErr)}`,
-    };
-  }
-
-  // Check cross-tenant uniqueness across organization_members (when table exists) and employees
-  const { data: existingMembers, error: exMemErr } = await (supabaseAdmin
-    .from("organization_members") as any)
-    .select("*")
-    .eq("user_id", invitedUserId);
-
-  const hasOrgMembersTable = !exMemErr || !isMissingRelationError(exMemErr);
-
-  if (exMemErr && !isMissingRelationError(exMemErr)) {
-    await rollbackNewlyCreatedAuthUser();
-    return {
-      ok: false,
-      status: 500,
-      error: `Failed to verify organization membership: ${exMemErr.message}`,
-    };
-  }
-
-  const existingMemberList = Array.isArray(existingMembers) ? existingMembers : [];
-  const crossTenantMember = existingMemberList.find(
-    (m: any) => m?.organization_id && m.organization_id !== context.organizationId
-  );
-
-  if (crossTenantMember) {
-    return {
-      ok: false,
-      status: 409,
-      error: "Conflict: User already belongs to another organization.",
-    };
-  }
-
-  const existingSameOrgMember =
-    existingMemberList.find((m: any) => m?.organization_id === context.organizationId) ||
-    existingMemberList[0] ||
-    null;
-
-  let existingEmployeeOrgId: string | null = null;
-  const existingEmpCheck = await supabaseAdmin
-    .from("employees")
-    .select("organization_id")
-    .eq("id", invitedUserId)
-    .maybeSingle();
-
-  if (existingEmpCheck.error && !isMissingColumnOrRelError(existingEmpCheck.error)) {
-    await rollbackNewlyCreatedAuthUser();
-    return {
-      ok: false,
-      status: 500,
-      error: `Failed to verify employee uniqueness: ${existingEmpCheck.error.message}`,
-    };
-  }
-  existingEmployeeOrgId = (existingEmpCheck.data as any)?.organization_id || null;
-
-  if (existingEmployeeOrgId && existingEmployeeOrgId !== context.organizationId) {
-    return {
-      ok: false,
-      status: 409,
-      error: "Conflict: Employee record already belongs to another organization.",
     };
   }
 
@@ -811,10 +793,11 @@ export async function inviteSingleEmployee(
     };
   }
 
-  // 3. Ensure draft onboarding profile exists when onboarding_profiles table is present
+  // 3. Ensure org-scoped draft onboarding profile exists when onboarding_profiles table is present
   let { data: existingOnb, error: onbSelectErr } = await (supabaseAdmin as any)
     .from("onboarding_profiles")
     .select("id, status, education_details")
+    .eq("organization_id", context.organizationId)
     .eq("user_id", invitedUserId)
     .maybeSingle();
 
@@ -838,12 +821,13 @@ export async function inviteSingleEmployee(
     };
 
     const mutableOnbPayload: Record<string, any> = {
+      organization_id: context.organizationId,
       user_id: invitedUserId,
       full_name: normalizedName,
       personal_email: normalizedEmail,
       phone: normalizedPhone,
       status: existingOnb?.status && existingOnb.status !== "draft" ? existingOnb.status : "draft",
-      candidate_type: employmentCategory === "intern" ? "INTERN" : "GRADUATE_FRESHER",
+      candidate_type: employmentCategory === "intern" ? "STUDENT_INTERN" : "GRADUATE_FRESHER",
       education_details: mergedEduDetails,
       highest_qualification: "12th Standard",
       has_experience: false,
@@ -867,14 +851,6 @@ export async function inviteSingleEmployee(
         break;
       }
 
-      if (
-        (onbErr.code === "23514" || /check constraint/i.test(String(onbErr.message || ""))) &&
-        mutableOnbPayload.candidate_type === "INTERN"
-      ) {
-        mutableOnbPayload.candidate_type = "STUDENT_INTERN";
-        continue;
-      }
-
       if (isMissingColumnOrRelError(onbErr)) {
         const missingCol = extractMissingColumnName(onbErr);
         if (missingCol && missingCol in mutableOnbPayload && missingCol !== "user_id") {
@@ -894,6 +870,19 @@ export async function inviteSingleEmployee(
       break;
     }
 
+    if (onbErr && isMissingColumnOrRelError(onbErr)) {
+      const { organization_id: _omitOrg, ...fallbackOnbPayload } = mutableOnbPayload;
+      const fallbackRes = existingOnb?.id
+        ? await (supabaseAdmin as any)
+            .from("onboarding_profiles")
+            .update(fallbackOnbPayload)
+            .eq("id", existingOnb.id)
+        : await (supabaseAdmin as any)
+            .from("onboarding_profiles")
+            .insert(fallbackOnbPayload);
+      onbErr = fallbackRes.error;
+    }
+
     if (onbErr && !isMissingRelationError(onbErr)) {
       await rollbackNewlyCreatedAuthUser();
       return {
@@ -911,11 +900,11 @@ export async function inviteSingleEmployee(
     role,
     jobTitle: resolvedJobTitleName,
     departmentName: resolvedDepartmentName,
-    inviteLink: actionInviteLink,
+    inviteLink: passwordLoginUrl,
     temporaryPassword: tempPassword,
     shiftStartTime: startVal.slice(0, 5),
     shiftEndTime: endVal.slice(0, 5),
-    loginUrl: `${siteUrl}/login`,
+    loginUrl: passwordLoginUrl,
   });
 
   // 5. Write audit row (best-effort; falls back cleanly if audit_logs lacks organization_id)
@@ -964,7 +953,7 @@ export async function inviteSingleEmployee(
       employment_category: employmentCategory,
       role,
     },
-    inviteLink: actionInviteLink,
+    inviteLink: passwordLoginUrl,
     temporaryPassword: tempPassword,
     emailSent: emailResult.success,
     message: emailResult.success

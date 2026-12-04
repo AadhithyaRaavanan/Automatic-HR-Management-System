@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
-import { requireApprovedUser } from "@/features/auth/require-approved-user";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
-import { resolveUserOrganizationId } from "@/features/ems/teams-store";
+import { verifyTargetEmployeeInOrg } from "@/features/auth/tenant-context";
 
 export const dynamic = "force-dynamic";
 
 function resolveClient(): any {
   return (typeof getAdminClient === "function" ? getAdminClient() : supabaseAdmin) as any;
 }
-
 function calculateEndDate(startDateStr: string | null | undefined, months = 3): string {
   try {
     const d = startDateStr ? new Date(startDateStr) : new Date();
@@ -19,7 +17,6 @@ function calculateEndDate(startDateStr: string | null | undefined, months = 3): 
     return "Ongoing";
   }
 }
-
 async function fetchOrganizationDepartments(adminClient: any, orgId: string) {
   try {
     let deptRes = await adminClient
@@ -51,17 +48,12 @@ async function fetchOrganizationDepartments(adminClient: any, orgId: string) {
 }
 
 export async function GET(request: NextRequest) {
-  const approvedCheck = await requireApprovedUser(request);
-  if ("response" in approvedCheck) {
-    return approvedCheck.response;
+  const authResult = await verifyAdminRouteCaller(request, ["admin", "hr", "manager"]);
+  if ("response" in authResult) {
+    return authResult.response;
   }
-
+  const orgId = authResult.context.organizationId;
   const adminClient = resolveClient();
-  const orgId = await resolveUserOrganizationId(
-    adminClient,
-    approvedCheck.user,
-    approvedCheck.employee
-  );
 
   try {
     const departments = await fetchOrganizationDepartments(adminClient, orgId);
@@ -147,8 +139,8 @@ export async function GET(request: NextRequest) {
         `)
         .eq("organization_id", orgId);
 
-      if (approvedCheck.role === "manager") {
-        query = query.eq("manager_id", approvedCheck.userId);
+      if (authResult.context.role === "manager") {
+        query = query.eq("manager_id", authResult.context.userId);
       }
       return query;
     };
@@ -244,33 +236,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Missing required internship dates" }, { status: 400 });
     }
 
-    const { data: targetEmp } = await adminClient
-      .from("employees")
-      .select("id")
-      .eq("id", employeeId)
-      .eq("organization_id", orgId)
-      .maybeSingle();
-
-    if (!targetEmp) {
-      return NextResponse.json(
-        { error: "Forbidden: Employee does not belong to your organization." },
-        { status: 403 }
-      );
+    const empCheck = await verifyTargetEmployeeInOrg(authResult.context, employeeId, { allowSelf: false });
+    if (!empCheck.allowed) {
+      return NextResponse.json({ error: "Forbidden: Employee does not belong to your organization." }, { status: 403 });
     }
-
     if (mentorId) {
-      const { data: targetMentor } = await adminClient
-        .from("employees")
-        .select("id")
-        .eq("id", mentorId)
-        .eq("organization_id", orgId)
-        .maybeSingle();
-
-      if (!targetMentor) {
-        return NextResponse.json(
-          { error: "Forbidden: Mentor does not belong to your organization." },
-          { status: 403 }
-        );
+      const mentorCheck = await verifyTargetEmployeeInOrg(authResult.context, mentorId, { allowSelf: true });
+      if (!mentorCheck.allowed) {
+        return NextResponse.json({ error: "Forbidden: Mentor does not belong to your organization." }, { status: 403 });
       }
     }
 

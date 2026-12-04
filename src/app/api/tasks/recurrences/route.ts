@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
-import { getAdminClient } from "@/lib/supabase/admin";
+import { getAdminClient, supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
 
@@ -11,12 +11,8 @@ export async function GET(request: NextRequest) {
       return authResult.response;
     }
 
-    const { employee, user } = authResult;
-    const adminClient = getAdminClient() as any;
-    const orgId =
-      employee?.organization_id ||
-      (user?.app_metadata as any)?.organization_id ||
-      (user?.user_metadata as any)?.organization_id;
+    const { organizationId: orgId } = authResult;
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     if (!orgId) return NextResponse.json({ recurrences: [] });
 
     const { data, error } = await adminClient
@@ -45,12 +41,11 @@ export async function POST(request: NextRequest) {
       return authResult.response;
     }
 
-    const { employee, user } = authResult;
-    const adminClient = getAdminClient() as any;
-    const orgId =
-      employee?.organization_id ||
-      (user?.app_metadata as any)?.organization_id ||
-      (user?.user_metadata as any)?.organization_id;
+    const { user, organizationId: orgId } = authResult;
+    if (!orgId) {
+      return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
+    }
+    const adminClient = (getAdminClient() || supabaseAdmin) as any;
     const body = await request.json().catch(() => ({}));
 
     const {

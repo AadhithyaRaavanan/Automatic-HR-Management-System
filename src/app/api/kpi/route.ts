@@ -3,8 +3,11 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { FEATURES } from "@/lib/features";
-import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
+import {
+  getKpiCallerContext,
+  normalizeKpiRole,
+  verifyEmployeeAccess,
+} from "@/features/kpi/auth-helper";
 import { computeKpi, KpiComputeResult } from "@/features/kpi/compute";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getKolkataPresetDates, pad2 } from "@/features/kpi/date-helper";
@@ -14,10 +17,6 @@ export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
 export async function GET(request: NextRequest) {
-  if (!FEATURES.KPI) {
-    return NextResponse.json({ error: "KPI feature disabled" }, { status: 404 });
-  }
-
   const { caller, errorResponse } = await getKpiCallerContext(request);
   if (errorResponse) return errorResponse;
   if (!caller) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -51,17 +50,28 @@ export async function GET(request: NextRequest) {
   const prevFrom = `${prevFromDate.getUTCFullYear()}-${pad2(prevFromDate.getUTCMonth() + 1)}-${pad2(prevFromDate.getUTCDate())}`;
 
   // Target employee info
-  const { data: targetEmp } = await (supabaseAdmin.from("employees") as any)
-    .select("id, full_name, email, department_id, job_title_id, status")
+  let targetEmp: any = null;
+  const empSelectRes = await (supabaseAdmin.from("employees") as any)
+    .select("id, full_name, email, department_id, job_title_id, status, employment_category, organization_id")
     .eq("id", targetEmployeeId)
     .maybeSingle();
+  if (empSelectRes.error && /column .* does not exist/i.test(empSelectRes.error.message || "")) {
+    const fallbackEmp = await (supabaseAdmin.from("employees") as any)
+      .select("id, full_name, email, department_id, job_title_id, status, organization_id")
+      .eq("id", targetEmployeeId)
+      .maybeSingle();
+    targetEmp = fallbackEmp.data;
+  } else {
+    targetEmp = empSelectRes.data;
+  }
 
-  const effectiveEmpType = employeeType || "full_time";
+  const effectiveOrgId = targetEmp?.organization_id || caller.organizationId || undefined;
+  const effectiveEmpType = employeeType || targetEmp?.employment_category || "full_time";
 
   // Compute current and previous period KPI
   const [currentKpi, previousKpi] = await Promise.all([
-    computeKpi(targetEmployeeId, from, to, effectiveEmpType),
-    computeKpi(targetEmployeeId, prevFrom, prevTo, effectiveEmpType),
+    computeKpi(targetEmployeeId, from, to, effectiveEmpType, effectiveOrgId),
+    computeKpi(targetEmployeeId, prevFrom, prevTo, effectiveEmpType, effectiveOrgId),
   ]);
 
   // If manager/HR/admin: calculate scoped employees and team average
@@ -70,8 +80,12 @@ export async function GET(request: NextRequest) {
 
   if (caller.role !== "employee") {
     let empQuery = (supabaseAdmin.from("employees") as any)
-      .select("id, full_name, email, department_id, manager_id")
+      .select("id, full_name, email, department_id, manager_id, employment_category")
       .eq("status", "active");
+
+    if (caller.organizationId) {
+      empQuery = empQuery.eq("organization_id", caller.organizationId);
+    }
 
     if (caller.role === "manager") {
       if (caller.departmentId) {
@@ -81,18 +95,33 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    if (deptFilter && (caller.role === "admin" || caller.role === "hr")) {
+    if (deptFilter && deptFilter !== "all" && (caller.role === "admin" || caller.role === "hr")) {
       empQuery = empQuery.eq("department_id", deptFilter);
     }
 
     const { data: empList } = await empQuery.order("full_name");
-    scopedEmployees = empList || [];
+    const roleMap = new Map<string, string>();
+    if (caller.organizationId) {
+      try {
+        const { data: members } = await (supabaseAdmin.from("organization_members") as any)
+          .select("user_id, role")
+          .eq("organization_id", caller.organizationId)
+          .eq("status", "active");
+        for (const m of members || []) {
+          if (m?.user_id && m?.role) roleMap.set(m.user_id, normalizeKpiRole(m.role));
+        }
+      } catch {}
+    }
+    scopedEmployees = (empList || []).map((e: any) => ({
+      ...e,
+      role: roleMap.get(e.id) || normalizeKpiRole(e.role),
+    }));
 
     // Compute team average for up to 10 sample peers to avoid heavy load
     const samplePeers = scopedEmployees.slice(0, 10);
     if (samplePeers.length > 0) {
       const peerKpis = await Promise.all(
-        samplePeers.map((p) => computeKpi(p.id, from, to))
+        samplePeers.map((p: any) => computeKpi(p.id, from, to, p.employment_category || undefined, caller.organizationId))
       );
       const validScores = peerKpis.map((k) => k.overallScore).filter((s): s is number => s != null);
       const validOnTime = peerKpis.map((k) => k.metrics.on_time_check_in_rate.value).filter((s): s is number => s != null);
@@ -106,10 +135,13 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Trend vs previous period
+  // Trend vs previous period (only when both periods have data & comparable non-unavailable status)
   const trend = {
     overallScore:
-      currentKpi.overallScore != null && previousKpi.overallScore != null
+      currentKpi.dataStatus === "ok" &&
+      previousKpi.dataStatus === "ok" &&
+      currentKpi.overallScore != null &&
+      previousKpi.overallScore != null
         ? currentKpi.overallScore - previousKpi.overallScore
         : null,
   };

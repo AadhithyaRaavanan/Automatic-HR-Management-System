@@ -2,10 +2,10 @@ import * as React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 const {
-  mockRequireApprovedUser,
+  mockVerifyAdminRouteCaller,
   mockGetSupabaseAdminConfigError,
   mockAdminFrom,
   mockSupabaseRpc,
@@ -14,7 +14,7 @@ const {
   mockToastSuccess,
   mockToastError,
 } = vi.hoisted(() => ({
-  mockRequireApprovedUser: vi.fn(),
+  mockVerifyAdminRouteCaller: vi.fn(),
   mockGetSupabaseAdminConfigError: vi.fn(),
   mockAdminFrom: vi.fn(),
   mockSupabaseRpc: vi.fn(),
@@ -30,8 +30,8 @@ vi.mock("next/cache", () => ({
   revalidatePath: (...args: any[]) => mockRevalidatePath(...args),
 }));
 
-vi.mock("@/features/auth/require-approved-user", () => ({
-  requireApprovedUser: (...args: any[]) => mockRequireApprovedUser(...args),
+vi.mock("@/features/auth/admin-guard", () => ({
+  verifyAdminRouteCaller: (...args: any[]) => mockVerifyAdminRouteCaller(...args),
 }));
 
 vi.mock("@/lib/supabase/admin-config", () => ({
@@ -195,10 +195,22 @@ describe("Project deletion fallback on /tasks", () => {
   });
 
   it("DELETE /api/tasks/projects/[id] cleans task/recurrence dependents, deletes project and tasks, and revalidates", async () => {
-    mockRequireApprovedUser.mockResolvedValue({
-      user: { id: "admin-1", app_metadata: { user_role: "admin" }, user_metadata: {} },
-      role: "admin",
-      userId: "admin-1",
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      context: {
+        userId: "admin-1",
+        organizationId: "org-1",
+        role: "admin",
+        aal: "aal2",
+      },
+      supabase: {
+        rpc: vi.fn().mockResolvedValue({
+          data: null,
+          error: {
+            code: "PGRST202",
+            message: "Could not find the function public.delete_project(p_project_id) in the schema cache",
+          },
+        }),
+      },
     });
 
     const { deletedTables, updatedTables, auditInserts } = buildMockProjectDb();
@@ -226,10 +238,11 @@ describe("Project deletion fallback on /tasks", () => {
   });
 
   it("DELETE /api/tasks/projects/[id] rejects regular non-creator employee with 403", async () => {
-    mockRequireApprovedUser.mockResolvedValue({
-      user: { id: "emp-99", app_metadata: {}, user_metadata: {} },
-      role: "employee",
-      userId: "emp-99",
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      response: NextResponse.json(
+        { error: "Forbidden: You do not have permission to delete this project." },
+        { status: 403 }
+      ),
     });
 
     buildMockProjectDb({

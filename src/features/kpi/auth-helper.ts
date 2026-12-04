@@ -1,11 +1,12 @@
 // ============================================================================
 // KPI Server API Authentication & Scoping Helper
+// Unified on resolveTenantCaller + strict organization isolation.
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@supabase/ssr";
-import { Database } from "@/types/database.types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
+import { resolveTenantCaller } from "@/features/auth/tenant-context";
+import { isKpiEnabledForUser } from "@/lib/features";
 
 export interface CallerContext {
   userId: string;
@@ -15,161 +16,39 @@ export interface CallerContext {
   organizationId: string;
 }
 
-function normalizeKpiRole(raw?: unknown): CallerContext["role"] | null {
-  if (typeof raw !== "string") return null;
-  const cleaned = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
-  if (cleaned === "superadmin" || cleaned === "admin") return "admin";
-  if (cleaned === "hr") return "hr";
-  if (cleaned === "manager" || cleaned === "teamlead") return "manager";
-  if (cleaned === "employee") return "employee";
-  return null;
-}
-
 export async function getKpiCallerContext(
   request: NextRequest
 ): Promise<{ caller: CallerContext | null; errorResponse: NextResponse | null }> {
   try {
-    let response = NextResponse.next();
-    const supabase = createServerClient<Database>(
-      process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dummy-project.supabase.co",
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "dummy-anon-key",
-      {
-        cookies: {
-          getAll() {
-            return request.cookies.getAll();
-          },
-          setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
-            cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-            response = NextResponse.next();
-            cookiesToSet.forEach(({ name, value, options }) =>
-              response.cookies.set(name, value, options)
-            );
-          },
-        },
-      }
-    );
+    const result = await resolveTenantCaller(request, {
+      skipOnboardingCheck: false,
+      requireAal2ForPrivileged: false,
+    });
 
-    // 1. Bearer Token Auth first
-    const authHeader = request.headers.get("Authorization");
-    let user = null;
-    if (authHeader?.startsWith("Bearer ")) {
-      const token = authHeader.substring(7);
-      const { data: tokenUser } = await supabaseAdmin.auth.getUser(token);
-      user = tokenUser?.user || null;
+    if ("response" in result) {
+      return { caller: null, errorResponse: result.response };
     }
 
-    // 2. Fallback to session cookie
-    if (!user) {
-      const { data: cookieUser } = await supabase.auth.getUser();
-      user = cookieUser?.user || null;
-    }
-
-    if (!user) {
+    if (!isKpiEnabledForUser(result.context.email)) {
       return {
         caller: null,
-        errorResponse: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+        errorResponse: NextResponse.json({ error: "KPI feature disabled" }, { status: 404 }),
       };
     }
 
-    // Fetch caller employee & organization/role details safely (ignoring missing optional columns/tables)
-    let empData: any = null;
-    for (const client of [supabaseAdmin as any, supabase as any]) {
-      try {
-        const res = await client
-          .from("employees")
-          .select("*")
-          .eq("id", user.id)
-          .maybeSingle();
-        if (!res?.error && res?.data) {
-          empData = res.data;
-          break;
-        }
-      } catch {}
-    }
+    const mappedRole =
+      result.context.role === "team_lead" ? "manager" : (result.context.role as CallerContext["role"]);
 
-    let memberRole: CallerContext["role"] | null = null;
-    let memberOrgId = "";
-    try {
-      const memberRes = await (supabaseAdmin.from("organization_members") as any)
-        .select("role, organization_id, status")
-        .eq("user_id", user.id)
-        .eq("status", "active")
-        .maybeSingle();
-      if (!memberRes?.error && memberRes?.data) {
-        memberRole = normalizeKpiRole(memberRes.data.role);
-        memberOrgId = memberRes.data.organization_id || "";
-      }
-    } catch {}
-
-    if (!memberRole) {
-      try {
-        const userRoleRes = await (supabaseAdmin.from("user_roles") as any)
-          .select("role")
-          .eq("user_id", user.id)
-          .maybeSingle();
-        if (!userRoleRes?.error && userRoleRes?.data?.role) {
-          memberRole = normalizeKpiRole(userRoleRes.data.role);
-        }
-      } catch {}
-    }
-
-    const metaRole =
-      normalizeKpiRole(user.app_metadata?.user_role) ||
-      normalizeKpiRole(user.app_metadata?.role) ||
-      normalizeKpiRole(user.user_metadata?.user_role) ||
-      normalizeKpiRole(user.user_metadata?.role) ||
-      normalizeKpiRole(empData?.role);
-
-    const role: CallerContext["role"] = memberRole || metaRole || "employee";
-    const orgId = memberOrgId || empData?.organization_id || "";
-
-    // Onboarding Gate: Admin and HR retain access; active employees are permitted cleanly
-    if (role !== "admin" && role !== "hr") {
-      const isClaimApproved = user.app_metadata?.onboarding_approved === true;
-      const isActiveEmployee = String(empData?.status || "").toLowerCase() === "active";
-      if (!isClaimApproved && !isActiveEmployee) {
-        const { data: onbProf, error: onbErr } = await (supabaseAdmin as any)
-          .from("onboarding_profiles")
-          .select("status")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-        const onbMissingOrRestricted = Boolean(
-          onbErr &&
-            (onbErr.code === "PGRST205" ||
-              onbErr.code === "42P01" ||
-              onbErr.code === "42501" ||
-              /permission denied|does not exist|schema cache|could not find the table/i.test(
-                onbErr.message || ""
-              ))
-        );
-
-        const isDbApproved = onbProf?.status === "approved";
-
-        if (!isDbApproved && !onbMissingOrRestricted) {
-          return {
-            caller: null,
-            errorResponse: NextResponse.json(
-              {
-                error: "Onboarding not approved. Wait until approval.",
-                code: "ONBOARDING_NOT_APPROVED",
-              },
-              { status: 403 }
-            ),
-          };
-        }
-      }
-    }
-
-    const caller: CallerContext = {
-      userId: user.id,
-      email: user.email || "",
-      role,
-      departmentId: empData?.department_id || null,
-      organizationId: orgId,
+    return {
+      caller: {
+        userId: result.context.userId,
+        email: result.context.email,
+        role: mappedRole,
+        departmentId: result.context.departmentId,
+        organizationId: result.context.organizationId,
+      },
+      errorResponse: null,
     };
-
-    return { caller, errorResponse: null };
   } catch {
     return {
       caller: null,
@@ -182,32 +61,176 @@ export async function verifyEmployeeAccess(
   caller: CallerContext,
   targetEmployeeId: string
 ): Promise<boolean> {
-  // Employee can only access themselves
-  if (caller.role === "employee") {
-    return caller.userId === targetEmployeeId;
+  if (!caller.organizationId || !targetEmployeeId) {
+    return false;
   }
 
-  // Admin and HR have org-wide access
+  if (caller.userId === targetEmployeeId) {
+    return true;
+  }
+
+  if (caller.role === "employee") {
+    return false;
+  }
+
+  // Strictly enforce organization isolation for every non-self access (including admin & HR)
+  const { data: targetEmp } = await (supabaseAdmin.from("employees") as any)
+    .select("id, manager_id, department_id, organization_id")
+    .eq("id", targetEmployeeId)
+    .maybeSingle();
+
+  if (!targetEmp || targetEmp.organization_id !== caller.organizationId) {
+    return false;
+  }
+
   if (caller.role === "admin" || caller.role === "hr") {
     return true;
   }
 
-  // Manager: self, direct reports, or same department
   if (caller.role === "manager") {
-    if (caller.userId === targetEmployeeId) return true;
-
-    const { data: targetEmp } = await (supabaseAdmin.from("employees") as any)
-      .select("id, manager_id, department_id")
-      .eq("id", targetEmployeeId)
-      .maybeSingle();
-
-    if (!targetEmp) return false;
-
     if (targetEmp.manager_id === caller.userId) return true;
     if (caller.departmentId && targetEmp.department_id === caller.departmentId) return true;
-
     return false;
   }
 
   return false;
+}
+
+export type KpiNormalizedRole = "employee" | "manager" | "hr" | "admin";
+
+export function normalizeKpiRole(rawRole: string | null | undefined): KpiNormalizedRole {
+  const r = String(rawRole || "employee").toLowerCase();
+  if (r === "admin" || r === "hr" || r === "manager") return r;
+  return "employee";
+}
+
+export async function resolveTargetKpiRole(
+  targetEmployeeId: string,
+  organizationId: string | null
+): Promise<KpiNormalizedRole> {
+  if (organizationId) {
+    try {
+      const { data: member } = await (supabaseAdmin.from("organization_members") as any)
+        .select("role")
+        .eq("organization_id", organizationId)
+        .eq("user_id", targetEmployeeId)
+        .eq("status", "active")
+        .maybeSingle();
+      if (member?.role) {
+        return normalizeKpiRole(member.role);
+      }
+    } catch {}
+  }
+
+  try {
+    const { data: emp } = await (supabaseAdmin.from("employees") as any)
+      .select("role")
+      .eq("id", targetEmployeeId)
+      .maybeSingle();
+    if (emp?.role) {
+      return normalizeKpiRole(emp.role);
+    }
+  } catch {}
+
+  return "employee";
+}
+
+/**
+ * Who can write a performance review for whom:
+ * - Admin: everyone (except self-review via this endpoint)
+ * - HR: everyone except Admin (can review employees, managers, and other HRs)
+ * - Manager: only employees (within their scope)
+ * - Employee: nobody
+ */
+export async function canWriteReviewForTarget(
+  caller: CallerContext,
+  targetEmployeeId: string
+): Promise<{ allowed: boolean; targetRole: KpiNormalizedRole; reason?: string }> {
+  if (caller.role === "employee") {
+    return {
+      allowed: false,
+      targetRole: "employee",
+      reason: "Forbidden: Employees cannot write performance reviews.",
+    };
+  }
+
+  if (caller.userId === targetEmployeeId) {
+    return {
+      allowed: false,
+      targetRole: caller.role,
+      reason: "Self-review is not permitted here. Use Write self-review instead.",
+    };
+  }
+
+  const inScope = await verifyEmployeeAccess(caller, targetEmployeeId);
+  if (!inScope) {
+    return {
+      allowed: false,
+      targetRole: "employee",
+      reason: "Forbidden: Employee is outside your review scope.",
+    };
+  }
+
+  const targetRole = await resolveTargetKpiRole(targetEmployeeId, caller.organizationId);
+
+  if (caller.role === "admin") {
+    return { allowed: true, targetRole };
+  }
+
+  if (caller.role === "hr") {
+    if (targetRole === "admin") {
+      return {
+        allowed: false,
+        targetRole,
+        reason: "Forbidden: HR cannot write performance reviews for Admins.",
+      };
+    }
+    return { allowed: true, targetRole };
+  }
+
+  if (caller.role === "manager") {
+    if (targetRole !== "employee") {
+      return {
+        allowed: false,
+        targetRole,
+        reason: "Forbidden: Managers can only write performance reviews for employees.",
+      };
+    }
+    return { allowed: true, targetRole };
+  }
+
+  return { allowed: false, targetRole, reason: "Forbidden" };
+}
+
+/**
+ * Self-review visibility hierarchy:
+ * - Own self-review: always visible to self
+ * - Employee's self-review: visible to self, Manager (in scope), HR, Admin (not other employees)
+ * - Manager's self-review: visible to self, HR, Admin (not other managers or employees)
+ * - HR's self-review: visible to self, Admin (not other HRs, managers, or employees)
+ * - Admin's self-review: visible only to Admins
+ */
+export async function canViewSelfReviewOfTarget(
+  caller: CallerContext,
+  targetEmployeeId: string
+): Promise<boolean> {
+  if (caller.userId === targetEmployeeId) return true;
+  if (caller.role === "employee") return false;
+
+  const inScope = await verifyEmployeeAccess(caller, targetEmployeeId);
+  if (!inScope) return false;
+
+  const targetRole = await resolveTargetKpiRole(targetEmployeeId, caller.organizationId);
+
+  if (targetRole === "employee") {
+    return caller.role === "manager" || caller.role === "hr" || caller.role === "admin";
+  }
+  if (targetRole === "manager") {
+    return caller.role === "hr" || caller.role === "admin";
+  }
+  if (targetRole === "hr") {
+    return caller.role === "admin";
+  }
+  // targetRole === "admin"
+  return caller.role === "admin";
 }

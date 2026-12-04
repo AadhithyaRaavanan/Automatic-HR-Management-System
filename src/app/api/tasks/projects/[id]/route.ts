@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
-import { requireApprovedUser } from "@/features/auth/require-approved-user";
+import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { getSupabaseAdminConfigError } from "@/lib/supabase/admin-config";
 
@@ -34,62 +34,40 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> | { id: string } }
 ) {
   try {
-    const authResult = await requireApprovedUser(request);
+    const authResult = await verifyAdminRouteCaller(request, ["admin"]);
     if ("response" in authResult) {
       return authResult.response;
+    }
+
+    const { organizationId: orgId, userId } = authResult.context;
+    const { id } = await params;
+
+    if (!id || typeof id !== "string") {
+      return NextResponse.json({ error: "Project ID is required." }, { status: 400 });
+    }
+
+    const { data, error } = await (authResult.supabase as any).rpc("delete_project", { p_project_id: id });
+    if (!error) {
+      return NextResponse.json(data);
+    }
+
+    const errMsg = String(error.message || "");
+    const errCode = String(error.code || "").toUpperCase();
+    const isMissingRpc =
+      errCode === "PGRST202" ||
+      errCode === "42883" ||
+      /could not find the function|schema cache|does not exist|delete_project/i.test(errMsg);
+
+    if (!isMissingRpc) {
+      const status = error.code === "42501" ? 403 : error.code === "P0002" ? 404 : error.code === "22P02" ? 400 : 500;
+      return NextResponse.json({ error: error.message }, { status });
     }
 
     const adminConfigError = getSupabaseAdminConfigError();
     if (adminConfigError) {
       return NextResponse.json({ error: adminConfigError }, { status: 500 });
     }
-
-    const { user, employee, role } = authResult;
     const adminClient = getAdminClient() as any;
-
-    const [{ data: memberRows }, { data: empRow }] = await Promise.all([
-      safeDbOp(
-        adminClient
-          .from("organization_members")
-          .select("organization_id, role, status")
-          .eq("user_id", user.id)
-          .eq("status", "active")
-          .limit(1)
-      ),
-      safeDbOp(
-        adminClient
-          .from("employees")
-          .select("organization_id")
-          .eq("id", user.id)
-          .maybeSingle()
-      ),
-    ]);
-
-    const memberRow = Array.isArray(memberRows) ? memberRows[0] : memberRows;
-    const normalizedRole = String(
-      memberRow?.role ||
-        role ||
-        (user?.app_metadata as any)?.user_role ||
-        (user?.user_metadata as any)?.role ||
-        "employee"
-    )
-      .trim()
-      .toLowerCase()
-      .replace(/[\s_-]+/g, "");
-
-    const orgId =
-      memberRow?.organization_id ||
-      empRow?.organization_id ||
-      employee?.organization_id ||
-      (user?.app_metadata as any)?.organization_id ||
-      (user?.user_metadata as any)?.organization_id ||
-      "00000000-0000-0000-0000-000000000001";
-
-    const { id } = await params;
-
-    if (!id || typeof id !== "string") {
-      return NextResponse.json({ error: "Project ID is required." }, { status: 400 });
-    }
 
     let lookupRes = await adminClient
       .from("projects")
@@ -121,8 +99,10 @@ export async function DELETE(
       );
     }
 
-    const isPrivileged = ["admin", "superadmin", "hr", "manager"].includes(normalizedRole);
-    if (!isPrivileged && existing.created_by !== user.id) {
+    const isPrivileged = ["admin", "superadmin", "hr", "manager"].includes(
+      String(authResult.context.role || "").toLowerCase()
+    );
+    if (!isPrivileged && existing.created_by !== userId) {
       return NextResponse.json(
         { error: "Forbidden: You do not have permission to delete this project." },
         { status: 403 }
@@ -237,7 +217,7 @@ export async function DELETE(
     await safeDbOp(
       adminClient.from("audit_logs").insert({
         organization_id: orgId,
-        actor_id: user.id,
+        actor_id: userId,
         action: "PROJECT_DELETED",
         table_name: "projects",
         record_id: id,

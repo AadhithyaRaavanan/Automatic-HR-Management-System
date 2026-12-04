@@ -1,54 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@supabase/ssr";
-import { Database } from "@/types/database.types";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getCandidateStorageFolder } from "@/features/onboarding/storage";
+import { resolveOnboardingCaller } from "@/features/auth/tenant-context";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
-    let response = NextResponse.next();
-    const supabase = createServerClient<Database>(
-      process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dummy-project.supabase.co",
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "dummy-anon-key",
-      {
-        cookies: {
-          getAll() {
-            return request.cookies.getAll();
-          },
-          setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
-            cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-            response = NextResponse.next();
-            cookiesToSet.forEach(({ name, value, options }) =>
-              response.cookies.set(name, value, options)
-            );
-          },
-        },
-      }
-    );
+    const authResult = await resolveOnboardingCaller(request);
+    if ("response" in authResult) {
+      return authResult.response;
+    }
+    const { user, context } = authResult;
 
-    const authHeader = request.headers.get("Authorization");
-    let user = null;
-    if (authHeader?.startsWith("Bearer ")) {
-      const token = authHeader.substring(7);
-      const { data: tokenUser } = await supabaseAdmin.auth.getUser(token);
-      user = tokenUser?.user || null;
-    }
-    if (!user) {
-      const { data: cookieUser } = await supabase.auth.getUser();
-      user = cookieUser?.user || null;
-    }
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    // Check existing onboarding profile
-    const { data: existingProfile } = await (supabaseAdmin as any)
+    // Check existing onboarding profile (scoped to resolved organization)
+    let existingProfQ = (supabaseAdmin as any)
       .from("onboarding_profiles")
-      .select("status")
-      .eq("user_id", user.id)
-      .maybeSingle();
+      .select("status, candidate_type, education_details, emergency_contact_name, emergency_contact_relationship, emergency_contact_phone")
+      .eq("user_id", user.id);
+    if (context.organizationId) {
+      existingProfQ = existingProfQ.eq("organization_id", context.organizationId);
+    }
+    const { data: existingProfile } = await existingProfQ.maybeSingle();
 
     const currentStatus = existingProfile?.status || "NOT_STARTED";
     // If SUBMITTED, UNDER_REVIEW, VERIFIED, or COMPLETED, lock normal draft editing
@@ -111,7 +84,10 @@ export async function POST(request: NextRequest) {
 
     const payloadToSave: Record<string, any> = {
       user_id: user.id,
-      candidate_type: has_experience ? "EXPERIENCED" : "GRADUATE_FRESHER",
+      ...(context.organizationId ? { organization_id: context.organizationId } : {}),
+      candidate_type: existingProfile?.candidate_type === "STUDENT_INTERN" || existingEducation.employment_category === "intern"
+        ? "STUDENT_INTERN"
+        : has_experience ? "EXPERIENCED" : "GRADUATE_FRESHER",
       full_name: resolvedName,
       dob: dob || null,
       gender: gender || null,
@@ -145,7 +121,9 @@ export async function POST(request: NextRequest) {
 
     const { data: savedProfile, error: upsertErr } = await (supabaseAdmin as any)
       .from("onboarding_profiles")
-      .upsert(payloadToSave, { onConflict: "user_id" })
+      .upsert(payloadToSave, {
+        onConflict: context.organizationId ? "organization_id,user_id" : "user_id",
+      })
       .select()
       .maybeSingle();
 
@@ -167,7 +145,11 @@ export async function POST(request: NextRequest) {
       }
       if (Object.keys(empUpdates).length > 0) {
         empUpdates.updated_at = new Date().toISOString();
-        await (supabaseAdmin.from("employees") as any).update(empUpdates).eq("id", user.id);
+        let empUpdQ = (supabaseAdmin.from("employees") as any).update(empUpdates).eq("id", user.id);
+        if (context.organizationId) {
+          empUpdQ = empUpdQ.eq("organization_id", context.organizationId);
+        }
+        await empUpdQ;
       }
     } catch (syncErr) {
       console.warn("[POST /api/onboarding/draft] Sync to employee failed:", syncErr);

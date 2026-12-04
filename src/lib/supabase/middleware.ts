@@ -3,7 +3,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { Database, EmployeeRole } from "@/types/database.types";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { applySecurityHeaders } from "@/lib/security/headers";
-import { FEATURES } from "@/lib/features";
+import {
+  FEATURES,
+  isKpiEnabledForUser,
+  isMfaBypassedForTestUser,
+  isTasksEnabledForUser,
+} from "@/lib/features";
 
 export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
@@ -22,6 +27,10 @@ export async function updateSession(request: NextRequest) {
 
   // 1. Instant Fast-Path for static assets, images, fonts, and public routes that don't need auth checks
   if (
+    pathname === "/auth/confirm" ||
+    pathname === "/auth/callback" ||
+    pathname === "/forgot-password" ||
+    (pathname === "/login" && request.nextUrl.searchParams.has("error")) ||
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api") ||
     pathname === "/favicon.ico" ||
@@ -30,10 +39,8 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Feature flag guards: if feature is disabled, redirect server-side to /dashboard
+  // Feature flag guards (non-user-scoped flags): redirect server-side to /dashboard
   if (
-    (!FEATURES.KPI && (pathname === "/kpi" || pathname.startsWith("/kpi/"))) ||
-    (!FEATURES.TASKS && (pathname === "/tasks" || pathname.startsWith("/tasks/"))) ||
     (!FEATURES.LOCATIONS && (pathname === "/admin/locations" || pathname.startsWith("/admin/locations/"))) ||
     (!FEATURES.SHIFTS && (pathname === "/admin/shifts" || pathname.startsWith("/admin/shifts/"))) ||
     (!FEATURES.AUDITS && (pathname === "/admin/audits" || pathname.startsWith("/admin/audits/")))
@@ -98,10 +105,41 @@ export async function updateSession(request: NextRequest) {
   const isTokenValid = !!claims && (!claims.exp || claims.exp * 1000 > Date.now());
   const aal = claims?.aal || "aal1";
   const userEmail = (claims?.email || "") as string;
+
+  if (
+    (!isKpiEnabledForUser(userEmail) && (pathname === "/kpi" || pathname.startsWith("/kpi/"))) ||
+    (!isTasksEnabledForUser(userEmail) && (pathname === "/tasks" || pathname.startsWith("/tasks/")))
+  ) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/dashboard";
+    return NextResponse.redirect(url);
+  }
+  // Never trust mutable user_metadata for roles; use verified JWT/app_metadata or authoritative DB lookup below
   let userRole = (claims?.user_role ||
-    claims?.app_metadata?.user_role ||
-    claims?.user_metadata?.role ||
-    claims?.user_metadata?.user_role) as EmployeeRole | undefined;
+    claims?.app_metadata?.user_role) as EmployeeRole | undefined;
+  let resolvedOrgId: string | undefined =
+    request.cookies.get("pulse_org_id")?.value ||
+    claims?.organization_id ||
+    claims?.app_metadata?.organization_id;
+
+  if (isTokenValid && claims?.sub) {
+    userRole = undefined;
+    try {
+      const selectedCookieOrg = request.cookies.get("pulse_org_id")?.value;
+      const memberQ = (supabase as any)
+        .from("organization_members")
+        .select("role, organization_id")
+        .eq("user_id", claims.sub)
+        .eq("status", "active");
+      const { data: memRows } = selectedCookieOrg
+        ? await memberQ.eq("organization_id", selectedCookieOrg).limit(1)
+        : await memberQ.limit(2);
+      if (Array.isArray(memRows) && memRows.length === 1 && memRows[0]?.role) {
+        userRole = String(memRows[0].role).toLowerCase() as EmployeeRole;
+        resolvedOrgId = memRows[0].organization_id;
+      }
+    } catch {}
+  }
 
   // In demo mode: if role claim is missing from JWT, resolve dynamically from demo preset email
   if (!userRole && isDemoModeEnabled() && userEmail) {
@@ -157,6 +195,56 @@ export async function updateSession(request: NextRequest) {
     const userMeta = (claims?.user_metadata || {}) as Record<string, any>;
     const userId = (claims?.sub || claims?.id) as string | undefined;
 
+    // 2. Enforce temporary password must-change-password (24h) and monthly password expiry (30 days)
+    const passwordLastChangedAt = userMeta.password_last_changed_at || claims?.password_last_changed_at;
+    const isMonthlyExpired = Boolean(
+      passwordLastChangedAt &&
+      Date.now() - new Date(passwordLastChangedAt).getTime() > 30 * 24 * 60 * 60 * 1000
+    );
+    const mustChangePassword = Boolean(claims?.must_change_password || userMeta.must_change_password) || isMonthlyExpired;
+
+    if (mustChangePassword) {
+      const expiresAt = userMeta.temp_password_expires_at;
+      const createdAt = userMeta.temp_password_created_at;
+      const isExpired =
+        !isMonthlyExpired &&
+        ((expiresAt && new Date(expiresAt).getTime() < Date.now()) ||
+        (createdAt && Date.now() - new Date(createdAt).getTime() > 24 * 60 * 60 * 1000));
+
+      // A verified email session can replace the expired temporary password.
+      // A session established with that password must still use account recovery.
+      const signedInByEmail = Array.isArray(claims?.amr) && claims.amr.some(
+        (entry: { method?: string }) => ["otp", "recovery", "magiclink"].includes(entry?.method || "")
+      );
+      if (isExpired && !signedInByEmail) {
+        if (!pathname.startsWith("/login")) {
+          const url = request.nextUrl.clone();
+          url.pathname = "/login";
+          url.search = "";
+          url.searchParams.set("error", "expired_temp_password");
+          return NextResponse.redirect(url);
+        }
+        return response;
+      }
+
+      if (
+        pathname !== "/settings" &&
+        pathname !== "/mfa-challenge" &&
+        pathname !== "/mfa-setup" &&
+        !pathname.startsWith("/auth") &&
+        !pathname.startsWith("/login") &&
+        !pathname.startsWith("/api")
+      ) {
+        const url = request.nextUrl.clone();
+        url.pathname = "/settings";
+        url.searchParams.set("must_change_password", "true");
+        if (isMonthlyExpired) url.searchParams.set("reason", "monthly_expiry");
+        return NextResponse.redirect(url);
+      }
+    }
+
+    const passwordOrMfaPage = (mustChangePassword && pathname === "/settings") || pathname === "/mfa-challenge" || pathname === "/mfa-setup";
+
     // 1. Onboarding Approval Gate (Enforced before General App Access)
     // ONLY Super Admin is exempt (always ALLOWED). HR, Manager, and Employee must onboard and be approved.
     const isSuperAdmin = userRole === "admin";
@@ -165,55 +253,42 @@ export async function updateSession(request: NextRequest) {
       isSuperAdmin ? "ALLOWED" : "ONBOARDING_REQUIRED";
 
     if (!isSuperAdmin && userId) {
-      // Fast-path: check trusted app_metadata claim
-      if (claims?.app_metadata?.onboarding_approved === true) {
-        isAllowed = true;
-        gateStatus = "ALLOWED";
-      } else {
-        // Fallback: ONE lightweight DB check so a newly approved user is let in without logging out
-        try {
-          const checkClient = process.env.SUPABASE_SERVICE_ROLE_KEY
-            ? createServerClient<Database>(
-                process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-                process.env.SUPABASE_SERVICE_ROLE_KEY,
-                { cookies: { getAll: () => [], setAll: () => {} } }
-              )
-            : supabase;
+      try {
+        const checkClient = process.env.SUPABASE_SERVICE_ROLE_KEY
+          ? createServerClient<Database>(
+              process.env.NEXT_PUBLIC_SUPABASE_URL || "",
+              process.env.SUPABASE_SERVICE_ROLE_KEY,
+              { cookies: { getAll: () => [], setAll: () => {} } }
+            )
+          : supabase;
 
-          const [onbRes, empRes] = await Promise.all([
-            (checkClient as any)
-              .from("onboarding_profiles")
-              .select("status")
-              .eq("user_id", userId)
-              .maybeSingle(),
-            (checkClient as any)
-              .from("employees")
-              .select("status, onboarding_completed")
-              .eq("id", userId)
-              .maybeSingle(),
-          ]);
+        let profileQuery = (checkClient as any).from("onboarding_profiles").select("status").eq("user_id", userId);
+        let employeeQuery = (checkClient as any).from("employees").select("status").eq("id", userId);
+        if (resolvedOrgId) {
+          profileQuery = profileQuery.eq("organization_id", resolvedOrgId);
+          employeeQuery = employeeQuery.eq("organization_id", resolvedOrgId);
+        }
+        const [onbRes, empRes] = await Promise.all([profileQuery.maybeSingle(), employeeQuery.maybeSingle()]);
+        const profStatus = (onbRes.data?.status || "").toLowerCase();
+        const empStatus = (empRes.data?.status || "").toLowerCase();
 
-          const profStatus = (onbRes.data?.status || "").toLowerCase();
-          const empStatus = (empRes.data?.status || "").toLowerCase();
-
-          if (profStatus === "approved" && empStatus === "active") {
-            isAllowed = true;
-            gateStatus = "ALLOWED";
-          } else if (profStatus === "changes_requested" || profStatus === "rejected") {
-            gateStatus = "CHANGES_REQUESTED";
-          } else if (profStatus === "submitted") {
-            gateStatus = "PENDING_APPROVAL";
-          } else {
-            gateStatus = "ONBOARDING_REQUIRED";
-          }
-        } catch {
+        if (profStatus === "approved" && empStatus === "active") {
+          isAllowed = true;
+          gateStatus = "ALLOWED";
+        } else if (profStatus === "changes_requested" || profStatus === "rejected") {
+          gateStatus = "CHANGES_REQUESTED";
+        } else if (profStatus === "submitted") {
+          gateStatus = "PENDING_APPROVAL";
+        } else {
           gateStatus = "ONBOARDING_REQUIRED";
         }
+      } catch {
+        gateStatus = "ONBOARDING_REQUIRED";
       }
     }
 
     // Non-ALLOWED routing enforcement:
-    if (!isAllowed) {
+    if (!isAllowed && !passwordOrMfaPage) {
       const isWhitelisted =
         pathname === "/login" ||
         pathname.startsWith("/login") ||
@@ -232,7 +307,6 @@ export async function updateSession(request: NextRequest) {
         // ONBOARDING_REQUIRED or CHANGES_REQUESTED -> /onboarding
         if (
           pathname !== "/onboarding" &&
-          !pathname.startsWith("/onboarding") &&
           !isWhitelisted
         ) {
           const url = request.nextUrl.clone();
@@ -242,43 +316,6 @@ export async function updateSession(request: NextRequest) {
         }
       }
       return response;
-    }
-
-    // 2. Enforce temporary password must-change-password (24h) and monthly password expiry (30 days)
-    const passwordLastChangedAt = userMeta.password_last_changed_at || claims?.password_last_changed_at;
-    const isMonthlyExpired = Boolean(
-      passwordLastChangedAt &&
-      Date.now() - new Date(passwordLastChangedAt).getTime() > 30 * 24 * 60 * 60 * 1000
-    );
-    const mustChangePassword = Boolean(claims?.must_change_password || userMeta.must_change_password) || isMonthlyExpired;
-
-    if (mustChangePassword) {
-      const expiresAt = userMeta.temp_password_expires_at;
-      const createdAt = userMeta.temp_password_created_at;
-      const isExpired =
-        !isMonthlyExpired &&
-        ((expiresAt && new Date(expiresAt).getTime() < Date.now()) ||
-        (createdAt && Date.now() - new Date(createdAt).getTime() > 24 * 60 * 60 * 1000));
-
-      if (isExpired) {
-        const url = request.nextUrl.clone();
-        url.pathname = "/login";
-        url.searchParams.set("error", "expired_temp_password");
-        return NextResponse.redirect(url);
-      }
-
-      if (
-        pathname !== "/settings" &&
-        !pathname.startsWith("/auth") &&
-        !pathname.startsWith("/login") &&
-        !pathname.startsWith("/api")
-      ) {
-        const url = request.nextUrl.clone();
-        url.pathname = "/settings";
-        url.searchParams.set("must_change_password", "true");
-        if (isMonthlyExpired) url.searchParams.set("reason", "monthly_expiry");
-        return NextResponse.redirect(url);
-      }
     }
 
     // If candidate is ALLOWED and visits /onboarding/pending or /onboarding, redirect to dashboard
@@ -296,7 +333,7 @@ export async function updateSession(request: NextRequest) {
     // - If user has an enrolled factor and current assurance is not aal2 -> /mfa-challenge
     // - If user is HR/Admin in an organization with require_mfa_for_privileged = TRUE,
     //   and user has NO verified factor -> /mfa-setup
-    if (aal !== "aal2") {
+    if (aal !== "aal2" && !isMfaBypassedForTestUser(userEmail)) {
       let hasEnrolledFactor = false;
       try {
         const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
@@ -308,7 +345,7 @@ export async function updateSession(request: NextRequest) {
           !pathname.startsWith("/mfa-challenge") &&
           !pathname.startsWith("/mfa-setup") &&
           !pathname.startsWith("/auth") &&
-          !pathname.startsWith("/settings") &&
+          (!pathname.startsWith("/settings") || mustChangePassword) &&
           !pathname.startsWith("/api")
         ) {
           const url = request.nextUrl.clone();
@@ -319,7 +356,7 @@ export async function updateSession(request: NextRequest) {
       } else if (userRole === "hr" || userRole === "admin") {
         let reqMfa = !isDemoModeEnabled();
         try {
-          const orgId = claims?.organization_id || claims?.app_metadata?.organization_id;
+          const orgId = resolvedOrgId || claims?.organization_id || claims?.app_metadata?.organization_id;
           if (orgId) {
             const { data: org } = await (supabase as any)
               .from("organizations")

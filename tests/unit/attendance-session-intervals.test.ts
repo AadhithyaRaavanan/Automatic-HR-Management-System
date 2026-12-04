@@ -9,6 +9,18 @@ vi.mock("@/lib/supabase/admin", () => ({
   supabaseAdmin: {},
 }));
 
+vi.mock("@/features/auth/tenant-context", () => ({
+  resolveTenantCaller: vi.fn(async () => ({
+    user: { id: "emp-1", email: "emp@zenxea.com" },
+    context: {
+      userId: "emp-1",
+      organizationId: "org-1",
+      role: "employee",
+      aal: "aal1",
+    },
+  })),
+}));
+
 vi.mock("@/lib/config/demo", () => ({
   isDemoModeEnabled: () => false,
 }));
@@ -101,16 +113,23 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
             }),
           };
         }
+        if (table === "attendance_policies") {
+          const chain: any = { eq: () => chain, order: () => chain, limit: () => chain, maybeSingle: async () => ({ data: null }) };
+          return { select: () => chain };
+        }
         if (table === "holidays" || table === "attendance_days") {
-          return {
-            select: () => ({
-              eq: () => ({
-                gte: () => ({
-                  lte: async () => ({ data: [], error: null }),
-                }),
-              }),
-            }),
+          const chain: any = {
+            eq: () => chain,
+            in: () => chain,
+            gte: () => chain,
+            order: () => chain,
+            limit: async () => ({ data: [
+              { date: "2026-11-05", name: "Company holiday" },
+              { date: "2027-01-01", name: "New Year" },
+            ], error: null }),
+            lte: async () => ({ data: [], error: null }),
           };
+          return { select: () => chain };
         }
         if (table === "attendance_sessions") {
           return {
@@ -118,6 +137,7 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
               const state: any = { isOpenQuery: false };
               const chain: any = {
                 eq: () => chain,
+                in: () => chain,
                 gte: () => chain,
                 lte: () => chain,
                 is: (_col: string, val: any) => {
@@ -134,25 +154,26 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
           };
         }
         if (table === "employees") {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: async () => ({
-                  data: {
-                    id: "emp-1",
-                    full_name: "Test Employee",
-                    email: "emp@zenxea.com",
-                    timezone: "Asia/Kolkata",
-                    shift_start_time: "09:00:00",
-                    shift_end_time: "18:00:00",
-                    departments: { name: "Engineering" },
-                    job_titles: { title_name: "Developer" },
-                  },
-                  error: null,
-                }),
-              }),
+          const empChain: any = {
+            eq: () => empChain,
+            maybeSingle: async () => ({
+              data: {
+                id: "emp-1",
+                organization_id: "org-1",
+                department_id: "dept-1",
+                manager_id: null,
+                full_name: "Test Employee",
+                email: "emp@zenxea.com",
+                timezone: "Asia/Kolkata",
+                shift_start_time: "09:00:00",
+                shift_end_time: "18:00:00",
+                departments: { name: "Engineering" },
+                job_titles: { title_name: "Developer" },
+              },
+              error: null,
             }),
           };
+          return { select: () => empChain };
         }
         throw new Error(`Unexpected table: ${table}`);
       }),
@@ -168,6 +189,8 @@ describe("Attendance session intervals & Asia/Kolkata date normalization", () =>
     const json = await res.json();
 
     expect(res.status).toBe(200);
+    expect(json.holidays).toEqual([{ date: "2026-11-05", name: "Company holiday" }]);
+    expect(json.nextHoliday.date).toBe("2027-01-01");
     expect(json.sessions).toHaveLength(1);
     expect(json.sessions[0]).toMatchObject({
       id: "sess-open-today",

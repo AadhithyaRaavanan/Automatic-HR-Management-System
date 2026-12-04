@@ -77,8 +77,7 @@ export default function OnboardingPendingPage() {
 
           // If approved: automatic redirect to dashboard
           const isApproved =
-            json.profile?.onboarding_completed === true ||
-            json.onboardingProfile?.status?.toLowerCase() === "approved";
+            json.profile?.onboarding_completed === true;
 
           if (isApproved) {
             toast.success("Your onboarding is approved! Welcome to Pulse.");

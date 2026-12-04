@@ -2,17 +2,17 @@ import * as React from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 const {
-  mockRequireApprovedUser,
+  mockVerifyAdminRouteCaller,
   mockAdminFrom,
   mockSupabaseRpc,
   mockGetSession,
   mockToastSuccess,
   mockToastError,
 } = vi.hoisted(() => ({
-  mockRequireApprovedUser: vi.fn(),
+  mockVerifyAdminRouteCaller: vi.fn(),
   mockAdminFrom: vi.fn(),
   mockSupabaseRpc: vi.fn(),
   mockGetSession: vi.fn(),
@@ -20,8 +20,8 @@ const {
   mockToastError: vi.fn(),
 }));
 
-vi.mock("@/features/auth/require-approved-user", () => ({
-  requireApprovedUser: (...args: any[]) => mockRequireApprovedUser(...args),
+vi.mock("@/features/auth/admin-guard", () => ({
+  verifyAdminRouteCaller: (...args: any[]) => mockVerifyAdminRouteCaller(...args),
 }));
 
 vi.mock("@/lib/supabase/admin", () => ({
@@ -152,11 +152,22 @@ describe("Admin task deletion fallback", () => {
   });
 
   it("DELETE /api/tasks/[id] resolves Admin org_id via organization_members, cleans dependents, and deletes the task", async () => {
-    // Notice requireApprovedUser exempts admin and leaves employee undefined + no metadata org_id
-    mockRequireApprovedUser.mockResolvedValue({
-      user: { id: "admin-1", app_metadata: { user_role: "admin" }, user_metadata: {} },
-      role: "admin",
-      userId: "admin-1",
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      context: {
+        userId: "admin-1",
+        organizationId: "org-real-999",
+        role: "admin",
+        aal: "aal2",
+      },
+      supabase: {
+        rpc: vi.fn().mockResolvedValue({
+          data: null,
+          error: {
+            code: "PGRST202",
+            message: "Could not find the function public.delete_task(p_task_id) in the schema cache",
+          },
+        }),
+      },
     });
 
     const db = buildMockDb({ memberOrgId: "org-real-999", memberRole: "admin", taskOrgId: "org-real-999" });
@@ -183,10 +194,11 @@ describe("Admin task deletion fallback", () => {
   });
 
   it("DELETE /api/tasks/[id] rejects non-admin callers with 403", async () => {
-    mockRequireApprovedUser.mockResolvedValue({
-      user: { id: "emp-1", app_metadata: {}, user_metadata: {} },
-      role: "employee",
-      userId: "emp-1",
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      response: NextResponse.json(
+        { error: "Forbidden: Only administrators can delete tasks." },
+        { status: 403 }
+      ),
     });
 
     buildMockDb({ memberOrgId: "org-real-999", memberRole: "employee", taskOrgId: "org-real-999" });
@@ -259,10 +271,7 @@ describe("Admin task deletion fallback", () => {
     const cached: any = queryClient.getQueryData(["tasks-workspace"]);
     expect(cached.tasks).toEqual([{ id: "task-456", title: "Keep me" }]);
     await waitFor(() => {
-      expect(mockToastSuccess).toHaveBeenCalledWith(
-        "Task deleted",
-        expect.any(Object)
-      );
+      expect(mockToastSuccess).toHaveBeenCalledWith("Task permanently deleted");
     });
     expect(mockToastError).not.toHaveBeenCalled();
   });

@@ -11,6 +11,19 @@ vi.mock("@/features/auth/require-approved-user", () => ({
   })),
 }));
 
+vi.mock("@/features/auth/tenant-context", () => ({
+  resolveTenantCaller: vi.fn(async () => ({
+    user: { id: "hr-1" },
+    context: {
+      userId: "hr-1",
+      organizationId: "org-1",
+      role: "hr",
+      aal: "aal2",
+    },
+    supabase: {},
+  })),
+}));
+
 const mockNotify = vi.fn().mockResolvedValue(undefined);
 vi.mock("@/features/notifications/notify", () => ({
   notify: (...args: any[]) => mockNotify(...args),
@@ -340,9 +353,23 @@ describe("POST /api/leave/review route", () => {
     vi.clearAllMocks();
     mockCheckIdempotency.mockResolvedValue(null);
     mockAdminDb = createMockLeaveDb();
+    mockAdminDb.rpc = vi.fn(async (fnName: string, params: any) => {
+      mockAdminDb.calls.rpc.push({ fnName, params });
+      return {
+        data: {
+          status: "approved",
+          review_note: params.p_review_note,
+          employee_id: "emp-1",
+          start_date: "2026-11-30",
+          end_date: "2026-12-01",
+          idempotent_replay: false,
+        },
+        error: null,
+      };
+    });
   });
 
-  it("returns clean JSON response, notifies employee, and records idempotency", async () => {
+  it("returns clean JSON response, notifies employee, and forwards idempotency key to service RPC", async () => {
     const req = new NextRequest("http://localhost:3000/api/leave/review", {
       method: "POST",
       headers: {
@@ -364,15 +391,20 @@ describe("POST /api/leave/review route", () => {
       success: true,
       status: "approved",
       review_note: "Approved by HR",
+      idempotentReplay: false,
+    });
+    expect(mockAdminDb.calls.rpc[0]).toEqual({
+      fnName: "service_review_leave_request",
+      params: expect.objectContaining({
+        p_actor_id: "hr-1",
+        p_organization_id: "org-1",
+        p_request_id: "leave-1",
+        p_action: "approve",
+        p_review_note: "Approved by HR",
+        p_idempotency_key: "leave-idem-1",
+      }),
     });
     expect(mockNotify).toHaveBeenCalledTimes(1);
-    expect(mockRecordIdempotency).toHaveBeenCalledWith(
-      "leave-idem-1",
-      "hr-1",
-      "/api/leave/review",
-      json,
-      200
-    );
   });
 
   it("retries leave lookup via fallbackDb when admin client gets permission denied (42501) instead of returning 404 Leave request not found", async () => {

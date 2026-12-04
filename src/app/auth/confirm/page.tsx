@@ -9,48 +9,62 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 
 function AuthConfirmHandler() {
   const searchParams = useSearchParams();
-  const supabase = React.useMemo(() => createClient(), []);
   const handledRef = React.useRef(false);
+  const verifyingRef = React.useRef(false);
+  const [magicToken, setMagicToken] = React.useState<string | null>(null);
+  const [magicTokenType, setMagicTokenType] = React.useState<EmailOtpType>("magiclink");
   const [statusMessage, setStatusMessage] = React.useState("Verifying your sign-in link...");
+  const safeRedirect = sanitizeRedirectPath(searchParams.get("redirect") || searchParams.get("next"), "/");
+
+  async function confirmMagicLink() {
+    if (!magicToken || verifyingRef.current) return;
+    verifyingRef.current = true;
+    setMagicToken(null);
+    try {
+      const { error } = await createClient().auth.verifyOtp({ type: magicTokenType, token_hash: magicToken });
+      if (!error) {
+        window.location.replace(safeRedirect);
+        return;
+      }
+    } catch {
+      // A network error also returns the user to the sign-in form.
+    }
+    window.location.replace("/login?error=auth_callback_failed");
+  }
 
   React.useEffect(() => {
     if (handledRef.current) return;
     handledRef.current = true;
 
     async function completeAuth() {
-      const rawRedirect = searchParams.get("redirect") || searchParams.get("next");
-      const safeRedirect = sanitizeRedirectPath(rawRedirect, "/");
       const code = searchParams.get("code");
       const tokenHash = searchParams.get("token_hash");
       const queryType = searchParams.get("type") as EmailOtpType | null;
 
-      try {
-        // 1. Wait for browser client URL auto-detection first to avoid duplicate GoTrue lock calls
-        const {
-          data: { session: existingSession },
-        } = await supabase.auth.getSession();
-        if (existingSession) {
-          const hashType =
-            typeof window !== "undefined" && window.location.hash
-              ? new URLSearchParams(window.location.hash.replace(/^#/, "")).get("type")
-              : null;
-          const target =
-            hashType === "recovery" || queryType === "recovery"
-              ? "/settings?must_change_password=true"
-              : safeRedirect;
-          window.location.replace(target);
-          return;
-        }
+      if (safeRedirect === "/onboarding" && (queryType === "invite" ||
+          ["invite", "magiclink"].includes(new URLSearchParams(window.location.hash.slice(1)).get("type") || ""))) {
+        window.location.replace("/login?redirect=%2Fonboarding");
+        return;
+      }
 
-        // 2. Fallback: handle implicit/hash-fragment tokens (#access_token=...&refresh_token=...)
+      try {
+        // Handle implicit/hash-fragment tokens (#access_token=...&refresh_token=...)
         if (typeof window !== "undefined" && window.location.hash) {
           const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+          const pendingToken = hashParams.get("token_hash");
+          if (pendingToken) {
+            // Opening the email in a scanner or preview must not redeem the link.
+            const pendingType = (hashParams.get("type") as EmailOtpType | null) || "magiclink";
+            setMagicTokenType(pendingType);
+            setMagicToken(pendingToken);
+            return;
+          }
           const accessToken = hashParams.get("access_token");
           const refreshToken = hashParams.get("refresh_token");
           const hashType = hashParams.get("type");
 
           if (accessToken && refreshToken) {
-            const { error } = await supabase.auth.setSession({
+            const { error } = await createClient().auth.setSession({
               access_token: accessToken,
               refresh_token: refreshToken,
             });
@@ -63,27 +77,16 @@ function AuthConfirmHandler() {
           }
         }
 
-        // 3. Fallback: handle PKCE code exchange (?code=...)
-        if (code) {
-          const { error } = await supabase.auth.exchangeCodeForSession(code);
-          if (!error) {
-            window.location.replace(safeRedirect);
-            return;
+        if (code || (tokenHash && queryType)) {
+          const callback = new URL("/auth/callback", window.location.origin);
+          if (code) callback.searchParams.set("code", code);
+          if (tokenHash && queryType) {
+            callback.searchParams.set("token_hash", tokenHash);
+            callback.searchParams.set("type", queryType);
           }
-        }
-
-        // 4. Handle token_hash verification (?token_hash=...&type=...)
-        if (tokenHash && queryType) {
-          const { error } = await supabase.auth.verifyOtp({
-            token_hash: tokenHash,
-            type: queryType,
-          });
-          if (!error) {
-            const target =
-              queryType === "recovery" ? "/settings?must_change_password=true" : safeRedirect;
-            window.location.replace(target);
-            return;
-          }
+          callback.searchParams.set("redirect", queryType === "recovery" ? "/settings?must_change_password=true" : safeRedirect);
+          window.location.replace(callback.href);
+          return;
         }
       } catch {
         // Fall through to login error redirect
@@ -94,13 +97,20 @@ function AuthConfirmHandler() {
     }
 
     completeAuth();
-  }, [searchParams, supabase]);
+  }, [searchParams, safeRedirect]);
 
   return (
     <div className="min-h-screen w-full bg-[#F5F5F5] flex items-center justify-center p-4">
-      <div className="w-full max-w-sm bg-white rounded-[14px] border border-[#E6E6E6] p-8 text-center">
-        <div className="w-8 h-8 rounded-full border-2 border-[#E6E6E6] border-t-black animate-spin mx-auto mb-4" />
-        <p className="text-sm font-semibold text-black">{statusMessage}</p>
+      <div className="w-full max-w-sm bg-white rounded-[14px] border border-[#E6E6E6] p-5 sm:p-8 text-center">
+        {magicToken ? (
+          <>
+            <h1 className="text-xl font-bold">Sign in to Pulse</h1>
+            <p className="mt-2 text-sm">Continue to sign in with your email link.</p>
+            <button type="button" onClick={confirmMagicLink} className="mt-5 rounded-lg bg-black px-5 py-2 text-sm font-semibold text-white">Continue</button>
+          </>
+        ) : (
+          <p role="status" className="text-sm font-semibold text-black">{statusMessage}</p>
+        )}
       </div>
     </div>
   );
