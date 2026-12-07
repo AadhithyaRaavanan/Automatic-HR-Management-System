@@ -199,12 +199,6 @@ function PayrollWorkspace() {
             </p>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <span className="px-3 py-1.5 rounded-full bg-card-subtle border border-border-light text-[11px] font-bold text-text-primary capitalize">
-            {userRole.replace("_", " ")}
-          </span>
-        </div>
       </section>
 
       {migrationPending && (

@@ -103,7 +103,7 @@ export async function listOrgPayrollDirectory(
   const { data: empRows, error: empErr } = await db
     .from("employees")
     .select(
-      "id, full_name, email, joined_on, status, departments:department_id(name), job_titles:job_title_id(title)"
+      "id, full_name, email, joined_on, status, departments:department_id(name), job_titles:job_title_id(title_name)"
     )
     .eq("organization_id", organizationId)
     .eq("status", "active")
@@ -157,7 +157,7 @@ export async function listOrgPayrollDirectory(
       fullName: e.full_name || e.email || "Employee",
       email: e.email || "",
       department: e.departments?.name || "General",
-      designation: e.job_titles?.title || "Team Member",
+      designation: e.job_titles?.title_name || "Team Member",
       joinedOn: e.joined_on || "2026-01-01",
       status: e.status || "active",
       profile: {
