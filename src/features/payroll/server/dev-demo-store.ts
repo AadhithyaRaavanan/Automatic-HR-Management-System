@@ -95,6 +95,7 @@ export const DEMO_PAYROLL_EMPLOYEES_SEED: Array<{
 interface DevDemoPayrollStore {
   salariesByEmployee: Record<string, { monthlySalary: number; updatedAt: string }>;
   runsByKey: Record<string, PersistedPayrollRunRow>;
+  runsHistoryByKey: Record<string, PersistedPayrollRunRow[]>;
 }
 
 const globalForPayrollDemo = globalThis as unknown as {
@@ -113,9 +114,52 @@ function getDemoStore(): DevDemoPayrollStore {
     globalForPayrollDemo.__zenxeaDevDemoPayrollStore = {
       salariesByEmployee,
       runsByKey: {},
+      runsHistoryByKey: {},
     };
   }
+  if (!globalForPayrollDemo.__zenxeaDevDemoPayrollStore.runsHistoryByKey) {
+    globalForPayrollDemo.__zenxeaDevDemoPayrollStore.runsHistoryByKey = {};
+  }
   return globalForPayrollDemo.__zenxeaDevDemoPayrollStore;
+}
+
+function recordDevDemoRunHistory(key: string, run: PersistedPayrollRunRow) {
+  const store = getDemoStore();
+  const list = store.runsHistoryByKey[key] ? [...store.runsHistoryByKey[key]] : [];
+  const idx = list.findIndex((r) => r.id === run.id);
+  if (idx >= 0) {
+    list[idx] = run;
+  } else {
+    list.push(run);
+  }
+  store.runsHistoryByKey[key] = list;
+}
+
+export function listDevDemoPriorPaidRuns(
+  employeeId: string,
+  monthKey: string,
+  excludeRunId?: string | null
+): PersistedPayrollRunRow[] {
+  const store = getDemoStore();
+  const key = `${employeeId}:${monthKey}`;
+  const list = store.runsHistoryByKey[key] || (store.runsByKey[key] ? [store.runsByKey[key]] : []);
+  return list.filter((r) => r.status === "PAID" && (!excludeRunId || r.id !== excludeRunId));
+}
+
+export function isDuplicateDevDemoUtr(utrReference: string, excludeRunId?: string | null): boolean {
+  const normalized = utrReference.trim().toLowerCase();
+  if (!normalized) return false;
+  const store = getDemoStore();
+  const allRuns = [
+    ...Object.values(store.runsByKey),
+    ...Object.values(store.runsHistoryByKey).flat(),
+  ];
+  return allRuns.some(
+    (r) =>
+      r.id !== excludeRunId &&
+      typeof r.payout_reference === "string" &&
+      r.payout_reference.trim().toLowerCase() === normalized
+  );
 }
 
 export function isDemoEmployeeId(employeeId: string): boolean {
@@ -395,6 +439,7 @@ export function upsertDevDemoRun(params: {
     updated_at: nowIso,
   };
   store.runsByKey[key] = saved;
+  recordDevDemoRunHistory(key, saved);
   return { ok: true, run: saved, liveCalculation };
 }
 
@@ -421,6 +466,7 @@ export function transitionDevDemoRunStatus(params: {
     updated_at: nowIso,
   };
   store.runsByKey[key] = updated;
+  recordDevDemoRunHistory(key, updated);
   return updated;
 }
 
@@ -474,5 +520,6 @@ export function createDevDemoRevision(params: {
     updated_at: nowIso,
   };
   store.runsByKey[key] = saved;
+  recordDevDemoRunHistory(key, saved);
   return { run: saved, liveCalculation };
 }

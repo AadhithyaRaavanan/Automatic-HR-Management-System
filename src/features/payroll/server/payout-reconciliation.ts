@@ -2,11 +2,13 @@ import "server-only";
 
 import { getAdminClient } from "@/lib/supabase/admin";
 import {
+  getPriorPaidRunsForMonth,
   PersistedPayrollRunRow,
   sanitizePayrollAuditDetails,
   transitionPayrollRunStatus,
 } from "@/features/payroll/persistence";
 import {
+  computePostPaymentRevisionDelta,
   isSupportedPaymentMethod,
   isSyntheticInternalPayoutReference,
 } from "@/features/payroll/mock-data";
@@ -29,6 +31,7 @@ export interface ReconcilePayoutParams {
   runId?: string;
   payoutIdempotencyKey?: string;
   actorId?: string | null;
+  callerRole?: "admin" | "hr" | null;
   providerStatus: PayoutProviderStatus;
   paymentReference?: string | null;
   settledAmount?: number | null;
@@ -81,6 +84,32 @@ export async function initiatePayrollPayout(
       ok: false,
       code: "INVALID_STATE",
       error: `Payout initiation requires APPROVED or FAILED status (current: ${run.status}).`,
+    };
+  }
+
+  const priorPaidRuns = await getPriorPaidRunsForMonth(
+    db,
+    params.organizationId,
+    run.employee_id,
+    run.payroll_month,
+    run.id
+  );
+  const revisionDelta = computePostPaymentRevisionDelta({
+    revisedNetPay: Number(run.net_pay || 0),
+    priorPaidRuns: priorPaidRuns.map((r) => ({
+      net_pay: Number(r.net_pay || 0),
+      version: r.run_version,
+      status: r.status,
+    })),
+  });
+  if (revisionDelta.hasPriorPaid && revisionDelta.payableDelta <= 0) {
+    return {
+      ok: false,
+      code: "NO_PAYABLE_DELTA",
+      error:
+        revisionDelta.recoveryDue > 0
+          ? `Payout blocked: ₹${revisionDelta.priorPaidAmount.toLocaleString("en-IN")} was already paid on a prior revision and revised net pay is lower by ₹${revisionDelta.recoveryDue.toLocaleString("en-IN")} (recovery/adjustment required, no new payout allowed).`
+          : `Payout blocked: ₹${revisionDelta.priorPaidAmount.toLocaleString("en-IN")} was already paid on a prior revision with ₹0 remaining payable delta.`,
     };
   }
 
@@ -175,6 +204,21 @@ export async function reconcilePayrollPayout(
   }
 
   if (
+    params.callerRole &&
+    params.callerRole !== "admin" &&
+    actorId &&
+    run.approved_by &&
+    run.approved_by === actorId
+  ) {
+    return {
+      ok: false,
+      code: "SELF_VERIFICATION_FORBIDDEN",
+      error:
+        "Forbidden: Maker-checker separation prohibits verifying settlement (UTR) for a payroll run you approved.",
+    };
+  }
+
+  if (
     run.status !== "PAYOUT_PENDING" &&
     run.status !== "RECONCILIATION_REQUIRED" &&
     run.status !== "FAILED"
@@ -184,6 +228,32 @@ export async function reconcilePayrollPayout(
       code: "INVALID_STATE",
       error: `Cannot reconcile payroll run in status ${run.status}. Initiate payout first.`,
     };
+  }
+
+  if (params.providerStatus === "SETTLED" && trimmedRef.length >= 6) {
+    let dupCheckRes: any = null;
+    try {
+      dupCheckRes = await db
+        .from("payroll_runs")
+        .select("id, employee_id, payroll_month, run_version, payout_reference")
+        .eq("organization_id", params.organizationId)
+        .eq("payout_reference", trimmedRef);
+    } catch {
+      dupCheckRes = null;
+    }
+    const dupRows = Array.isArray(dupCheckRes?.data)
+      ? dupCheckRes.data
+      : dupCheckRes?.data
+      ? [dupCheckRes.data]
+      : [];
+    const duplicateRun = dupRows.find((r: any) => r && r.id && r.id !== run.id);
+    if (duplicateRun) {
+      return {
+        ok: false,
+        code: "DUPLICATE_UTR",
+        error: `UTR / settlement reference "${trimmedRef}" is already assigned to another payroll run (${duplicateRun.payroll_month} v${duplicateRun.run_version ?? "?"}).`,
+      };
+    }
   }
 
   let targetStatus: "PAID" | "FAILED" | "RECONCILIATION_REQUIRED";
@@ -196,10 +266,27 @@ export async function reconcilePayrollPayout(
     targetStatus = "RECONCILIATION_REQUIRED";
     reconciliationReason = reconciliationReason || "Provider flagged settlement mismatch.";
   } else {
-    // SETTLED: require verified non-empty, non-synthetic UTR/reference AND exact net_pay match
+    // SETTLED: require verified non-empty, non-synthetic UTR/reference AND exact payable net_pay match
     const hasValidRef =
       trimmedRef.length >= 6 && !isSyntheticInternalPayoutReference(trimmedRef);
-    const expectedNet = Number(run.net_pay || 0);
+    const priorPaidRuns = await getPriorPaidRunsForMonth(
+      db,
+      params.organizationId,
+      run.employee_id,
+      run.payroll_month,
+      run.id
+    );
+    const revisionDelta = computePostPaymentRevisionDelta({
+      revisedNetPay: Number(run.net_pay || 0),
+      priorPaidRuns: priorPaidRuns.map((r) => ({
+        net_pay: Number(r.net_pay || 0),
+        version: r.run_version,
+        status: r.status,
+      })),
+    });
+    const expectedNet = revisionDelta.hasPriorPaid
+      ? revisionDelta.payableDelta
+      : Number(run.net_pay || 0);
     const amountMatches =
       params.settledAmount === undefined ||
       params.settledAmount === null ||
@@ -211,13 +298,14 @@ export async function reconcilePayrollPayout(
         ? isSyntheticInternalPayoutReference(trimmedRef)
           ? `Rejected internal placeholder reference (${trimmedRef}). Provide a verified provider/bank transaction ID.`
           : "Missing or invalid provider transaction ID/UTR (minimum 6 characters) on settlement callback."
-        : `Settled amount (${params.settledAmount}) does not match expected net_pay (${expectedNet}).`;
+        : `Settled amount (${params.settledAmount}) does not match expected payable amount (${expectedNet}).`;
     } else {
       targetStatus = "PAID";
       reconciliationReason = `Verified settlement reference ${trimmedRef}`;
     }
   }
 
+  const verifiedAt = new Date().toISOString();
   const transitionRes = await transitionPayrollRunStatus({
     db,
     organizationId: params.organizationId,
@@ -228,6 +316,12 @@ export async function reconcilePayrollPayout(
     payoutReference:
       targetStatus === "PAID" ? trimmedRef || run.payout_reference || undefined : undefined,
     reason: reconciliationReason,
+    auditDetails: {
+      verified_by: actorId || "webhook",
+      verified_at: verifiedAt,
+      provider_status: params.providerStatus,
+      settled_amount: params.settledAmount ?? null,
+    },
   });
 
   if (!transitionRes.ok) {

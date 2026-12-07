@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { Modal } from "@/components/ui/modal";
 import {
   PayrollRunStatus,
+  PostPaymentRevisionDelta,
   formatDaysWorkedSubtext,
   formatInr,
   formatMonthKeyLabel,
@@ -45,6 +46,8 @@ import type {
 interface PayrollRunsTabProps {
   employee: DirectoryPayrollEmployee;
   organizationId?: string | null;
+  currentUserId?: string | null;
+  userRole?: string | null;
   onNavigateToProfile?: () => void;
 }
 
@@ -52,6 +55,7 @@ interface CachedRunSnapshot {
   run: PersistedPayrollRunRow | null;
   isStale: boolean;
   liveCalculation: PayrollCalculationResult | null;
+  revisionSummary: PostPaymentRevisionDelta | null;
   exceptions: PayrollActionableException[];
   maskedPaymentDestination: string | null;
 }
@@ -69,6 +73,8 @@ const LIFECYCLE_BADGE_STYLES: Record<PayrollRunStatus, string> = {
 export function PayrollRunsTab({
   employee,
   organizationId,
+  currentUserId,
+  userRole,
   onNavigateToProfile,
 }: PayrollRunsTabProps) {
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>("2026-11");
@@ -78,6 +84,7 @@ export function PayrollRunsTab({
   const [run, setRun] = React.useState<PersistedPayrollRunRow | null>(null);
   const [isStale, setIsStale] = React.useState(false);
   const [liveCalc, setLiveCalc] = React.useState<PayrollCalculationResult | null>(null);
+  const [revisionSummary, setRevisionSummary] = React.useState<PostPaymentRevisionDelta | null>(null);
   const [exceptions, setExceptions] = React.useState<PayrollActionableException[]>([]);
   const [maskedDest, setMaskedDest] = React.useState<string | null>(null);
 
@@ -104,6 +111,7 @@ export function PayrollRunsTab({
       setRun(payload.run);
       setIsStale(payload.isStale);
       setLiveCalc(payload.liveCalculation);
+      setRevisionSummary(payload.revisionSummary);
       setExceptions(payload.exceptions);
       setMaskedDest(payload.maskedPaymentDestination);
     },
@@ -120,6 +128,7 @@ export function PayrollRunsTab({
         setRun(cached.run);
         setIsStale(cached.isStale);
         setLiveCalc(cached.liveCalculation);
+        setRevisionSummary(cached.revisionSummary);
         setExceptions(cached.exceptions);
         setMaskedDest(cached.maskedPaymentDestination);
         setLoading(false);
@@ -127,6 +136,7 @@ export function PayrollRunsTab({
         setRun(null);
         setIsStale(false);
         setLiveCalc(null);
+        setRevisionSummary(null);
         setExceptions([]);
         setMaskedDest(null);
         setLoading(true);
@@ -157,6 +167,7 @@ export function PayrollRunsTab({
           run: data.run || null,
           isStale: Boolean(data.isStale),
           liveCalculation: data.liveCalculation || null,
+          revisionSummary: data.revisionSummary || null,
           exceptions: Array.isArray(data.exceptions) ? data.exceptions : [],
           maskedPaymentDestination: data.maskedPaymentDestination || null,
         });
@@ -231,6 +242,7 @@ export function PayrollRunsTab({
         run: data.run || null,
         isStale: false,
         liveCalculation: data.liveCalculation || liveCalc,
+        revisionSummary: data.revisionSummary ?? revisionSummary,
         exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
         maskedPaymentDestination: data.maskedPaymentDestination ?? maskedDest,
       });
@@ -284,9 +296,12 @@ export function PayrollRunsTab({
 
     setBusyAction("approve");
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
       const res = await fetch("/api/payroll/runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           action: "approve",
           runId: run.id,
@@ -304,6 +319,7 @@ export function PayrollRunsTab({
         run: data.run || run,
         isStale: false,
         liveCalculation: liveCalc,
+        revisionSummary,
         exceptions,
         maskedPaymentDestination: maskedDest,
       });
@@ -320,9 +336,12 @@ export function PayrollRunsTab({
 
     setBusyAction("publish");
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
       const res = await fetch("/api/payroll/payouts/initiate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           runId: run.id,
           employeeId: employee.employeeId,
@@ -338,13 +357,20 @@ export function PayrollRunsTab({
         run: data.run || run,
         isStale: false,
         liveCalculation: liveCalc,
+        revisionSummary,
         exceptions,
         maskedPaymentDestination: maskedDest,
       });
       toast.success(
         `Payout initiated (PAYOUT_PENDING) for ${employee.fullName}. Verify UTR settlement to finalize.`
       );
-      setSettledAmountInput(String(data.run?.net_pay || run.net_pay || activeCalc?.netPay || 0));
+      setSettledAmountInput(
+        String(
+          revisionSummary?.hasPriorPaid
+            ? revisionSummary.payableDelta
+            : data.run?.net_pay || run.net_pay || activeCalc?.netPay || 0
+        )
+      );
     } catch {
       toast.error("Network error while initiating payout.");
     } finally {
@@ -358,9 +384,12 @@ export function PayrollRunsTab({
 
     setBusyAction("reconcile");
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
       const res = await fetch("/api/payroll/payouts/reconcile", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           runId: run.id,
           providerStatus: reconcileStatus,
@@ -378,6 +407,7 @@ export function PayrollRunsTab({
         run: data.run || run,
         isStale: false,
         liveCalculation: liveCalc,
+        revisionSummary,
         exceptions,
         maskedPaymentDestination: maskedDest,
       });
@@ -400,9 +430,12 @@ export function PayrollRunsTab({
 
     setBusyAction("revise");
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
       const res = await fetch("/api/payroll/runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           action: "revise",
           employeeId: employee.employeeId,
@@ -420,6 +453,7 @@ export function PayrollRunsTab({
         run: data.run || null,
         isStale: false,
         liveCalculation: data.liveCalculation || liveCalc,
+        revisionSummary: data.revisionSummary ?? revisionSummary,
         exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
         maskedPaymentDestination: maskedDest,
       });
@@ -505,6 +539,12 @@ export function PayrollRunsTab({
   });
 
   const isPayslipPublished = run ? isPayslipPublishedToEmployee(run) : false;
+  const isSelfVerifyBlocked = Boolean(
+    run?.approved_by && currentUserId && run.approved_by === currentUserId && userRole !== "admin"
+  );
+  const noPayableDeltaBlocked = Boolean(
+    revisionSummary?.hasPriorPaid && revisionSummary.payableDelta <= 0
+  );
 
   return (
     <div className="space-y-5">
@@ -609,8 +649,13 @@ export function PayrollRunsTab({
               <button
                 type="button"
                 onClick={handlePublish}
-                disabled={busyAction !== null}
-                className="px-4 py-2 rounded-xl bg-brand-purple hover:bg-brand-purple-hover disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
+                disabled={busyAction !== null || noPayableDeltaBlocked}
+                title={
+                  noPayableDeltaBlocked
+                    ? "No positive payable delta remaining after prior paid revision."
+                    : undefined
+                }
+                className="px-4 py-2 rounded-xl bg-brand-purple hover:bg-brand-purple-hover disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
               >
                 {busyAction === "publish" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -628,11 +673,22 @@ export function PayrollRunsTab({
                 <button
                   type="button"
                   onClick={() => {
-                    setSettledAmountInput(String(run.net_pay || 0));
+                    setSettledAmountInput(
+                      String(
+                        revisionSummary?.hasPriorPaid
+                          ? revisionSummary.payableDelta
+                          : run.net_pay || 0
+                      )
+                    );
                     setReconcileModalOpen(true);
                   }}
-                  disabled={busyAction !== null}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
+                  disabled={busyAction !== null || isSelfVerifyBlocked}
+                  title={
+                    isSelfVerifyBlocked
+                      ? "Maker-checker separation: you approved this run and cannot self-verify its settlement UTR."
+                      : undefined
+                  }
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Verify Settlement (UTR)</span>
@@ -734,6 +790,8 @@ export function PayrollRunsTab({
               "p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3",
               currentStatus === "PAID"
                 ? "bg-emerald-50/70 border-emerald-200"
+                : scheduleDisplay.isOverdue
+                ? "bg-rose-50/70 border-rose-200"
                 : scheduleDisplay.showPayoutDate
                 ? "bg-brand-purple/5 border-brand-purple/20"
                 : "bg-card-subtle border-border-light"
@@ -745,6 +803,8 @@ export function PayrollRunsTab({
                   "w-9 h-9 rounded-xl flex items-center justify-center shrink-0",
                   currentStatus === "PAID"
                     ? "bg-emerald-100 text-emerald-700"
+                    : scheduleDisplay.isOverdue
+                    ? "bg-rose-100 text-rose-700"
                     : scheduleDisplay.showPayoutDate
                     ? "bg-brand-purple/10 text-brand-purple"
                     : "bg-amber-50 text-amber-700"
@@ -753,11 +813,18 @@ export function PayrollRunsTab({
                 <CalendarCheck className="w-4 h-4" />
               </div>
               <div>
-                <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
-                  {scheduleDisplay.showPayoutDate
-                    ? "Payout Schedule & Amount"
-                    : "Approval & Payout Status"}
-                </p>
+                <div className="flex items-center gap-2">
+                  <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
+                    {scheduleDisplay.showPayoutDate
+                      ? "Payout Schedule & Amount"
+                      : "Approval & Payout Status"}
+                  </p>
+                  {scheduleDisplay.isOverdue && (
+                    <span className="px-2 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-[10px] font-extrabold uppercase text-rose-700">
+                      Delayed
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs sm:text-sm font-extrabold text-text-primary mt-0.5 tabular-nums">
                   {formatInr(activeCalc.netPay)}{" "}
                   <span className="font-semibold text-text-secondary">·</span>{" "}
@@ -765,6 +832,8 @@ export function PayrollRunsTab({
                     className={
                       currentStatus === "PAID"
                         ? "text-emerald-700"
+                        : scheduleDisplay.isOverdue
+                        ? "text-rose-700"
                         : scheduleDisplay.showPayoutDate
                         ? "text-brand-purple"
                         : "text-amber-800"
@@ -780,6 +849,35 @@ export function PayrollRunsTab({
                     : ""}
                 </p>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Post-Payment Revision Delta Banner */}
+        {revisionSummary?.hasPriorPaid && (
+          <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
+            <div className="space-y-0.5">
+              <p className="font-extrabold">
+                Post-Payment Revision Delta (Prior Paid{" "}
+                {revisionSummary.priorPaidVersion ? `v${revisionSummary.priorPaidVersion}` : "Snapshot"})
+              </p>
+              <p className="text-[11px] text-blue-900 tabular-nums">
+                Already Paid: <strong>{formatInr(revisionSummary.priorPaidAmount)}</strong> ·
+                Revised Net Pay: <strong>{formatInr(revisionSummary.revisedNetPay)}</strong> ·{" "}
+                {revisionSummary.payableDelta > 0 ? (
+                  <span className="font-extrabold text-emerald-700">
+                    Payable Delta: +{formatInr(revisionSummary.payableDelta)}
+                  </span>
+                ) : revisionSummary.recoveryDue > 0 ? (
+                  <span className="font-extrabold text-rose-700">
+                    Overpaid / Recovery Due: -{formatInr(revisionSummary.recoveryDue)} (payout blocked)
+                  </span>
+                ) : (
+                  <span className="font-bold text-text-secondary">
+                    ₹0 Adjustment — No additional payout due
+                  </span>
+                )}
+              </p>
             </div>
           </div>
         )}

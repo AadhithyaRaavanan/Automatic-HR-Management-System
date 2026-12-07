@@ -5,13 +5,16 @@ import { IndianRupee, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   formatInr,
+  getSalaryProfilePolicyPreview,
   normalizePayrollDepartmentLabel,
 } from "@/features/payroll/mock-data";
+import type { PayrollPolicyConfig } from "@/features/payroll/engine/types";
 import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
 
 interface PayProfilesTabProps {
   employee: DirectoryPayrollEmployee;
   organizationId?: string | null;
+  policy?: Partial<PayrollPolicyConfig>;
   onProfileSaved: (
     employeeId?: string,
     savedProfile?: { monthlySalary: number; updatedAt?: string }
@@ -21,6 +24,7 @@ interface PayProfilesTabProps {
 export function PayProfilesTab({
   employee,
   organizationId,
+  policy,
   onProfileSaved,
 }: PayProfilesTabProps) {
   const [monthlySalary, setMonthlySalary] = React.useState<string>(
@@ -35,7 +39,14 @@ export function PayProfilesTab({
   }, [employee.employeeId, employee.profile.monthlySalary]);
 
   const parsedSalary = Math.max(0, Number(monthlySalary) || 0);
-  const dailyRatePreview = Math.round(parsedSalary / 30);
+  const policyPreview = React.useMemo(
+    () =>
+      getSalaryProfilePolicyPreview({
+        monthlySalary: parsedSalary,
+        divisorMode: policy?.divisorMode,
+      }),
+    [parsedSalary, policy?.divisorMode]
+  );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,10 +108,10 @@ export function PayProfilesTab({
 
         <div className="px-3.5 py-2 rounded-xl bg-brand-purple/5 border border-brand-purple/15 sm:text-right shrink-0">
           <p className="text-[10px] font-bold uppercase tracking-wider text-text-secondary">
-            30-Day Daily Rate
+            {policyPreview.rateLabel}
           </p>
           <p className="text-sm font-extrabold text-brand-purple tabular-nums">
-            {formatInr(dailyRatePreview)} / day
+            {parsedSalary > 0 ? `${formatInr(policyPreview.dailyRatePreview)} / day` : "—"}
           </p>
         </div>
       </div>
@@ -128,7 +139,7 @@ export function PayProfilesTab({
           />
         </div>
         <p className="text-[11px] text-text-secondary">
-          Base salary prorated by active organization payroll policy (e.g., ₹15,000 = ₹500/day on 30-day divisor).
+          {policyPreview.helperText}
         </p>
       </div>
 

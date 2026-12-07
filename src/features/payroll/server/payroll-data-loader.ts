@@ -321,16 +321,14 @@ export async function loadEmployeePayrollInput(params: {
         .maybeSingle()
     ),
     loadActivePayrollPolicy(db, organizationId),
-    Promise.resolve()
-      .then(() =>
-        db
-          .from("payroll_profiles")
-          .select("*")
-          .eq("organization_id", organizationId)
-          .eq("employee_id", employeeId)
-          .maybeSingle()
-      )
-      .catch(() => ({ data: null })),
+    Promise.resolve().then(() =>
+      db
+        .from("payroll_profiles")
+        .select("*")
+        .eq("organization_id", organizationId)
+        .eq("employee_id", employeeId)
+        .maybeSingle()
+    ),
     Promise.resolve()
       .then(() =>
         db
@@ -427,6 +425,15 @@ export async function loadEmployeePayrollInput(params: {
   let salaryProfile: PayrollSalaryProfileInput | null = null;
   let paymentMethod: PaymentMethodType | null = null;
   let maskedPaymentDestination: string | null = null;
+
+  const profErr = profRes?.error;
+  if (
+    profErr &&
+    profErr.code !== "42P01" &&
+    !String(profErr.message || "").toLowerCase().includes("does not exist")
+  ) {
+    throw new Error(`Failed to load employee salary profile: ${profErr.message || "database error"}`);
+  }
 
   const profRow = profRes?.data;
   const onbRow = onbRes?.data;

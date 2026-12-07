@@ -927,6 +927,7 @@ export function groupPayrollExceptionsForDisplay(
 
 export interface PayrollScheduleDisplay {
   showPayoutDate: boolean;
+  isOverdue?: boolean;
   shortStatusLabel: string;
   detailLabel: string;
   dateShort: string | null;
@@ -941,6 +942,7 @@ export function getPayrollScheduleDisplay(params: {
   hasBlockingExceptions?: boolean;
   paidAt?: string | null;
   expectedPayoutDate?: string | null;
+  todayIso?: string | null;
 }): PayrollScheduleDisplay {
   const status = String(params.status || "DRAFT").toUpperCase();
   const netPay = Number(params.netPay || 0);
@@ -1006,25 +1008,147 @@ export function getPayrollScheduleDisplay(params: {
       : params.expectedPayoutDate || null;
   const dateShort = formatPayrollDate(dateIso);
   const dateLong = formatPayrollDateLong(dateIso);
+  const effectiveTodayIso = (params.todayIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const isOverdue = Boolean(
+    status === "PAYOUT_PENDING" && dateIso && dateIso < effectiveTodayIso
+  );
+
   const prefix =
     status === "PAID"
       ? "Paid on"
       : status === "PAYOUT_PENDING"
-      ? "Processing (Est.)"
+      ? isOverdue
+        ? "Delayed — Est."
+        : "Processing (Est.)"
       : "Payout Date";
 
   const detailLabel =
     status === "PAID"
       ? `Confirmed settlement on ${dateLong}`
       : status === "PAYOUT_PENDING"
-      ? `Initiated & awaiting verified provider confirmation (Est. ${dateLong})`
+      ? isOverdue
+        ? `Settlement overdue (expected ${dateLong}) — verify UTR or reconcile with provider`
+        : `Initiated & awaiting verified provider confirmation (Est. ${dateLong})`
       : `Expected settlement on ${dateLong}`;
 
   return {
     showPayoutDate: true,
-    shortStatusLabel: `${prefix}: ${dateShort}`,
+    isOverdue,
+    shortStatusLabel:
+      status === "PAYOUT_PENDING" && isOverdue
+        ? `Delayed — Est. ${dateShort}`
+        : `${prefix}: ${dateShort}`,
     detailLabel,
     dateShort,
     dateLong,
+  };
+}
+
+export function getSalaryProfilePolicyPreview(params: {
+  monthlySalary: number;
+  divisorMode?: string | null;
+  referenceDate?: Date;
+}): {
+  rateLabel: string;
+  dailyRatePreview: number;
+  divisorDays: number;
+  divisorDescription: string;
+  helperText: string;
+} {
+  const salary = Math.max(0, Number(params.monthlySalary) || 0);
+  const mode =
+    params.divisorMode === "calendar_days" ||
+    params.divisorMode === "scheduled_working_days"
+      ? params.divisorMode
+      : "30_days";
+
+  const now = params.referenceDate || new Date();
+  const calendarDaysInMonth = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+
+  let rateLabel = "30-Day Daily Rate";
+  let divisorDays = 30;
+  let divisorDescription = "30-day divisor";
+
+  if (mode === "calendar_days") {
+    rateLabel = "Calendar-Day Rate";
+    divisorDays = calendarDaysInMonth;
+    divisorDescription = `calendar-day divisor (${calendarDaysInMonth}d)`;
+  } else if (mode === "scheduled_working_days") {
+    rateLabel = "Scheduled-Day Rate (Est.)";
+    divisorDays = 26;
+    divisorDescription = "scheduled working-day divisor";
+  }
+
+  const dailyRatePreview = salary > 0 ? Math.round(salary / divisorDays) : 0;
+
+  let helperText: string;
+  if (salary > 0) {
+    if (mode === "scheduled_working_days") {
+      helperText = `Active policy (${divisorDescription}): ${formatInr(salary)} prorated across scheduled working days in the pay period. Changes apply to draft and future runs without altering approved or paid snapshots.`;
+    } else {
+      helperText = `Active policy (${divisorDescription}): ${formatInr(salary)} ÷ ${divisorDays} = ${formatInr(dailyRatePreview)}/day. Changes apply to draft and future runs without altering approved or paid snapshots.`;
+    }
+  } else {
+    helperText = `Enter a monthly salary to preview the daily rate under your active organization policy (${divisorDescription}). Changes apply to draft and future runs without altering approved or paid snapshots.`;
+  }
+
+  return {
+    rateLabel,
+    dailyRatePreview,
+    divisorDays,
+    divisorDescription,
+    helperText,
+  };
+}
+
+export interface PostPaymentRevisionDelta {
+  hasPriorPaid: boolean;
+  priorPaidAmount: number;
+  revisedNetPay: number;
+  netAdjustment: number;
+  payableDelta: number;
+  recoveryDue: number;
+  priorPaidVersion: number | null;
+}
+
+export function computePostPaymentRevisionDelta(params: {
+  revisedNetPay: number;
+  priorPaidRuns: Array<{ net_pay: number; version?: number; status?: string }>;
+}): PostPaymentRevisionDelta {
+  const paidRuns = (params.priorPaidRuns || []).filter(
+    (r) => String(r.status || "PAID").toUpperCase() === "PAID"
+  );
+  const priorPaidAmount = Math.round(
+    paidRuns.reduce((sum, r) => sum + Number(r.net_pay || 0), 0) * 100
+  ) / 100;
+  const revisedNetPay = Math.round(Number(params.revisedNetPay || 0) * 100) / 100;
+  const latestPaidVersion = paidRuns.reduce<number | null>(
+    (maxV, r) => (typeof r.version === "number" && (maxV === null || r.version > maxV) ? r.version : maxV),
+    null
+  );
+
+  if (paidRuns.length === 0 || priorPaidAmount <= 0) {
+    return {
+      hasPriorPaid: false,
+      priorPaidAmount: 0,
+      revisedNetPay,
+      netAdjustment: 0,
+      payableDelta: Math.max(0, revisedNetPay),
+      recoveryDue: 0,
+      priorPaidVersion: null,
+    };
+  }
+
+  const netAdjustment = Math.round((revisedNetPay - priorPaidAmount) * 100) / 100;
+  return {
+    hasPriorPaid: true,
+    priorPaidAmount,
+    revisedNetPay,
+    netAdjustment,
+    payableDelta: netAdjustment > 0 ? netAdjustment : 0,
+    recoveryDue: netAdjustment < 0 ? Math.abs(netAdjustment) : 0,
+    priorPaidVersion: latestPaidVersion,
   };
 }

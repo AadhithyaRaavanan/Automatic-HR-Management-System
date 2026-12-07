@@ -6,6 +6,7 @@ import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { cn } from "@/lib/utils";
 import { canManagePayroll } from "@/features/payroll/mock-data";
 import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
+import type { PayrollPolicyConfig } from "@/features/payroll/engine/types";
 import { EmployeeSelectorHeader } from "@/features/payroll/components/employee-selector-header";
 import { PayProfilesTab } from "@/features/payroll/components/pay-profiles-tab";
 import { PayrollRunsTab } from "@/features/payroll/components/payroll-runs-tab";
@@ -49,7 +50,7 @@ function findScrollableAncestor(node: HTMLElement | null): HTMLElement | null {
 
 function PayrollWorkspace() {
   const searchParams = useSearchParams();
-  const { userRole, organizationId, isLoaded } = useAppSession();
+  const { userId, userRole, organizationId, isLoaded } = useAppSession();
   const isAdminOrHr = canManagePayroll(userRole);
   const workspaceRef = React.useRef<HTMLDivElement | null>(null);
   const pendingScrollRef = React.useRef<{
@@ -107,6 +108,7 @@ function PayrollWorkspace() {
   }, [activeTab]);
 
   const [employees, setEmployees] = React.useState<DirectoryPayrollEmployee[]>([]);
+  const [activePolicy, setActivePolicy] = React.useState<Partial<PayrollPolicyConfig>>({});
   const [selectedEmployeeId, setSelectedEmployeeId] = React.useState<string>("");
   const [dirLoading, setDirLoading] = React.useState<boolean>(false);
   const [migrationPending, setMigrationPending] = React.useState<boolean>(false);
@@ -149,6 +151,9 @@ function PayrollWorkspace() {
       }
 
       setMigrationPending(Boolean(data?.migrationPending));
+      if (data?.policy && typeof data.policy === "object") {
+        setActivePolicy(data.policy);
+      }
       const list: DirectoryPayrollEmployee[] = Array.isArray(data?.employees)
         ? data.employees
         : [];
@@ -357,6 +362,7 @@ function PayrollWorkspace() {
                 <PayProfilesTab
                   employee={selectedEmployee}
                   organizationId={organizationId}
+                  policy={activePolicy}
                   onProfileSaved={handleProfileSaved}
                 />
               ) : (
@@ -380,6 +386,8 @@ function PayrollWorkspace() {
                 <PayrollRunsTab
                   employee={selectedEmployee}
                   organizationId={organizationId}
+                  currentUserId={userId}
+                  userRole={userRole}
                   onNavigateToProfile={() => handleTabChange("profiles")}
                 />
               ) : (

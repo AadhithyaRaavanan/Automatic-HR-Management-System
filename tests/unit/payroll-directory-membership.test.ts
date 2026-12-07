@@ -153,6 +153,7 @@ import {
   formatDaysWorkedSubtext,
   formatPayrollDivisorLabel,
   getPayrollScheduleDisplay,
+  getSalaryProfilePolicyPreview,
   getVerifiedProviderReference,
   groupPayrollExceptionsForDisplay,
   isPayslipPublishedToEmployee,
@@ -771,5 +772,24 @@ describe("GET /api/payroll/directory organization membership resolution", () => 
     });
     expect(visible).toHaveLength(1);
     expect(visible[0].id).toBe("r-v1");
+  });
+
+  it("generates dynamic Salary & Payout helper text from employee salary and active divisor policy", () => {
+    const withSalary30 = getSalaryProfilePolicyPreview({
+      monthlySalary: 35000,
+      divisorMode: "30_days",
+    });
+    expect(withSalary30.rateLabel).toBe("30-Day Daily Rate");
+    expect(withSalary30.dailyRatePreview).toBe(1167);
+    expect(withSalary30.helperText).toContain("30-day divisor");
+    expect(withSalary30.helperText).toContain("35,000");
+    expect(withSalary30.helperText).not.toContain("15,000");
+
+    const emptyScheduled = getSalaryProfilePolicyPreview({
+      monthlySalary: 0,
+      divisorMode: "scheduled_working_days",
+    });
+    expect(emptyScheduled.rateLabel).toBe("Scheduled-Day Rate (Est.)");
+    expect(emptyScheduled.helperText).toContain("scheduled working-day divisor");
   });
 });

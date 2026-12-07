@@ -7,6 +7,7 @@ import {
   reconcilePayrollPayout,
 } from "@/features/payroll/server/payout-reconciliation";
 import {
+  isDuplicateDevDemoUtr,
   isLocalDevDemoPayrollAllowed,
   transitionDevDemoRunStatus,
 } from "@/features/payroll/server/dev-demo-store";
@@ -30,6 +31,7 @@ export async function POST(request: NextRequest) {
 
   let organizationId = "";
   let actorId: string | null = null;
+  let callerRole: "admin" | "hr" | null = null;
 
   if (!isVerifiedWebhook) {
     const auth = await resolveTenantCaller(request, {
@@ -39,6 +41,7 @@ export async function POST(request: NextRequest) {
     if ("response" in auth) return auth.response;
     organizationId = auth.context.organizationId;
     actorId = auth.context.userId;
+    callerRole = auth.context.role === "admin" ? "admin" : "hr";
   }
 
   try {
@@ -65,6 +68,19 @@ export async function POST(request: NextRequest) {
     }
 
     if (isLocalDevDemoPayrollAllowed() && runId?.startsWith("demo-run-")) {
+      if (
+        rawProviderStatus === "SETTLED" &&
+        paymentReference &&
+        isDuplicateDevDemoUtr(paymentReference, runId)
+      ) {
+        return NextResponse.json(
+          {
+            error: `UTR / settlement reference "${paymentReference}" is already assigned to another payroll run.`,
+            code: "DUPLICATE_UTR",
+          },
+          { status: 409 }
+        );
+      }
       const hasValidDemoRef =
         Boolean(paymentReference) &&
         String(paymentReference).length >= 6 &&
@@ -96,6 +112,7 @@ export async function POST(request: NextRequest) {
       runId,
       payoutIdempotencyKey,
       actorId,
+      callerRole,
       providerStatus: rawProviderStatus as PayoutProviderStatus,
       paymentReference,
       settledAmount,
@@ -106,7 +123,11 @@ export async function POST(request: NextRequest) {
       const status =
         result.code === "NOT_FOUND"
           ? 404
-          : result.code === "CONFLICTING_REFERENCE" || result.code === "INVALID_STATE"
+          : result.code === "SELF_VERIFICATION_FORBIDDEN"
+          ? 403
+          : result.code === "CONFLICTING_REFERENCE" ||
+            result.code === "INVALID_STATE" ||
+            result.code === "DUPLICATE_UTR"
           ? 409
           : 400;
       return NextResponse.json({ error: result.error, code: result.code }, { status });

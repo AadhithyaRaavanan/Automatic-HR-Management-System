@@ -350,6 +350,7 @@ export async function transitionPayrollRunStatus(params: {
   payoutIdempotencyKey?: string;
   payoutReference?: string;
   reason?: string;
+  auditDetails?: Record<string, any>;
 }): Promise<PayrollRepoResult<PersistedPayrollRunRow>> {
   const db = params.db || (getAdminClient() as any);
 
@@ -465,10 +466,35 @@ export async function transitionPayrollRunStatus(params: {
       reason: params.reason ?? null,
       payout_reference: updated.payout_reference,
       payout_idempotency_key: updated.payout_idempotency_key,
+      ...(params.auditDetails || {}),
     },
   });
 
   return { ok: true, data: updated };
+}
+
+export async function getPriorPaidRunsForMonth(
+  db: any,
+  organizationId: string,
+  employeeId: string,
+  monthKey: string,
+  excludeRunId?: string | null
+): Promise<Array<{ id: string; net_pay: number; run_version?: number; status?: string }>> {
+  try {
+    const res = await db
+      .from("payroll_runs")
+      .select("id, net_pay, run_version, status")
+      .eq("organization_id", organizationId)
+      .eq("employee_id", employeeId)
+      .eq("payroll_month", monthKey)
+      .eq("status", "PAID");
+    const rows = Array.isArray(res?.data) ? res.data : [];
+    return rows.filter(
+      (r: any) => r && r.status === "PAID" && (!excludeRunId || r.id !== excludeRunId)
+    );
+  } catch {
+    return [];
+  }
 }
 
 /**

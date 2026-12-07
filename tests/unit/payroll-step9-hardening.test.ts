@@ -143,6 +143,14 @@ import {
   transitionPayrollRunStatus,
   upsertPayrollDraftSnapshot,
 } from "@/features/payroll/persistence";
+import {
+  computePostPaymentRevisionDelta,
+  getPayrollScheduleDisplay,
+} from "@/features/payroll/mock-data";
+import {
+  initiatePayrollPayout,
+  reconcilePayrollPayout,
+} from "@/features/payroll/server/payout-reconciliation";
 
 describe("Step 9 End-to-End Verification & Edge-Case Hardening", () => {
   beforeEach(() => {
@@ -584,5 +592,204 @@ describe("Step 9 End-to-End Verification & Edge-Case Hardening", () => {
     expect(clQuota?.uncoveredExcess).toBe(2);
     expect(clQuota?.remainingAfterMonth).toBe(0);
     expect(quotaInputBalances[0].used).toBe(5);
+  });
+});
+
+describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", () => {
+  beforeEach(() => {
+    dbState.runs.length = 0;
+    dbState.auditLogs.length = 0;
+    dbState.notifications.length = 0;
+  });
+
+  it("1. Full-month base gross pay matches authoritative monthly_salary (₹35,000, never stale ₹15,000) & post-payment revision delta blocks duplicate/reversed payout", async () => {
+    const db = getAdminClient() as any;
+    const emp = { id: "emp-kpi", full_name: "KPI Tasks Test Employee", joined_on: "2026-01-01" };
+    const cal = resolvePayrollMonthCalendar({ monthKey: "2026-11", employee: emp, holidays: [] });
+    const fullAttendance = cal.scheduledWorkingDates.map((d, i) => ({
+      id: `a-${i}`,
+      work_date: d,
+      status: "present",
+      total_minutes: 480,
+    }));
+
+    const fullMonthCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: emp,
+      salaryProfile: { id: "prof-kpi", employee_id: "emp-kpi", monthly_salary: 35000 },
+      attendanceDays: fullAttendance,
+      leaveRequests: [],
+      leaveBalances: [
+        { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+        { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+        { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+      ],
+      holidays: [],
+    });
+    expect(fullMonthCalc.monthlySalary).toBe(35000);
+    expect(fullMonthCalc.grossPay).toBe(35000);
+    expect(fullMonthCalc.netPay).toBe(35000);
+
+    // Seed v3 PAID at ₹33,250 (1.5d LOP on ₹35,000)
+    dbState.runs.push({
+      id: "run-v3-paid",
+      organization_id: "org-1",
+      employee_id: "emp-kpi",
+      payroll_month: "2026-11",
+      run_version: 3,
+      status: "PAID",
+      gross_pay: 35000,
+      total_deductions: 1750,
+      net_pay: 33250,
+      payment_method: "upi",
+      payout_idempotency_key: "idem-v3",
+      payout_reference: "432100003333",
+      approved_by: "hr-approver-1",
+      input_fingerprint: "fp-v3",
+    });
+
+    // v4 with higher net pay (₹35,000) computes +₹1,750 payable delta
+    const positiveDelta = computePostPaymentRevisionDelta({
+      revisedNetPay: 35000,
+      priorPaidRuns: [{ net_pay: 33250, version: 3, status: "PAID" }],
+    });
+    expect(positiveDelta.hasPriorPaid).toBe(true);
+    expect(positiveDelta.priorPaidAmount).toBe(33250);
+    expect(positiveDelta.payableDelta).toBe(1750);
+    expect(positiveDelta.recoveryDue).toBe(0);
+
+    // v4 APPROVED at ₹33,250 (0 delta) or ₹30,000 (negative delta) is blocked from duplicate/reversed payout
+    dbState.runs.push({
+      id: "run-v4-approved",
+      organization_id: "org-1",
+      employee_id: "emp-kpi",
+      payroll_month: "2026-11",
+      run_version: 4,
+      status: "APPROVED",
+      gross_pay: 30000,
+      total_deductions: 0,
+      net_pay: 30000,
+      payment_method: "upi",
+      approved_by: "hr-approver-1",
+      input_fingerprint: "fp-v4",
+    });
+    const blockedInit = await initiatePayrollPayout({
+      db,
+      organizationId: "org-1",
+      runId: "run-v4-approved",
+      actorId: "admin-1",
+    });
+    expect(blockedInit.ok).toBe(false);
+    if (!blockedInit.ok) {
+      expect(blockedInit.code).toBe("NO_PAYABLE_DELTA");
+    }
+  });
+
+  it("2. Overdue PAYOUT_PENDING surfaces Delayed indicator when expectedPayoutDate < todayIso", () => {
+    const overdue = getPayrollScheduleDisplay({
+      status: "PAYOUT_PENDING",
+      netPay: 33250,
+      hasBlockingExceptions: false,
+      expectedPayoutDate: "2026-12-07",
+      todayIso: "2026-12-08",
+    });
+    expect(overdue.showPayoutDate).toBe(true);
+    expect(overdue.isOverdue).toBe(true);
+    expect(overdue.shortStatusLabel).toContain("Delayed");
+
+    const onTime = getPayrollScheduleDisplay({
+      status: "PAYOUT_PENDING",
+      netPay: 33250,
+      hasBlockingExceptions: false,
+      expectedPayoutDate: "2026-12-10",
+      todayIso: "2026-12-08",
+    });
+    expect(onTime.isOverdue).toBe(false);
+    expect(onTime.shortStatusLabel).toContain("Processing (Est.)");
+  });
+
+  it("3. UTR settlement enforces maker-checker separation, rejects duplicate UTRs, and audits verified_by + verified_at", async () => {
+    const db = getAdminClient() as any;
+    dbState.runs.push(
+      {
+        id: "run-pending-1",
+        organization_id: "org-1",
+        employee_id: "emp-1",
+        payroll_month: "2026-11",
+        run_version: 1,
+        status: "PAYOUT_PENDING",
+        net_pay: 33250,
+        payment_method: "upi",
+        payout_idempotency_key: "idem-1",
+        approved_by: "hr-approver-1",
+      },
+      {
+        id: "run-pending-2",
+        organization_id: "org-1",
+        employee_id: "emp-2",
+        payroll_month: "2026-11",
+        run_version: 1,
+        status: "PAYOUT_PENDING",
+        net_pay: 15000,
+        payment_method: "upi",
+        payout_idempotency_key: "idem-2",
+        approved_by: "hr-approver-1",
+      }
+    );
+
+    // 3a. Non-admin HR approver cannot self-verify UTR
+    const selfVerify = await reconcilePayrollPayout({
+      db,
+      organizationId: "org-1",
+      runId: "run-pending-1",
+      actorId: "hr-approver-1",
+      callerRole: "hr",
+      providerStatus: "SETTLED",
+      paymentReference: "432100009999",
+      settledAmount: 33250,
+    });
+    expect(selfVerify.ok).toBe(false);
+    if (!selfVerify.ok) {
+      expect(selfVerify.code).toBe("SELF_VERIFICATION_FORBIDDEN");
+    }
+
+    // 3b. Different verifier succeeds and logs verified_by + verified_at
+    const validVerify = await reconcilePayrollPayout({
+      db,
+      organizationId: "org-1",
+      runId: "run-pending-1",
+      actorId: "hr-verifier-2",
+      callerRole: "hr",
+      providerStatus: "SETTLED",
+      paymentReference: "432100009999",
+      settledAmount: 33250,
+    });
+    expect(validVerify.ok).toBe(true);
+    if (validVerify.ok) {
+      expect(validVerify.run.status).toBe("PAID");
+      expect(validVerify.run.payout_reference).toBe("432100009999");
+    }
+    const verifyLog = dbState.auditLogs.find(
+      (l) => l.payroll_run_id === "run-pending-1" && l.to_status === "PAID"
+    );
+    expect(verifyLog).toBeTruthy();
+    expect(verifyLog.details.verified_by).toBe("hr-verifier-2");
+    expect(typeof verifyLog.details.verified_at).toBe("string");
+
+    // 3c. Duplicate UTR on another run is rejected
+    const dupVerify = await reconcilePayrollPayout({
+      db,
+      organizationId: "org-1",
+      runId: "run-pending-2",
+      actorId: "hr-verifier-2",
+      callerRole: "hr",
+      providerStatus: "SETTLED",
+      paymentReference: "432100009999",
+      settledAmount: 15000,
+    });
+    expect(dupVerify.ok).toBe(false);
+    if (!dupVerify.ok) {
+      expect(dupVerify.code).toBe("DUPLICATE_UTR");
+    }
   });
 });

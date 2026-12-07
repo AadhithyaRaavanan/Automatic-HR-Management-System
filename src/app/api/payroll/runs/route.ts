@@ -9,9 +9,11 @@ import {
   computePayrollInputFingerprint,
   createPayrollRevision,
   detectStalePayrollInputs,
+  getPriorPaidRunsForMonth,
   transitionPayrollRunStatus,
   upsertPayrollDraftSnapshot,
 } from "@/features/payroll/persistence";
+import { computePostPaymentRevisionDelta } from "@/features/payroll/mock-data";
 import {
   enrichPayrollExceptions,
   isMissingPayrollTableError,
@@ -26,6 +28,7 @@ import {
   isDemoEmployeeId,
   isLocalDevDemoPayrollAllowed,
   listDevDemoDirectoryEmployees,
+  listDevDemoPriorPaidRuns,
   transitionDevDemoRunStatus,
   upsertDevDemoRun,
 } from "@/features/payroll/server/dev-demo-store";
@@ -80,11 +83,21 @@ export async function GET(request: NextRequest) {
       employeeId,
       monthKey,
     });
+    const priorPaid = listDevDemoPriorPaidRuns(employeeId, monthKey, demoState.run?.id);
+    const revisionSummary = computePostPaymentRevisionDelta({
+      revisedNetPay: demoState.run ? Number(demoState.run.net_pay || 0) : demoState.liveCalculation.netPay,
+      priorPaidRuns: priorPaid.map((r) => ({
+        net_pay: Number(r.net_pay || 0),
+        version: r.run_version,
+        status: r.status,
+      })),
+    });
     return NextResponse.json({
       run: demoState.run,
       migrationPending: false,
       isStale: demoState.isStale,
       liveCalculation: demoState.liveCalculation,
+      revisionSummary,
       exceptions: enrichPayrollExceptions(
         demoState.liveCalculation.exceptions,
         monthKey,
@@ -129,11 +142,28 @@ export async function GET(request: NextRequest) {
       employeeId
     );
 
+    const priorPaidRuns = await getPriorPaidRunsForMonth(
+      db,
+      auth.context.organizationId,
+      employeeId,
+      monthKey,
+      run?.id
+    );
+    const revisionSummary = computePostPaymentRevisionDelta({
+      revisedNetPay: run ? Number(run.net_pay || 0) : liveCalculation.netPay,
+      priorPaidRuns: priorPaidRuns.map((r) => ({
+        net_pay: Number(r.net_pay || 0),
+        version: r.run_version,
+        status: r.status,
+      })),
+    });
+
     return NextResponse.json({
       run,
       migrationPending,
       isStale,
       liveCalculation,
+      revisionSummary,
       exceptions,
       paymentMethod: loaded.paymentMethod,
       maskedPaymentDestination: loaded.maskedPaymentDestination,
@@ -303,10 +333,20 @@ export async function POST(request: NextRequest) {
           const status = res.code === "SNAPSHOT_IMMUTABLE" ? 409 : 400;
           return NextResponse.json({ error: res.error, code: res.code }, { status });
         }
+        const priorPaid = listDevDemoPriorPaidRuns(employeeId, monthKey, res.run.id);
+        const revisionSummary = computePostPaymentRevisionDelta({
+          revisedNetPay: Number(res.run.net_pay || 0),
+          priorPaidRuns: priorPaid.map((r) => ({
+            net_pay: Number(r.net_pay || 0),
+            version: r.run_version,
+            status: r.status,
+          })),
+        });
         return NextResponse.json({
           run: res.run,
           isStale: false,
           liveCalculation: res.liveCalculation,
+          revisionSummary,
           exceptions: enrichPayrollExceptions(
             res.liveCalculation.exceptions,
             monthKey,
@@ -330,6 +370,52 @@ export async function POST(request: NextRequest) {
         }
         return NextResponse.json({ run: updated });
       }
+      if (action === "publish") {
+        const runId = String(body.runId || "").trim();
+        const demoState = getOrComputeDevDemoRunState({
+          organizationId: auth.context.organizationId,
+          employeeId,
+          monthKey,
+        });
+        const priorPaid = listDevDemoPriorPaidRuns(employeeId, monthKey, runId || demoState.run?.id);
+        const delta = computePostPaymentRevisionDelta({
+          revisedNetPay: demoState.run
+            ? Number(demoState.run.net_pay || 0)
+            : demoState.liveCalculation.netPay,
+          priorPaidRuns: priorPaid.map((r) => ({
+            net_pay: Number(r.net_pay || 0),
+            version: r.run_version,
+            status: r.status,
+          })),
+        });
+        if (delta.hasPriorPaid && delta.payableDelta <= 0) {
+          return NextResponse.json(
+            {
+              error:
+                delta.recoveryDue > 0
+                  ? `Payout blocked: ₹${delta.priorPaidAmount.toLocaleString("en-IN")} was already paid on a prior revision and revised net pay is lower by ₹${delta.recoveryDue.toLocaleString("en-IN")}.`
+                  : `Payout blocked: ₹${delta.priorPaidAmount.toLocaleString("en-IN")} was already paid on a prior revision with ₹0 remaining payable delta.`,
+              code: "NO_PAYABLE_DELTA",
+            },
+            { status: 409 }
+          );
+        }
+        const updated = runId
+          ? transitionDevDemoRunStatus({
+              runId,
+              nextStatus: "PAYOUT_PENDING",
+              actorId: auth.context.userId,
+            })
+          : null;
+        if (!updated) {
+          return NextResponse.json({ error: "Approved run not found." }, { status: 400 });
+        }
+        return NextResponse.json({
+          run: updated,
+          idempotentReplay: false,
+          awaitingSettlement: true,
+        });
+      }
       if (action === "revise") {
         const revisionReason = String(body.revisionReason || "").trim();
         const rev = createDevDemoRevision({
@@ -339,10 +425,20 @@ export async function POST(request: NextRequest) {
           actorId: auth.context.userId,
           revisionReason,
         });
+        const priorPaid = listDevDemoPriorPaidRuns(employeeId, monthKey, rev.run.id);
+        const revisionSummary = computePostPaymentRevisionDelta({
+          revisedNetPay: Number(rev.run.net_pay || 0),
+          priorPaidRuns: priorPaid.map((r) => ({
+            net_pay: Number(r.net_pay || 0),
+            version: r.run_version,
+            status: r.status,
+          })),
+        });
         return NextResponse.json({
           run: rev.run,
           isStale: false,
           liveCalculation: rev.liveCalculation,
+          revisionSummary,
           exceptions: enrichPayrollExceptions(
             rev.liveCalculation.exceptions,
             monthKey,
@@ -397,10 +493,27 @@ export async function POST(request: NextRequest) {
         });
       }
 
+      const priorPaidRuns = await getPriorPaidRunsForMonth(
+        db,
+        auth.context.organizationId,
+        employeeId,
+        monthKey,
+        upsertRes.data.id
+      );
+      const revisionSummary = computePostPaymentRevisionDelta({
+        revisedNetPay: Number(upsertRes.data.net_pay || 0),
+        priorPaidRuns: priorPaidRuns.map((r) => ({
+          net_pay: Number(r.net_pay || 0),
+          version: r.run_version,
+          status: r.status,
+        })),
+      });
+
       return NextResponse.json({
         run: upsertRes.data,
         isStale: false,
         liveCalculation: calculation,
+        revisionSummary,
         exceptions: enrichPayrollExceptions(calculation.exceptions, monthKey, employeeId),
         paymentMethod: loaded.paymentMethod,
         maskedPaymentDestination: loaded.maskedPaymentDestination,
@@ -523,10 +636,27 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const priorPaidRuns = await getPriorPaidRunsForMonth(
+        db,
+        auth.context.organizationId,
+        employeeId,
+        monthKey,
+        revRes.data.id
+      );
+      const revisionSummary = computePostPaymentRevisionDelta({
+        revisedNetPay: Number(revRes.data.net_pay || 0),
+        priorPaidRuns: priorPaidRuns.map((r) => ({
+          net_pay: Number(r.net_pay || 0),
+          version: r.run_version,
+          status: r.status,
+        })),
+      });
+
       return NextResponse.json({
         run: revRes.data,
         isStale: false,
         liveCalculation: calculation,
+        revisionSummary,
         exceptions: enrichPayrollExceptions(calculation.exceptions, monthKey, employeeId),
       });
     }
