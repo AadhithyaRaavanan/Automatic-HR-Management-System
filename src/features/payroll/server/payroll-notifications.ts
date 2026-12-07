@@ -2,7 +2,7 @@ import "server-only";
 
 import { notify } from "@/features/notifications/notify";
 import { getHrUsers } from "@/features/notifications/recipients";
-import { formatInr, formatPayrollDate } from "@/features/payroll/mock-data";
+import { formatInr, formatPaymentMethodLabel, formatPayrollDate } from "@/features/payroll/mock-data";
 import type { PersistedPayrollRunRow } from "@/features/payroll/persistence";
 
 export interface NotifyPayrollTransitionParams {
@@ -23,13 +23,15 @@ export async function notifyPayrollTransition(
 ): Promise<{ sent: boolean; dedupeKey: string }> {
   const { organizationId, run, actorId, reason } = params;
   const dedupeKey = `payroll-transition:${run.id}:${run.status}`;
-  const maskedDest =
-    run.masked_payment_destination ||
-    (run.payment_method === "net_banking"
-      ? "Net Banking (Masked)"
-      : run.payment_method === "payout_link"
-      ? "Automated Payout Link (Masked)"
-      : "UPI (Masked)");
+  const methodLabel = formatPaymentMethodLabel(run.payment_method);
+  const maskedDest = run.masked_payment_destination || methodLabel;
+  const channelDisplay =
+    maskedDest && maskedDest.toLowerCase() !== methodLabel.toLowerCase()
+      ? `${methodLabel} (${maskedDest})`
+      : methodLabel;
+  const grossPay = Number(run.gross_pay || 0);
+  const totalDeductions = Number(run.total_deductions || 0);
+  const netPay = Number(run.net_pay || 0);
 
   if (run.status === "NEEDS_REVIEW") {
     const hrIds =
@@ -66,7 +68,7 @@ export async function notifyPayrollTransition(
       type: "payroll_published",
       typeGroup: "requests",
       title: `Payslip Published — ${run.payroll_month}`,
-      body: `Your ${run.payroll_month} payslip (${formatInr(Number(run.net_pay || 0))}) has been published.${scheduleText} via ${maskedDest}.`,
+      body: `Your ${run.payroll_month} payslip is published (${formatInr(netPay)}). Gross: ${formatInr(grossPay)}, Deductions: -${formatInr(totalDeductions)}, Net: ${formatInr(netPay)}.${scheduleText} · Paid via ${channelDisplay}.`,
       link: "/payroll",
       entityType: "payroll_run",
       entityId: run.id,
@@ -88,7 +90,7 @@ export async function notifyPayrollTransition(
       type: "payroll_payout",
       typeGroup: "requests",
       title: `Payout Confirmed — ${run.payroll_month}`,
-      body: `${formatInr(Number(run.net_pay || 0))} settled${settledOn} via ${maskedDest}. Ref: ${run.payout_reference || "Verified"}.`,
+      body: `${formatInr(netPay)} paid via ${channelDisplay}${settledOn}. Earnings: Gross ${formatInr(grossPay)}, Deductions -${formatInr(totalDeductions)}, Net ${formatInr(netPay)}. Ref: ${run.payout_reference || "Verified"}.`,
       link: "/payroll",
       entityType: "payroll_run",
       entityId: run.id,

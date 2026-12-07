@@ -23,12 +23,14 @@ import {
 } from "@/features/payroll/server/payout-reconciliation";
 import { runScheduledMonthlyPayrollDrafts } from "@/features/payroll/server/scheduled-draft-job";
 import {
+  formatPaymentMethodLabel,
   isSupportedNetBankingRail,
   isSupportedPaymentMethod,
   isValidIfscCode,
   isValidUpiId,
   maskPayoutLinkContact,
 } from "@/features/payroll/mock-data";
+import { buildPayslipPdfBytes } from "@/features/payroll/payslip-pdf";
 import { sanitizePayrollAuditDetails } from "@/features/payroll/persistence";
 
 function createPhase5MockDb() {
@@ -408,5 +410,35 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       expect(settledLink.run.status).toBe("PAID");
       expect(settledLink.run.payout_reference).toBe("GWUTR88221100");
     }
+  });
+
+  it("4. Formats payment method labels and generates valid downloadable PDF receipts", () => {
+    expect(formatPaymentMethodLabel("upi")).toBe("UPI");
+    expect(formatPaymentMethodLabel("net_banking")).toBe("NetBanking");
+    expect(formatPaymentMethodLabel("payout_link")).toBe("Automated Payout Link");
+
+    const pdfBytes = buildPayslipPdfBytes({
+      employeeName: "Ashok Kumar",
+      payrollMonth: "2026-11",
+      runVersion: 1,
+      status: "PAID",
+      paymentMethod: "net_banking",
+      payoutReference: "UTR99887766",
+      payoutDateIso: "2026-12-07",
+      actualWorkedDays: 22,
+      paidLeaveDays: 1,
+      unpaidDays: 0,
+      payableWorkingDays: 23,
+      divisorDays: 23,
+      grossPay: 30000,
+      totalDeductions: 0,
+      netPay: 30000,
+    });
+    const pdfText = new TextDecoder().decode(pdfBytes);
+    expect(pdfText.startsWith("%PDF-1.4")).toBe(true);
+    expect(pdfText).toContain("Ashok Kumar");
+    expect(pdfText).toContain("Paid via NetBanking");
+    expect(pdfText).toContain("Gross Pay Earned: Rs. 30,000");
+    expect(pdfText).toContain("Net Payable Amount: Rs. 30,000 \\(Paid via NetBanking\\)");
   });
 });

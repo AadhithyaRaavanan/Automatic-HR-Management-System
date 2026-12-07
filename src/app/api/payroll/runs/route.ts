@@ -151,41 +151,55 @@ export async function POST(request: NextRequest) {
         error?: string;
       }> = [];
 
-      for (const emp of directory.employees) {
-        const loaded = await loadEmployeePayrollInput({
-          db,
-          organizationId: auth.context.organizationId,
-          employeeId: emp.employeeId,
-          monthKey,
-        });
-        const calculation = calculateEmployeePayroll(loaded.input);
-        const inputFingerprint = computePayrollInputFingerprint(loaded.input);
-        const upsertRes = await upsertPayrollDraftSnapshot({
-          db,
-          organizationId: auth.context.organizationId,
-          actorId: auth.context.userId,
-          calculation,
-          inputFingerprint,
-          paymentMethod: loaded.paymentMethod,
-          maskedPaymentDestination: loaded.maskedPaymentDestination,
-        });
-
-        results.push(
-          upsertRes.ok
-            ? {
+      const CHUNK_SIZE = 6;
+      for (let i = 0; i < directory.employees.length; i += CHUNK_SIZE) {
+        const chunk = directory.employees.slice(i, i + CHUNK_SIZE);
+        const chunkResults = await Promise.all(
+          chunk.map(async (emp) => {
+            try {
+              const loaded = await loadEmployeePayrollInput({
+                db,
+                organizationId: auth.context.organizationId,
                 employeeId: emp.employeeId,
-                fullName: emp.fullName,
-                ok: true,
-                status: upsertRes.data.status,
-                netPay: upsertRes.data.net_pay,
-              }
-            : {
+                monthKey,
+              });
+              const calculation = calculateEmployeePayroll(loaded.input);
+              const inputFingerprint = computePayrollInputFingerprint(loaded.input);
+              const upsertRes = await upsertPayrollDraftSnapshot({
+                db,
+                organizationId: auth.context.organizationId,
+                actorId: auth.context.userId,
+                calculation,
+                inputFingerprint,
+                paymentMethod: loaded.paymentMethod,
+                maskedPaymentDestination: loaded.maskedPaymentDestination,
+              });
+
+              return upsertRes.ok
+                ? {
+                    employeeId: emp.employeeId,
+                    fullName: emp.fullName,
+                    ok: true,
+                    status: upsertRes.data.status,
+                    netPay: upsertRes.data.net_pay,
+                  }
+                : {
+                    employeeId: emp.employeeId,
+                    fullName: emp.fullName,
+                    ok: false,
+                    error: upsertRes.error,
+                  };
+            } catch (err: any) {
+              return {
                 employeeId: emp.employeeId,
                 fullName: emp.fullName,
                 ok: false,
-                error: upsertRes.error,
-              }
+                error: err?.message || "Calculation failed",
+              };
+            }
+          })
         );
+        results.push(...chunkResults);
       }
 
       return NextResponse.json({ batch: true, results });

@@ -36,6 +36,13 @@ export function isSupportedNetBankingRail(raw: unknown): raw is NetBankingRailTy
     normalized === "NACH_BULK"
   );
 }
+
+export function formatPaymentMethodLabel(method?: PaymentMethodType | string | null): string {
+  const normalized = String(method || "").trim().toLowerCase();
+  if (normalized === "upi") return "UPI";
+  if (normalized === "payout_link") return "Automated Payout Link";
+  return "NetBanking";
+}
 export type LeaveCategoryCode = "CL" | "SL" | "EL";
 
 export type PayrollRunStatus =

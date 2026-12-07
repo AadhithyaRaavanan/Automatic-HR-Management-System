@@ -6,15 +6,18 @@ import {
   AlertTriangle,
   Bell,
   CalendarCheck,
+  CalendarDays,
   CheckCircle2,
   ExternalLink,
   GitBranchPlus,
+  IndianRupee,
   Layers,
   Loader2,
   Mail,
   RefreshCw,
   Send,
   ShieldCheck,
+  Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -23,6 +26,7 @@ import {
   PayrollRunStatus,
   formatInr,
   formatMonthKeyLabel,
+  formatPaymentMethodLabel,
   formatPayrollDate,
   formatPayrollDateLong,
 } from "@/features/payroll/mock-data";
@@ -37,6 +41,14 @@ import type {
 interface PayrollRunsTabProps {
   employee: DirectoryPayrollEmployee;
   onNavigateToProfile?: () => void;
+}
+
+interface CachedRunSnapshot {
+  run: PersistedPayrollRunRow | null;
+  isStale: boolean;
+  liveCalculation: PayrollCalculationResult | null;
+  exceptions: PayrollActionableException[];
+  maskedPaymentDestination: string | null;
 }
 
 const LIFECYCLE_BADGE_STYLES: Record<PayrollRunStatus, string> = {
@@ -77,34 +89,90 @@ export function PayrollRunsTab({
     [selectedMonthKey]
   );
 
-  const fetchRunState = React.useCallback(async () => {
-    if (!employee?.employeeId) return;
+  const runCacheRef = React.useRef<Map<string, CachedRunSnapshot>>(new Map());
+  const activeAbortRef = React.useRef<AbortController | null>(null);
 
-    setLoading(true);
-    try {
-      const res = await fetch(
-        `/api/payroll/runs?employee_id=${encodeURIComponent(employee.employeeId)}&month=${encodeURIComponent(selectedMonthKey)}`,
-        { cache: "no-store" }
-      );
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        toast.error(data?.error || "Failed to load payroll calculation.");
-        return;
+  const applySnapshotToState = React.useCallback(
+    (cacheKey: string, payload: CachedRunSnapshot) => {
+      runCacheRef.current.set(cacheKey, payload);
+      setRun(payload.run);
+      setIsStale(payload.isStale);
+      setLiveCalc(payload.liveCalculation);
+      setExceptions(payload.exceptions);
+      setMaskedDest(payload.maskedPaymentDestination);
+    },
+    []
+  );
+
+  const fetchRunState = React.useCallback(
+    async (opts?: { forceFresh?: boolean }) => {
+      if (!employee?.employeeId) return;
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      const cached = !opts?.forceFresh ? runCacheRef.current.get(cacheKey) : undefined;
+
+      if (cached) {
+        setRun(cached.run);
+        setIsStale(cached.isStale);
+        setLiveCalc(cached.liveCalculation);
+        setExceptions(cached.exceptions);
+        setMaskedDest(cached.maskedPaymentDestination);
+        setLoading(false);
+      } else {
+        setRun(null);
+        setIsStale(false);
+        setLiveCalc(null);
+        setExceptions([]);
+        setMaskedDest(null);
+        setLoading(true);
       }
-      setRun(data.run || null);
-      setIsStale(Boolean(data.isStale));
-      setLiveCalc(data.liveCalculation || null);
-      setExceptions(Array.isArray(data.exceptions) ? data.exceptions : []);
-      setMaskedDest(data.maskedPaymentDestination || null);
-    } catch {
-      toast.error("Network error loading payroll run.");
-    } finally {
-      setLoading(false);
-    }
-  }, [employee, selectedMonthKey]);
+
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+
+      try {
+        const res = await fetch(
+          `/api/payroll/runs?employee_id=${encodeURIComponent(employee.employeeId)}&month=${encodeURIComponent(selectedMonthKey)}`,
+          { cache: "no-store", signal: controller.signal }
+        );
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          toast.error(data?.error || "Failed to load payroll calculation.");
+          return;
+        }
+        applySnapshotToState(cacheKey, {
+          run: data.run || null,
+          isStale: Boolean(data.isStale),
+          liveCalculation: data.liveCalculation || null,
+          exceptions: Array.isArray(data.exceptions) ? data.exceptions : [],
+          maskedPaymentDestination: data.maskedPaymentDestination || null,
+        });
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          toast.error("Network error loading payroll run.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [
+      employee.employeeId,
+      employee.profile.monthlySalary,
+      employee.profile.updatedAt,
+      selectedMonthKey,
+      applySnapshotToState,
+    ]
+  );
 
   React.useEffect(() => {
     fetchRunState();
+    return () => {
+      activeAbortRef.current?.abort();
+    };
   }, [fetchRunState]);
 
   const activeCalc: PayrollCalculationResult | null = React.useMemo(() => {
@@ -143,8 +211,15 @@ export function PayrollRunsTab({
         toast.error(data?.error || "Failed to calculate payroll draft.");
         return;
       }
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      applySnapshotToState(cacheKey, {
+        run: data.run || null,
+        isStale: false,
+        liveCalculation: data.liveCalculation || liveCalc,
+        exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
+        maskedPaymentDestination: data.maskedPaymentDestination ?? maskedDest,
+      });
       toast.success(`Saved ${monthLabel} draft for ${employee.fullName}.`);
-      await fetchRunState();
     } catch {
       toast.error("Network error during payroll calculation.");
     } finally {
@@ -171,10 +246,11 @@ export function PayrollRunsTab({
       }
       const okCount = (data.results || []).filter((r: any) => r.ok).length;
       const failCount = (data.results || []).length - okCount;
+      runCacheRef.current.clear();
       toast.success(
         `Batch recalculated ${okCount} employee(s) for ${monthLabel}${failCount > 0 ? ` (${failCount} finalized skipped)` : ""}.`
       );
-      await fetchRunState();
+      await fetchRunState({ forceFresh: true });
     } catch {
       toast.error("Network error during batch calculation.");
     } finally {
@@ -205,8 +281,15 @@ export function PayrollRunsTab({
         toast.error(data?.error || "Approval blocked.");
         return;
       }
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      applySnapshotToState(cacheKey, {
+        run: data.run || run,
+        isStale: false,
+        liveCalculation: liveCalc,
+        exceptions,
+        maskedPaymentDestination: maskedDest,
+      });
       toast.success(`Approved ${monthLabel} payroll for ${employee.fullName}.`);
-      await fetchRunState();
     } catch {
       toast.error("Network error while approving payroll.");
     } finally {
@@ -232,11 +315,18 @@ export function PayrollRunsTab({
         toast.error(data?.error || "Failed to initiate payout.");
         return;
       }
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      applySnapshotToState(cacheKey, {
+        run: data.run || run,
+        isStale: false,
+        liveCalculation: liveCalc,
+        exceptions,
+        maskedPaymentDestination: maskedDest,
+      });
       toast.success(
         `Payout initiated (PAYOUT_PENDING) for ${employee.fullName}. Verify UTR settlement to finalize.`
       );
-      setSettledAmountInput(String(run.net_pay || activeCalc?.netPay || 0));
-      await fetchRunState();
+      setSettledAmountInput(String(data.run?.net_pay || run.net_pay || activeCalc?.netPay || 0));
     } catch {
       toast.error("Network error while initiating payout.");
     } finally {
@@ -265,10 +355,17 @@ export function PayrollRunsTab({
         toast.error(data?.error || "Settlement verification failed.");
         return;
       }
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      applySnapshotToState(cacheKey, {
+        run: data.run || run,
+        isStale: false,
+        liveCalculation: liveCalc,
+        exceptions,
+        maskedPaymentDestination: maskedDest,
+      });
       toast.success(`Reconciled payout status: ${data.run?.status}`);
       setReconcileModalOpen(false);
       setUtrReference("");
-      await fetchRunState();
     } catch {
       toast.error("Network error during settlement verification.");
     } finally {
@@ -300,10 +397,17 @@ export function PayrollRunsTab({
         toast.error(data?.error || "Failed to create revision.");
         return;
       }
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      applySnapshotToState(cacheKey, {
+        run: data.run || null,
+        isStale: false,
+        liveCalculation: data.liveCalculation || liveCalc,
+        exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
+        maskedPaymentDestination: maskedDest,
+      });
       toast.success(`Created revision v${data.run?.run_version} for ${employee.fullName}.`);
       setRevisionModalOpen(false);
       setRevisionReason("");
-      await fetchRunState();
     } catch {
       toast.error("Network error creating payroll revision.");
     } finally {
@@ -311,13 +415,10 @@ export function PayrollRunsTab({
     }
   };
 
-  const paymentSummaryLabel =
-    maskedDest ||
-    (employee.profile.paymentMethod === "upi"
-      ? `UPI (${employee.profile.upiIdMasked || "Not configured"})`
-      : employee.profile.paymentMethod === "payout_link"
-      ? `Automated Payout Link (${employee.profile.payoutLinkContactMasked || "Not configured"})`
-      : `Net Banking · ${employee.profile.netBankingRail || "IMPS"} (${employee.profile.bankName || "Bank"} • ${employee.profile.maskedAccount || "••••"})`);
+  const paymentMethodLabel = formatPaymentMethodLabel(
+    run?.payment_method || employee.profile.paymentMethod
+  );
+  const paymentSummaryLabel = paymentMethodLabel;
 
   const payoutScheduleDate =
     currentStatus === "PAID" && run?.paid_at
@@ -449,6 +550,94 @@ export function PayrollRunsTab({
                   <span>Verify Settlement (UTR)</span>
                 </button>
               )}
+          </div>
+        </div>
+
+        {/* Employee Selection Summary: Monthly Salary, Days Worked & Current Salary to Pay */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-4 rounded-xl bg-card-subtle border border-border-light flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+              <IndianRupee className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
+                Monthly Salary
+              </p>
+              <p className="text-lg sm:text-xl font-extrabold text-text-primary tabular-nums mt-0.5">
+                {employee.profile.monthlySalary > 0
+                  ? formatInr(employee.profile.monthlySalary)
+                  : "Not set"}
+              </p>
+              <p className="text-[11px] text-text-secondary tabular-nums truncate">
+                {activeCalc
+                  ? `${formatInr(activeCalc.dailyRate)}/day (${activeCalc.divisorDays}d divisor)`
+                  : employee.profile.monthlySalary > 0
+                  ? `${formatInr(Math.round(employee.profile.monthlySalary / 30))}/day est.`
+                  : "Set monthly salary in Salary & Payout"}
+              </p>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-card-subtle border border-border-light flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+              <CalendarDays className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
+                Days Worked ({monthLabel})
+              </p>
+              <p className="text-lg sm:text-xl font-extrabold text-text-primary tabular-nums mt-0.5">
+                {activeCalc ? `${activeCalc.actualWorkedDays}d` : loading ? "…" : "—"}
+              </p>
+              <p className="text-[11px] text-text-secondary tabular-nums truncate">
+                {activeCalc
+                  ? `${activeCalc.payableWorkingDays}d payable of ${activeCalc.calendar.scheduledWorkingDays}d sched`
+                  : "Loading period attendance…"}
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={cn(
+              "p-4 rounded-xl border flex items-center gap-3",
+              currentStatus === "PAID"
+                ? "bg-emerald-50/70 border-emerald-200"
+                : "bg-brand-purple/5 border-brand-purple/25"
+            )}
+          >
+            <div
+              className={cn(
+                "w-10 h-10 rounded-xl flex items-center justify-center shrink-0",
+                currentStatus === "PAID"
+                  ? "bg-emerald-100 text-emerald-700"
+                  : "bg-brand-purple/10 text-brand-purple"
+              )}
+            >
+              <Wallet className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p
+                className={cn(
+                  "text-[10px] font-extrabold uppercase tracking-wider",
+                  currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
+                )}
+              >
+                Current Salary to Pay
+              </p>
+              <p
+                className={cn(
+                  "text-lg sm:text-xl font-extrabold tabular-nums mt-0.5",
+                  currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
+                )}
+              >
+                {activeCalc ? formatInr(activeCalc.netPay) : loading ? "…" : "—"}
+              </p>
+              <p className="text-[11px] text-text-secondary tabular-nums truncate">
+                {activeCalc
+                  ? `${payoutSchedulePrefix}: ${payoutDateShort}`
+                  : "Calculating current pay…"}
+              </p>
+            </div>
           </div>
         </div>
 
@@ -739,8 +928,8 @@ export function PayrollRunsTab({
               </p>
               <p className="text-xs text-text-secondary leading-relaxed break-words">
                 {currentStatus === "PAID"
-                  ? `${formatInr(activeCalc.netPay)} settled on ${payoutDateShort} via ${paymentSummaryLabel}.${run?.payout_reference ? ` Ref: ${run.payout_reference}.` : ""}`
-                  : `${formatInr(activeCalc.netPay)} scheduled for payout on ${payoutDateShort} via ${paymentSummaryLabel}.`}
+                  ? `${formatInr(activeCalc.netPay)} paid via ${paymentSummaryLabel} on ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).${run?.payout_reference ? ` Ref: ${run.payout_reference}.` : ""}`
+                  : `${formatInr(activeCalc.netPay)} scheduled via ${paymentSummaryLabel} on ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).`}
               </p>
             </div>
           </div>
@@ -762,10 +951,10 @@ export function PayrollRunsTab({
 
             <div className="p-3.5 rounded-xl bg-card-subtle/80 border border-border-light space-y-2 flex-1">
               <p className="text-xs font-bold text-text-primary break-words">
-                Subject: Payslip &amp; Payout Schedule — {monthLabel}
+                Subject: Payslip &amp; Earnings Summary — {monthLabel}
               </p>
               <pre className="text-[11px] text-text-secondary whitespace-pre-wrap break-words font-sans leading-relaxed">
-                {`Hi ${employee.fullName.split(" ")[0]},\n\nYour payroll for ${monthLabel} is ready.\n• Payable Days: ${activeCalc.payableWorkingDays} (${activeCalc.actualWorkedDays} worked + ${activeCalc.paidLeaveDays} paid leave)\n• Net Payable Amount: ${formatInr(activeCalc.netPay)}\n• ${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${payoutDateLong}\n• Payout Rail: ${paymentSummaryLabel}`}
+                {`Hi ${employee.fullName.split(" ")[0]},\n\nHere is your earnings summary for ${monthLabel}:\n• Days Worked: ${activeCalc.actualWorkedDays}d (${activeCalc.payableWorkingDays}d payable)\n• Gross Pay Earned: ${formatInr(activeCalc.grossPay)}\n• Total Deductions: -${formatInr(activeCalc.totalDeductions)}\n• Net Payable: ${formatInr(activeCalc.netPay)}\n• Payment Method: ${currentStatus === "PAID" ? "Paid via" : "Paid/Scheduled via"} ${paymentSummaryLabel}\n• ${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${payoutDateLong}`}
               </pre>
             </div>
           </div>

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveTenantCaller } from "@/features/auth/tenant-context";
-import { getAdminClient } from "@/lib/supabase/admin";
+import { getAdminClient, isSupabaseAdminConfigured } from "@/lib/supabase/admin";
+import { createClient } from "@/lib/supabase/server";
 import {
   listOrgPayrollDirectory,
   loadActivePayrollPolicy,
@@ -16,7 +17,11 @@ export async function GET(request: NextRequest) {
   if ("response" in auth) return auth.response;
 
   try {
-    const db = getAdminClient() as any;
+    const db = (
+      typeof isSupabaseAdminConfigured === "function" && !isSupabaseAdminConfigured()
+        ? createClient()
+        : getAdminClient()
+    ) as any;
     const [directory, policy] = await Promise.all([
       listOrgPayrollDirectory(db, auth.context.organizationId),
       loadActivePayrollPolicy(db, auth.context.organizationId),

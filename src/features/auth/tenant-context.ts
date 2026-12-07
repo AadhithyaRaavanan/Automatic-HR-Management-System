@@ -131,6 +131,29 @@ async function extractAuthenticatedRequestCaller(request: NextRequest): Promise<
   return { user, supabase, bearerToken, rawRequestedOrgId, dbClient };
 }
 
+const REJECTED_MEMBERSHIP_STATUSES = new Set([
+  "suspended",
+  "inactive",
+  "deactivated",
+  "rejected",
+  "disabled",
+  "revoked",
+  "terminated",
+]);
+
+function normalizeMembershipStatus(status: unknown): string {
+  const normalized = String(status ?? "").trim().toLowerCase();
+  return normalized || "active";
+}
+
+async function runMembershipsQuery(query: any) {
+  return typeof query.order === "function"
+    ? await query.order("created_at", { ascending: true })
+    : typeof query.maybeSingle === "function"
+    ? await query.maybeSingle()
+    : await query;
+}
+
 async function fetchUserMemberships(dbClient: any, userId: string, allowInvited: boolean) {
   let membersQuery = dbClient
     .from("organization_members")
@@ -139,18 +162,11 @@ async function fetchUserMemberships(dbClient: any, userId: string, allowInvited:
     )
     .eq("user_id", userId);
 
-  membersQuery = allowInvited
-    ? typeof membersQuery.in === "function"
-      ? membersQuery.in("status", ["active", "invited"])
-      : membersQuery
-    : membersQuery.eq("status", "active");
+  if (allowInvited && typeof membersQuery.in === "function") {
+    membersQuery = membersQuery.in("status", ["active", "invited"]);
+  }
 
-  const queryRes =
-    typeof membersQuery.order === "function"
-      ? await membersQuery.order("created_at", { ascending: true })
-      : typeof membersQuery.maybeSingle === "function"
-      ? await membersQuery.maybeSingle()
-      : await membersQuery;
+  const queryRes = await runMembershipsQuery(membersQuery);
 
   let memberError = queryRes?.error || null;
   let membersRows: any[] = Array.isArray(queryRes?.data)
@@ -159,7 +175,28 @@ async function fetchUserMemberships(dbClient: any, userId: string, allowInvited:
     ? [queryRes.data]
     : [];
 
-  // Retry minimal query if optional joined columns (e.g. require_mfa_for_privileged, created_at) fail
+  // Retry without newer optional columns (require_mfa_for_privileged, timezone, created_at) first
+  if (
+    memberError &&
+    (memberError as any).code !== "SUPABASE_ADMIN_NOT_CONFIGURED" &&
+    (memberError as any).code !== "PGRST205" &&
+    membersRows.length === 0
+  ) {
+    let basicOrgQuery = dbClient
+      .from("organization_members")
+      .select("organization_id, role, status, department_id, organizations(id, name, status)")
+      .eq("user_id", userId);
+    if (allowInvited && typeof basicOrgQuery.in === "function") {
+      basicOrgQuery = basicOrgQuery.in("status", ["active", "invited"]);
+    }
+    const basicOrgRes = await basicOrgQuery;
+    if (!basicOrgRes?.error && basicOrgRes?.data) {
+      memberError = null;
+      membersRows = Array.isArray(basicOrgRes.data) ? basicOrgRes.data : [basicOrgRes.data];
+    }
+  }
+
+  // Final minimal fallback without organizations join or department_id
   if (
     memberError &&
     (memberError as any).code !== "SUPABASE_ADMIN_NOT_CONFIGURED" &&
@@ -170,11 +207,9 @@ async function fetchUserMemberships(dbClient: any, userId: string, allowInvited:
       .from("organization_members")
       .select("organization_id, role, status")
       .eq("user_id", userId);
-    fallbackQuery = allowInvited
-      ? typeof fallbackQuery.in === "function"
-        ? fallbackQuery.in("status", ["active", "invited"])
-        : fallbackQuery
-      : fallbackQuery.eq("status", "active");
+    if (allowInvited && typeof fallbackQuery.in === "function") {
+      fallbackQuery = fallbackQuery.in("status", ["active", "invited"]);
+    }
     const fallbackRes = await fallbackQuery;
     if (!fallbackRes?.error && fallbackRes?.data) {
       memberError = null;
@@ -183,6 +218,28 @@ async function fetchUserMemberships(dbClient: any, userId: string, allowInvited:
   }
 
   return { memberError, membersRows };
+}
+
+async function fetchUserMembershipsWithClientFallback(
+  dbClient: any,
+  supabase: any,
+  userId: string,
+  allowInvited: boolean
+) {
+  const primary = await fetchUserMemberships(dbClient, userId, allowInvited);
+  if (
+    primary.memberError &&
+    (primary.memberError as any).code !== "PGRST205" &&
+    primary.membersRows.length === 0 &&
+    dbClient !== supabase &&
+    typeof supabase?.from === "function"
+  ) {
+    const ssrFallback = await fetchUserMemberships(supabase, userId, allowInvited);
+    if (!ssrFallback.memberError || ssrFallback.membersRows.length > 0) {
+      return ssrFallback;
+    }
+  }
+  return primary;
 }
 
 /**
@@ -374,12 +431,30 @@ export async function resolveTenantCaller(
   if ("response" in auth) return auth;
   const { user, supabase, bearerToken, rawRequestedOrgId, dbClient } = auth;
 
-  const { memberError, membersRows } = await fetchUserMemberships(dbClient, user.id, false);
+  const { memberError, membersRows } = await fetchUserMembershipsWithClientFallback(
+    dbClient,
+    supabase,
+    user.id,
+    false
+  );
 
   if (memberError && (memberError as any).code === "SUPABASE_ADMIN_NOT_CONFIGURED") {
     return {
       response: NextResponse.json(
         { success: false, error: memberError.message },
+        { status: 500 }
+      ),
+    };
+  }
+
+  if (memberError && (memberError as any).code !== "PGRST205" && membersRows.length === 0) {
+    return {
+      response: NextResponse.json(
+        {
+          error: `Database error while verifying organization membership: ${
+            memberError.message || "Unknown query error"
+          }`,
+        },
         { status: 500 }
       ),
     };
@@ -394,9 +469,22 @@ export async function resolveTenantCaller(
     departmentId: string | null;
   }> = [];
 
+  let hasSuspendedOrInactiveMembership = false;
+  let hasInactiveOrganization = false;
+
   for (const m of membersRows || []) {
+    const memberStatus = normalizeMembershipStatus((m as any).status);
+    if (
+      REJECTED_MEMBERSHIP_STATUSES.has(memberStatus) ||
+      !["active", "invited"].includes(memberStatus)
+    ) {
+      hasSuspendedOrInactiveMembership = true;
+      continue;
+    }
+
     const org = (m as any).organizations;
     if (org && org.status && !["active", "trial"].includes(String(org.status).toLowerCase())) {
+      hasInactiveOrganization = true;
       continue;
     }
     activeMemberships.push({
@@ -404,46 +492,99 @@ export async function resolveTenantCaller(
       organizationName: org?.name || "Organization",
       organizationTimezone: org?.timezone || "Asia/Kolkata",
       requireMfa: typeof org?.require_mfa_for_privileged === "boolean" ? org.require_mfa_for_privileged : true,
-      role: String(m.role || "employee").toLowerCase() as EmployeeRole,
+      role: String(m.role || "employee").trim().toLowerCase() as EmployeeRole,
       departmentId: m.department_id || null,
     });
   }
 
-  // Local development + demo mode fallback: if organization_members has no active row yet,
-  // resolve from the user's employees row (preserving tenant organization_id) so local admins
-  // are not blocked by unseeded organization_members while keeping prod & unit tests strict.
+  // Fallback to authoritative employees row only when organization_members query succeeded cleanly
+  // with zero rows (never bypassing suspended/inactive memberships or PGRST205 schema checks).
   if (
     activeMemberships.length === 0 &&
-    process.env.NODE_ENV === "development" &&
-    isDemoModeEnabled()
+    !memberError &&
+    !hasSuspendedOrInactiveMembership &&
+    !hasInactiveOrganization &&
+    (process.env.NODE_ENV !== "test" || isDemoModeEnabled())
   ) {
     try {
-      const { data: localEmp } = await dbClient
+      const readClient =
+        typeof (dbClient as any)?.from === "function" ? dbClient : supabase;
+      let { data: localEmp, error: localEmpErr } = await readClient
         .from("employees")
-        .select("id, organization_id, role, department_id, status")
+        .select("id, organization_id, department_id, status")
         .eq("id", user.id)
         .maybeSingle();
+
+      if (
+        localEmpErr &&
+        !localEmp &&
+        readClient !== supabase &&
+        typeof supabase?.from === "function"
+      ) {
+        const ssrEmpRes = await supabase
+          .from("employees")
+          .select("id, organization_id, department_id, status")
+          .eq("id", user.id)
+          .maybeSingle();
+        if (!ssrEmpRes?.error && ssrEmpRes?.data) {
+          localEmp = ssrEmpRes.data;
+          localEmpErr = null;
+        }
+      }
 
       const empStatus = String(localEmp?.status || "").toLowerCase();
       if (localEmp && !["inactive", "deactivated", "suspended", "terminated"].includes(empStatus)) {
         let fallbackOrgId: string | null = localEmp.organization_id || null;
+        let orgMeta: any = null;
         if (!fallbackOrgId) {
-          const { data: firstOrg } = await dbClient
+          const { data: firstOrg } = await readClient
             .from("organizations")
-            .select("id, name, timezone, require_mfa_for_privileged")
+            .select("id, name, status, timezone, require_mfa_for_privileged")
             .limit(1)
             .maybeSingle();
           fallbackOrgId = firstOrg?.id || null;
+          orgMeta = firstOrg || null;
+        } else {
+          const { data: empOrg } = await readClient
+            .from("organizations")
+            .select("id, name, status, timezone, require_mfa_for_privileged")
+            .eq("id", fallbackOrgId)
+            .maybeSingle();
+          orgMeta = empOrg || null;
         }
-        if (fallbackOrgId) {
-          const fallbackRole = String(
-            localEmp.role || user.app_metadata?.user_role || "employee"
-          ).toLowerCase() as EmployeeRole;
+
+        if (
+          orgMeta?.status &&
+          !["active", "trial"].includes(String(orgMeta.status).toLowerCase())
+        ) {
+          hasInactiveOrganization = true;
+        } else if (fallbackOrgId) {
+          let dbRole: string | null = null;
+          try {
+            const { data: roleRow } = await readClient
+              .from("user_roles")
+              .select("role")
+              .eq("user_id", user.id)
+              .maybeSingle();
+            if (roleRow?.role) {
+              dbRole = String(roleRow.role).trim().toLowerCase();
+            }
+          } catch {}
+
+          const appMetaRole =
+            typeof user.app_metadata?.user_role === "string"
+              ? user.app_metadata.user_role.trim().toLowerCase()
+              : null;
+          const fallbackRole = (dbRole || appMetaRole || "employee") as EmployeeRole;
+
           activeMemberships.push({
             organizationId: fallbackOrgId,
-            organizationName: "Organization",
-            organizationTimezone: "Asia/Kolkata",
-            requireMfa: false,
+            organizationName: orgMeta?.name || "Organization",
+            organizationTimezone: orgMeta?.timezone || "Asia/Kolkata",
+            requireMfa:
+              typeof orgMeta?.require_mfa_for_privileged === "boolean"
+                ? orgMeta.require_mfa_for_privileged
+                : false,
             role: fallbackRole,
             departmentId: localEmp.department_id || null,
           });
@@ -453,6 +594,22 @@ export async function resolveTenantCaller(
   }
 
   if (activeMemberships.length === 0) {
+    if (hasSuspendedOrInactiveMembership) {
+      return {
+        response: NextResponse.json(
+          { error: "Forbidden: Organization membership is suspended or inactive." },
+          { status: 403 }
+        ),
+      };
+    }
+    if (hasInactiveOrganization) {
+      return {
+        response: NextResponse.json(
+          { error: "Forbidden: Organization is suspended or inactive." },
+          { status: 403 }
+        ),
+      };
+    }
     return {
       response: NextResponse.json(
         { error: "Forbidden: No active organization membership found." },

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { Check, ChevronDown, Search, UserCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatInr } from "@/features/payroll/mock-data";
+import { formatInr, formatPaymentMethodLabel } from "@/features/payroll/mock-data";
 import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
 
 interface EmployeeSelectorHeaderProps {
@@ -14,7 +14,7 @@ interface EmployeeSelectorHeaderProps {
   error?: string | null;
 }
 
-export function EmployeeSelectorHeader({
+export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader({
   employees,
   selectedEmployeeId,
   onSelectEmployee,
@@ -74,18 +74,8 @@ export function EmployeeSelectorHeader({
     );
   }
 
-  const badgeLabel =
-    selected.profile.paymentMethod === "upi"
-      ? "UPI"
-      : selected.profile.paymentMethod === "payout_link"
-      ? "Payout Link"
-      : "Net Banking";
-  const maskedSummary =
-    selected.profile.paymentMethod === "upi"
-      ? selected.profile.upiIdMasked || "Not configured"
-      : selected.profile.paymentMethod === "payout_link"
-      ? selected.profile.payoutLinkContactMasked || "Masked contact"
-      : `${selected.profile.bankName || "Bank"} • ${selected.profile.maskedAccount || "••••"}`;
+  const badgeLabel = formatPaymentMethodLabel(selected.profile.paymentMethod);
+  const maskedSummary = `Payout via ${badgeLabel}`;
 
   return (
     <div
@@ -102,7 +92,7 @@ export function EmployeeSelectorHeader({
               Selected Employee Account
             </p>
             <p className="text-xs text-text-secondary">
-              Choose an employee to configure salary, payout method, and run automated payroll.
+              Choose an employee to view monthly salary, days worked, and current salary to pay.
             </p>
           </div>
         </div>
@@ -173,18 +163,11 @@ export function EmployeeSelectorHeader({
             ) : (
               filtered.map((emp) => {
                 const isSelected = emp.employeeId === selected.employeeId;
-                const empBadge =
-                  emp.profile.paymentMethod === "upi"
-                    ? "UPI"
-                    : emp.profile.paymentMethod === "payout_link"
-                    ? "Payout Link"
-                    : "Net Banking";
+                const empBadge = formatPaymentMethodLabel(emp.profile.paymentMethod);
                 const empMasked =
-                  emp.profile.paymentMethod === "upi"
-                    ? emp.profile.upiIdMasked || "Not configured"
-                    : emp.profile.paymentMethod === "payout_link"
-                    ? emp.profile.payoutLinkContactMasked || "Masked contact"
-                    : `${emp.profile.bankName || "Bank"} • ${emp.profile.maskedAccount || "••••"}`;
+                  emp.profile.monthlySalary > 0
+                    ? `${formatInr(emp.profile.monthlySalary)}/mo`
+                    : "Salary not set";
                 return (
                   <button
                     key={emp.employeeId}
@@ -238,4 +221,4 @@ export function EmployeeSelectorHeader({
       )}
     </div>
   );
-}
+});

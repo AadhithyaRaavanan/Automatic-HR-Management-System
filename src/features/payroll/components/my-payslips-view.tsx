@@ -7,6 +7,7 @@ import {
   CalendarCheck,
   CheckCircle2,
   Clock,
+  Download,
   FileText,
   Link2,
   Lock,
@@ -20,9 +21,11 @@ import {
   PayrollRunStatus,
   formatInr,
   formatMonthKeyLabel,
+  formatPaymentMethodLabel,
   formatPayrollDate,
   formatPayrollDateLong,
 } from "@/features/payroll/mock-data";
+import { downloadPayslipPdf } from "@/features/payroll/payslip-pdf";
 import { PayrollPeriodSelector } from "@/features/payroll/components/payroll-period-selector";
 
 interface SanitizedPublishedPayslip {
@@ -134,6 +137,38 @@ export function MyPayslipsView() {
             yearId="payslip-period-year"
           />
 
+          {currentPayslip && (
+            <button
+              type="button"
+              onClick={() =>
+                downloadPayslipPdf({
+                  employeeName,
+                  payrollMonth: currentPayslip.payroll_month,
+                  runVersion: currentPayslip.run_version,
+                  status: currentPayslip.status,
+                  paymentMethod: currentPayslip.payment_method,
+                  payoutReference: currentPayslip.payout_reference,
+                  payoutDateIso:
+                    currentPayslip.status === "PAID" && currentPayslip.paid_at
+                      ? currentPayslip.paid_at.slice(0, 10)
+                      : currentPayslip.calculation_breakdown?.expectedPayoutDate || null,
+                  actualWorkedDays: currentPayslip.actual_worked_days,
+                  paidLeaveDays: currentPayslip.paid_leave_days,
+                  unpaidDays: currentPayslip.unpaid_days,
+                  payableWorkingDays: currentPayslip.payable_working_days,
+                  divisorDays: currentPayslip.calculation_breakdown?.divisorDays,
+                  grossPay: currentPayslip.gross_pay,
+                  totalDeductions: currentPayslip.total_deductions,
+                  netPay: currentPayslip.net_pay,
+                })
+              }
+              className="px-3.5 py-2 rounded-xl bg-brand-purple hover:bg-brand-purple-hover text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download PDF</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setAlertsOpen(true)}
@@ -181,6 +216,7 @@ export function MyPayslipsView() {
             const payoutDateShort = formatPayrollDate(payoutIso);
             const payoutDateLong = formatPayrollDateLong(payoutIso);
             const isPaid = currentPayslip.status === "PAID";
+            const methodLabel = formatPaymentMethodLabel(currentPayslip.payment_method);
 
             return (
               <>
@@ -210,17 +246,17 @@ export function MyPayslipsView() {
                       </p>
                       <p className="text-sm sm:text-base font-extrabold text-text-primary mt-0.5 tabular-nums">
                         {isPaid
-                          ? `Paid ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort}${
+                          ? `Paid ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort} via ${methodLabel}${
                               currentPayslip.payout_reference
                                 ? ` (Ref: ${currentPayslip.payout_reference})`
                                 : ""
                             }`
-                          : `You will receive ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort}`}
+                          : `You will receive ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort} via ${methodLabel}`}
                       </p>
                       <p className="text-xs text-text-secondary mt-0.5">
                         {isPaid
-                          ? `Settled on ${payoutDateLong} to ${currentPayslip.masked_payment_destination}`
-                          : `Scheduled for ${payoutDateLong} via ${currentPayslip.masked_payment_destination}`}
+                          ? `Settled on ${payoutDateLong} · Paid via ${methodLabel}`
+                          : `Scheduled for ${payoutDateLong} · Paid via ${methodLabel}`}
                       </p>
                     </div>
                   </div>
@@ -376,7 +412,7 @@ export function MyPayslipsView() {
 
               <div className="space-y-2 pt-1 text-xs">
                 <div className="flex items-center justify-between py-2 border-b border-border-light/60">
-                  <span className="text-text-secondary">Gross Pay</span>
+                  <span className="text-text-secondary">Gross Pay Earned</span>
                   <span className="font-bold text-text-primary tabular-nums">
                     {formatInr(currentPayslip.gross_pay)}
                   </span>
@@ -385,6 +421,13 @@ export function MyPayslipsView() {
                   <span className="text-text-secondary">Total Deductions</span>
                   <span className="font-bold text-rose-600 tabular-nums">
                     -{formatInr(currentPayslip.total_deductions)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-2 border-b border-border-light/60">
+                  <span className="text-text-secondary">Payment Method</span>
+                  <span className="font-bold text-text-primary">
+                    {currentPayslip.status === "PAID" ? "Paid via" : "Scheduled via"}{" "}
+                    {formatPaymentMethodLabel(currentPayslip.payment_method)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between pt-2">
@@ -396,7 +439,7 @@ export function MyPayslipsView() {
               </div>
             </div>
 
-            {/* Strictly Masked Applied Payout Destination */}
+            {/* Payment Method & Payout Receipt Details */}
             <div className="lg:col-span-5 rounded-2xl bg-card border border-border-light shadow-sm p-5 space-y-4">
               <div className="flex items-center gap-2 border-b border-border-light pb-3">
                 {currentPayslip.payment_method === "net_banking" ? (
@@ -407,7 +450,7 @@ export function MyPayslipsView() {
                   <Smartphone className="w-4 h-4 text-emerald-600" />
                 )}
                 <h3 className="text-sm font-extrabold text-text-primary">
-                  Applied Payout Destination
+                  Payment Method &amp; Receipt
                 </h3>
               </div>
 
@@ -422,16 +465,13 @@ export function MyPayslipsView() {
                       : "bg-emerald-50 text-emerald-700 border-emerald-200"
                   )}
                 >
-                  {currentPayslip.payment_method === "net_banking"
-                    ? "Net Banking (Masked)"
-                    : currentPayslip.payment_method === "payout_link"
-                    ? "Automated Payout Link (Masked)"
-                    : "UPI Transfer (Masked)"}
+                  {formatPaymentMethodLabel(currentPayslip.payment_method)}
                 </span>
                 <div>
-                  <p className="text-[11px] text-text-secondary">Destination</p>
-                  <p className="text-sm font-extrabold text-text-primary mt-0.5 break-all">
-                    {currentPayslip.masked_payment_destination}
+                  <p className="text-[11px] text-text-secondary">Payout Mode</p>
+                  <p className="text-sm font-extrabold text-text-primary mt-0.5">
+                    {currentPayslip.status === "PAID" ? "Paid via" : "Scheduled via"}{" "}
+                    {formatPaymentMethodLabel(currentPayslip.payment_method)}
                   </p>
                 </div>
                 <div className="pt-1 border-t border-border-light/70">

@@ -49,7 +49,7 @@ function findScrollableAncestor(node: HTMLElement | null): HTMLElement | null {
 
 function PayrollWorkspace() {
   const searchParams = useSearchParams();
-  const { userRole, isLoaded } = useAppSession();
+  const { userRole, organizationId, isLoaded } = useAppSession();
   const isAdminOrHr = canManagePayroll(userRole);
   const workspaceRef = React.useRef<HTMLDivElement | null>(null);
   const pendingScrollRef = React.useRef<{
@@ -68,6 +68,7 @@ function PayrollWorkspace() {
     }
     return isAdminOrHr ? "runs" : "my_payslips";
   });
+  const didResolveInitialTabRef = React.useRef(false);
 
   const handleTabChange = React.useCallback(
     (nextTab: PayrollTab) => {
@@ -115,8 +116,17 @@ function PayrollWorkspace() {
     if (!isLoaded) return;
     if (!isAdminOrHr) {
       setActiveTab("my_payslips");
-    } else if (tabParam === "profiles" || tabParam === "runs" || tabParam === "my_payslips") {
+      didResolveInitialTabRef.current = true;
+      return;
+    }
+    if (tabParam === "profiles" || tabParam === "runs" || tabParam === "my_payslips") {
       setActiveTab(tabParam);
+      didResolveInitialTabRef.current = true;
+      return;
+    }
+    if (!didResolveInitialTabRef.current) {
+      didResolveInitialTabRef.current = true;
+      setActiveTab("runs");
     }
   }, [isLoaded, isAdminOrHr, tabParam]);
 
@@ -126,7 +136,11 @@ function PayrollWorkspace() {
     setDirLoading(true);
     setDirectoryError(null);
     try {
-      const res = await fetch("/api/payroll/directory", { cache: "no-store" });
+      const res = await fetch("/api/payroll/directory", {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: organizationId ? { "x-organization-id": organizationId } : undefined,
+      });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         setEmployees([]);
@@ -155,7 +169,7 @@ function PayrollWorkspace() {
     } finally {
       setDirLoading(false);
     }
-  }, [isLoaded, isAdminOrHr, empParam]);
+  }, [isLoaded, isAdminOrHr, organizationId, empParam]);
 
   React.useEffect(() => {
     loadDirectory();
@@ -194,7 +208,7 @@ function PayrollWorkspace() {
             </h1>
             <p className="text-xs text-text-secondary mt-0.5 leading-relaxed">
               {isAdminOrHr
-                ? "Select an employee account to configure salary, payout method, and run automated payroll."
+                ? "Select an employee to review monthly salary, days worked, and calculate current payroll."
                 : "Review your published monthly payslips, masked payout destination, and payment alerts."}
             </p>
           </div>

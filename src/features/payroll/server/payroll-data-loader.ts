@@ -130,18 +130,35 @@ export async function listOrgPayrollDirectory(
   }
 
   let profileRows: any[] = [];
+  let onboardingRows: any[] = [];
   let migrationPending = false;
   try {
-    const profRes = await db
-      .from("payroll_profiles")
-      .select("*")
-      .eq("organization_id", organizationId);
-    if (profRes.error) {
+    const [profRes, onbRes] = await Promise.all([
+      db
+        .from("payroll_profiles")
+        .select("*")
+        .eq("organization_id", organizationId),
+      (empRows || []).length > 0
+        ? Promise.resolve(
+            db
+              .from("onboarding_profiles")
+              .select("user_id, bank_name, bank_account_holder, bank_account_number, bank_ifsc, phone, personal_email")
+              .in(
+                "user_id",
+                (empRows || []).map((e: any) => e.id).filter(Boolean)
+              )
+          ).catch(() => ({ data: [] }))
+        : Promise.resolve({ data: [] }),
+    ]);
+    if (profRes?.error) {
       if (isMissingPayrollTableError(profRes.error)) {
         migrationPending = true;
       }
-    } else if (Array.isArray(profRes.data)) {
+    } else if (Array.isArray(profRes?.data)) {
       profileRows = profRes.data;
+    }
+    if (Array.isArray(onbRes?.data)) {
+      onboardingRows = onbRes.data;
     }
   } catch {
     migrationPending = true;
@@ -151,19 +168,30 @@ export async function listOrgPayrollDirectory(
   for (const p of profileRows) {
     profileByEmpId.set(p.employee_id, p);
   }
+  const onboardingByEmpId = new Map<string, any>();
+  for (const o of onboardingRows) {
+    if (o?.user_id) onboardingByEmpId.set(o.user_id, o);
+  }
 
   const employees: DirectoryPayrollEmployee[] = (empRows || []).map((e: any) => {
     const prof = profileByEmpId.get(e.id);
+    const onb = onboardingByEmpId.get(e.id);
+    const storedBankAcct = String(prof?.masked_account || onb?.bank_account_number || "");
+    const storedBankName = String(prof?.bank_name || onb?.bank_name || "");
+    const storedIfsc = String(prof?.ifsc_code || onb?.bank_ifsc || "");
+    const storedHolder = String(prof?.account_holder || onb?.bank_account_holder || e.full_name || "");
+
     const paymentMethod: PaymentMethodType = isSupportedPaymentMethod(prof?.payment_method)
       ? prof.payment_method
+      : storedBankAcct
+      ? "net_banking"
       : "upi";
     const netBankingRail: NetBankingRailType = isSupportedNetBankingRail(prof?.net_banking_rail)
       ? prof.net_banking_rail
       : "IMPS";
     const rawUpi = String(prof?.upi_id || "");
-    const rawMaskedAcct = String(prof?.masked_account || "");
-    const payoutLinkEmail = String(prof?.payout_link_email || e.email || "");
-    const payoutLinkPhone = String(prof?.payout_link_phone || "");
+    const payoutLinkEmail = String(prof?.payout_link_email || onb?.personal_email || e.email || "");
+    const payoutLinkPhone = String(prof?.payout_link_phone || onb?.phone || "");
     const payoutLinkContactMasked =
       prof?.payout_link_contact_masked ||
       maskPayoutLinkContact({ email: payoutLinkEmail, phone: payoutLinkPhone });
@@ -186,10 +214,10 @@ export async function listOrgPayrollDirectory(
         netBankingRail,
         upiId: rawUpi,
         upiIdMasked: prof?.upi_id_masked || (rawUpi ? maskUpiId(rawUpi) : ""),
-        bankName: String(prof?.bank_name || ""),
-        accountHolder: String(prof?.account_holder || e.full_name || ""),
-        maskedAccount: rawMaskedAcct ? maskBankAccount(rawMaskedAcct) : "",
-        ifsc: String(prof?.ifsc_code || ""),
+        bankName: storedBankName,
+        accountHolder: storedHolder,
+        maskedAccount: storedBankAcct ? maskBankAccount(storedBankAcct) : "",
+        ifsc: storedIfsc,
         payoutLinkEmail,
         payoutLinkPhone,
         payoutLinkContactMasked,
@@ -213,13 +241,124 @@ export async function loadEmployeePayrollInput(params: {
 }> {
   const { db, organizationId, employeeId, monthKey } = params;
 
-  const { data: empRow, error: empErr } = await db
-    .from("employees")
-    .select("id, full_name, email, joined_on, status, timezone")
-    .eq("id", employeeId)
-    .eq("organization_id", organizationId)
-    .maybeSingle();
+  // Month bounds depend only on monthKey, allowing all Supabase queries to run in parallel
+  const tempCal = resolvePayrollMonthCalendar({
+    monthKey,
+    employee: { id: employeeId, full_name: "Employee", joined_on: "2025-01-01" },
+    holidays: [],
+  });
 
+  const [
+    empRes,
+    policy,
+    profRes,
+    onbRes,
+    attRes,
+    regRes,
+    leaveReqRes,
+    balRes,
+    holRes,
+    dayOffRes,
+  ] = await Promise.all([
+    Promise.resolve().then(() =>
+      db
+        .from("employees")
+        .select("id, full_name, email, joined_on, status, timezone")
+        .eq("id", employeeId)
+        .eq("organization_id", organizationId)
+        .maybeSingle()
+    ),
+    loadActivePayrollPolicy(db, organizationId),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("payroll_profiles")
+          .select("*")
+          .eq("organization_id", organizationId)
+          .eq("employee_id", employeeId)
+          .maybeSingle()
+      )
+      .catch(() => ({ data: null })),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("onboarding_profiles")
+          .select("bank_name, bank_account_holder, bank_account_number, bank_ifsc, phone, personal_email")
+          .eq("user_id", employeeId)
+          .maybeSingle()
+      )
+      .catch(() => ({ data: null })),
+    Promise.resolve().then(() =>
+      db
+        .from("attendance_days")
+        .select("work_date, status, total_minutes, locked")
+        .eq("organization_id", organizationId)
+        .eq("employee_id", employeeId)
+        .gte("work_date", tempCal.monthStart)
+        .lte("work_date", tempCal.monthEnd)
+    ),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("regularization_requests")
+          .select("id, work_date, status, requested_in, requested_out")
+          .eq("organization_id", organizationId)
+          .eq("employee_id", employeeId)
+          .gte("work_date", tempCal.monthStart)
+          .lte("work_date", tempCal.monthEnd)
+      )
+      .catch(() => ({ data: [] })),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("leave_requests")
+          .select(
+            "id, start_date, end_date, day_part, total_days, status, leave_types:leave_type_id(code, is_paid)"
+          )
+          .eq("organization_id", organizationId)
+          .eq("employee_id", employeeId)
+          .lte("start_date", tempCal.monthEnd)
+          .gte("end_date", tempCal.monthStart)
+      )
+      .catch(() => ({ data: [] })),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("leave_balances")
+          .select(
+            "id, allocated, used, carried_forward, adjusted, period_start, period_end, leave_types:leave_type_id(code)"
+          )
+          .eq("organization_id", organizationId)
+          .eq("employee_id", employeeId)
+          .lte("period_start", tempCal.monthEnd)
+          .gte("period_end", tempCal.monthStart)
+      )
+      .catch(() => ({ data: [] })),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("holidays")
+          .select("id, date, name, is_active")
+          .eq("organization_id", organizationId)
+          .eq("is_active", true)
+          .gte("date", tempCal.monthStart)
+          .lte("date", tempCal.monthEnd)
+      )
+      .catch(() => ({ data: [] })),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("company_days_off")
+          .select("id, date, title")
+          .eq("organization_id", organizationId)
+          .gte("date", tempCal.monthStart)
+          .lte("date", tempCal.monthEnd)
+      )
+      .catch(() => ({ data: [] })),
+  ]);
+
+  const empRow = empRes?.data;
+  const empErr = empRes?.error;
   if (empErr || !empRow) {
     throw new Error("Target employee not found in this organization.");
   }
@@ -233,74 +372,65 @@ export async function loadEmployeePayrollInput(params: {
     timezone: empRow.timezone,
   };
 
-  const policy = await loadActivePayrollPolicy(db, organizationId);
-
-  // Determine exact calendar window for DB range queries
-  const tempCal = resolvePayrollMonthCalendar({
-    monthKey,
-    employee,
-    holidays: [],
-    policy,
-  });
-
-  // Load salary profile
   let salaryProfile: PayrollSalaryProfileInput | null = null;
   let paymentMethod: PaymentMethodType | null = null;
   let maskedPaymentDestination: string | null = null;
 
-  try {
-    const { data: profRow } = await db
-      .from("payroll_profiles")
-      .select("*")
-      .eq("organization_id", organizationId)
-      .eq("employee_id", employeeId)
-      .maybeSingle();
-
-    if (profRow) {
-      salaryProfile = {
-        id: profRow.id,
-        employee_id: profRow.employee_id,
-        monthly_salary: Number(profRow.monthly_salary || 0),
-        earnings: Array.isArray(profRow.earnings_components)
-          ? profRow.earnings_components
-          : [],
-        fixed_deductions: Array.isArray(profRow.fixed_deductions)
-          ? profRow.fixed_deductions
-          : [],
-        effective_from: profRow.effective_from,
-        effective_to: profRow.effective_to,
-      };
-      paymentMethod = isSupportedPaymentMethod(profRow.payment_method)
-        ? profRow.payment_method
-        : "upi";
-      const rail: NetBankingRailType = isSupportedNetBankingRail(profRow.net_banking_rail)
-        ? profRow.net_banking_rail
-        : "IMPS";
-      if (paymentMethod === "upi") {
-        maskedPaymentDestination = profRow.upi_id_masked || (profRow.upi_id ? maskUpiId(profRow.upi_id) : null);
-      } else if (paymentMethod === "payout_link") {
+  const profRow = profRes?.data;
+  const onbRow = onbRes?.data;
+  if (profRow) {
+    salaryProfile = {
+      id: profRow.id,
+      employee_id: profRow.employee_id,
+      monthly_salary: Number(profRow.monthly_salary || 0),
+      earnings: Array.isArray(profRow.earnings_components)
+        ? profRow.earnings_components
+        : [],
+      fixed_deductions: Array.isArray(profRow.fixed_deductions)
+        ? profRow.fixed_deductions
+        : [],
+      effective_from: profRow.effective_from,
+      effective_to: profRow.effective_to,
+    };
+    const storedBankAcct = profRow.masked_account || profRow.account_number_last4 || onbRow?.bank_account_number || "";
+    const storedBankName = profRow.bank_name || onbRow?.bank_name || "Bank";
+    paymentMethod = isSupportedPaymentMethod(profRow.payment_method)
+      ? profRow.payment_method
+      : storedBankAcct
+      ? "net_banking"
+      : "upi";
+    const rail: NetBankingRailType = isSupportedNetBankingRail(profRow.net_banking_rail)
+      ? profRow.net_banking_rail
+      : "IMPS";
+    if (paymentMethod === "upi") {
+      maskedPaymentDestination =
+        profRow.upi_id_masked ||
+        (profRow.upi_id && profRow.upi_id !== "upi-on-file@upi" ? maskUpiId(profRow.upi_id) : "UPI");
+    } else if (paymentMethod === "payout_link") {
+      const hasContact = Boolean(
+        profRow.payout_link_contact_masked ||
+          profRow.payout_link_email ||
+          profRow.payout_link_phone
+      );
+      if (hasContact) {
         const contactMasked =
           profRow.payout_link_contact_masked ||
           maskPayoutLinkContact({
-            email: profRow.payout_link_email || empRow.email,
-            phone: profRow.payout_link_phone,
+            email: profRow.payout_link_email || onbRow?.personal_email || empRow.email,
+            phone: profRow.payout_link_phone || onbRow?.phone,
           });
         maskedPaymentDestination = `Automated Payout Link (${contactMasked})`;
       } else {
-        maskedPaymentDestination = `Net Banking · ${rail} (${profRow.bank_name || "Bank"} • ${maskBankAccount(profRow.masked_account || profRow.account_number_last4 || "")})`;
+        maskedPaymentDestination = "Automated Payout Link";
       }
+    } else {
+      maskedPaymentDestination = storedBankAcct
+        ? `NetBanking (${storedBankName} • ${maskBankAccount(storedBankAcct)})`
+        : "NetBanking";
     }
-  } catch {}
+  }
 
-  // Load attendance days for the month
-  const { data: attRows } = await db
-    .from("attendance_days")
-    .select("work_date, status, total_minutes, locked")
-    .eq("organization_id", organizationId)
-    .eq("employee_id", employeeId)
-    .gte("work_date", tempCal.monthStart)
-    .lte("work_date", tempCal.monthEnd);
-
+  const attRows = attRes?.data;
   const attendanceDays: PayrollAttendanceDayInput[] = (attRows || []).map((a: any) => ({
     id: `${employeeId}:${a.work_date}`,
     work_date: a.work_date,
@@ -309,15 +439,7 @@ export async function loadEmployeePayrollInput(params: {
     locked: Boolean(a.locked),
   }));
 
-  // Load regularization requests overlapping month
-  const { data: regRows } = await db
-    .from("regularization_requests")
-    .select("id, work_date, status, requested_in, requested_out")
-    .eq("organization_id", organizationId)
-    .eq("employee_id", employeeId)
-    .gte("work_date", tempCal.monthStart)
-    .lte("work_date", tempCal.monthEnd);
-
+  const regRows = regRes?.data;
   const regularizations: PayrollRegularizationInput[] = (regRows || []).map((r: any) => ({
     id: r.id,
     work_date: r.work_date,
@@ -325,17 +447,7 @@ export async function loadEmployeePayrollInput(params: {
     resolved_status: "present",
   }));
 
-  // Load leave requests overlapping month
-  const { data: leaveReqRows } = await db
-    .from("leave_requests")
-    .select(
-      "id, start_date, end_date, day_part, total_days, status, leave_types:leave_type_id(code, is_paid)"
-    )
-    .eq("organization_id", organizationId)
-    .eq("employee_id", employeeId)
-    .lte("start_date", tempCal.monthEnd)
-    .gte("end_date", tempCal.monthStart);
-
+  const leaveReqRows = leaveReqRes?.data;
   const leaveRequests: PayrollLeaveRequestInput[] = (leaveReqRows || []).map((lr: any) => ({
     id: lr.id,
     leave_type_code: lr.leave_types?.code || "LEAVE",
@@ -347,17 +459,7 @@ export async function loadEmployeePayrollInput(params: {
     status: lr.status,
   }));
 
-  // Load authoritative leave balances (active period covering month)
-  const { data: balRows } = await db
-    .from("leave_balances")
-    .select(
-      "id, allocated, used, carried_forward, adjusted, period_start, period_end, leave_types:leave_type_id(code)"
-    )
-    .eq("organization_id", organizationId)
-    .eq("employee_id", employeeId)
-    .lte("period_start", tempCal.monthEnd)
-    .gte("period_end", tempCal.monthStart);
-
+  const balRows = balRes?.data;
   // Compute approved leave days in this month per category so we derive prior_used_before_month
   // cleanly without double-counting current-month approved leaves already stored in leave_balances.used.
   const currentMonthApprovedByCat = new Map<string, number>();
@@ -385,22 +487,8 @@ export async function loadEmployeePayrollInput(params: {
     };
   });
 
-  // Load holidays + company days off
-  const [{ data: holRows }, { data: dayOffRows }] = await Promise.all([
-    db
-      .from("holidays")
-      .select("id, date, name, is_active")
-      .eq("organization_id", organizationId)
-      .eq("is_active", true)
-      .gte("date", tempCal.monthStart)
-      .lte("date", tempCal.monthEnd),
-    db
-      .from("company_days_off")
-      .select("id, date, title")
-      .eq("organization_id", organizationId)
-      .gte("date", tempCal.monthStart)
-      .lte("date", tempCal.monthEnd),
-  ]);
+  const holRows = holRes?.data;
+  const dayOffRows = dayOffRes?.data;
 
   const holidays: PayrollHolidayInput[] = [
     ...(holRows || []).map((h: any) => ({

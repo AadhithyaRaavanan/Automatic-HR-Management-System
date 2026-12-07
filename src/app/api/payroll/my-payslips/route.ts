@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
       .select("id, title, body, link, created_at, read_at")
       .eq("organization_id", auth.context.organizationId)
       .eq("user_id", auth.context.userId)
-      .eq("type", "payroll_payout")
+      .in("type", ["payroll_published", "payroll_payout"])
       .order("created_at", { ascending: false })
       .limit(15);
 
