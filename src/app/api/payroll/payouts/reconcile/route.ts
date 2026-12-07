@@ -7,6 +7,7 @@ import {
   reconcilePayrollPayout,
 } from "@/features/payroll/server/payout-reconciliation";
 import {
+  getDevDemoRunById,
   isDuplicateDevDemoUtr,
   isLocalDevDemoPayrollAllowed,
   transitionDevDemoRunStatus,
@@ -68,6 +69,23 @@ export async function POST(request: NextRequest) {
     }
 
     if (isLocalDevDemoPayrollAllowed() && runId?.startsWith("demo-run-")) {
+      const existingDemoRun = getDevDemoRunById(runId);
+      if (
+        callerRole &&
+        callerRole !== "admin" &&
+        actorId &&
+        existingDemoRun?.approved_by &&
+        existingDemoRun.approved_by === actorId
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Forbidden: Maker-checker separation prohibits verifying settlement (UTR) for a payroll run you approved.",
+            code: "SELF_VERIFICATION_FORBIDDEN",
+          },
+          { status: 403 }
+        );
+      }
       if (
         rawProviderStatus === "SETTLED" &&
         paymentReference &&

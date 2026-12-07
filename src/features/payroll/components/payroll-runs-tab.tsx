@@ -51,11 +51,29 @@ interface PayrollRunsTabProps {
   onNavigateToProfile?: () => void;
 }
 
+interface PayrollRevisionSummaryItem {
+  id: string;
+  run_version: number;
+  status: PayrollRunStatus;
+  net_pay: number;
+  gross_pay: number;
+  total_deductions: number;
+  unpaid_days: number;
+  revision_reason: string | null;
+  payout_reference: string | null;
+  paid_at: string | null;
+  approved_at: string | null;
+  approved_by: string | null;
+  created_at: string | null;
+  isPublished: boolean;
+}
+
 interface CachedRunSnapshot {
   run: PersistedPayrollRunRow | null;
   isStale: boolean;
   liveCalculation: PayrollCalculationResult | null;
   revisionSummary: PostPaymentRevisionDelta | null;
+  revisions: PayrollRevisionSummaryItem[];
   exceptions: PayrollActionableException[];
   maskedPaymentDestination: string | null;
 }
@@ -85,6 +103,8 @@ export function PayrollRunsTab({
   const [isStale, setIsStale] = React.useState(false);
   const [liveCalc, setLiveCalc] = React.useState<PayrollCalculationResult | null>(null);
   const [revisionSummary, setRevisionSummary] = React.useState<PostPaymentRevisionDelta | null>(null);
+  const [revisions, setRevisions] = React.useState<PayrollRevisionSummaryItem[]>([]);
+  const [historyExpanded, setHistoryExpanded] = React.useState(false);
   const [exceptions, setExceptions] = React.useState<PayrollActionableException[]>([]);
   const [maskedDest, setMaskedDest] = React.useState<string | null>(null);
 
@@ -112,6 +132,7 @@ export function PayrollRunsTab({
       setIsStale(payload.isStale);
       setLiveCalc(payload.liveCalculation);
       setRevisionSummary(payload.revisionSummary);
+      setRevisions(payload.revisions);
       setExceptions(payload.exceptions);
       setMaskedDest(payload.maskedPaymentDestination);
     },
@@ -129,6 +150,7 @@ export function PayrollRunsTab({
         setIsStale(cached.isStale);
         setLiveCalc(cached.liveCalculation);
         setRevisionSummary(cached.revisionSummary);
+        setRevisions(cached.revisions);
         setExceptions(cached.exceptions);
         setMaskedDest(cached.maskedPaymentDestination);
         setLoading(false);
@@ -137,6 +159,7 @@ export function PayrollRunsTab({
         setIsStale(false);
         setLiveCalc(null);
         setRevisionSummary(null);
+        setRevisions([]);
         setExceptions([]);
         setMaskedDest(null);
         setLoading(true);
@@ -168,6 +191,7 @@ export function PayrollRunsTab({
           isStale: Boolean(data.isStale),
           liveCalculation: data.liveCalculation || null,
           revisionSummary: data.revisionSummary || null,
+          revisions: Array.isArray(data.revisions) ? data.revisions : [],
           exceptions: Array.isArray(data.exceptions) ? data.exceptions : [],
           maskedPaymentDestination: data.maskedPaymentDestination || null,
         });
@@ -243,6 +267,7 @@ export function PayrollRunsTab({
         isStale: false,
         liveCalculation: data.liveCalculation || liveCalc,
         revisionSummary: data.revisionSummary ?? revisionSummary,
+        revisions: Array.isArray(data.revisions) ? data.revisions : revisions,
         exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
         maskedPaymentDestination: data.maskedPaymentDestination ?? maskedDest,
       });
@@ -315,11 +340,20 @@ export function PayrollRunsTab({
         return;
       }
       const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      const updatedRun = data.run || run;
+      const nextRevisions = Array.isArray(data.revisions)
+        ? data.revisions
+        : revisions.map((r) =>
+            r.id === updatedRun?.id
+              ? { ...r, status: updatedRun.status, approved_at: updatedRun.approved_at, approved_by: updatedRun.approved_by }
+              : r
+          );
       applySnapshotToState(cacheKey, {
-        run: data.run || run,
+        run: updatedRun,
         isStale: false,
         liveCalculation: liveCalc,
         revisionSummary,
+        revisions: nextRevisions,
         exceptions,
         maskedPaymentDestination: maskedDest,
       });
@@ -353,11 +387,15 @@ export function PayrollRunsTab({
         return;
       }
       const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      const updatedRun = data.run || run;
       applySnapshotToState(cacheKey, {
-        run: data.run || run,
+        run: updatedRun,
         isStale: false,
         liveCalculation: liveCalc,
         revisionSummary,
+        revisions: revisions.map((r) =>
+          r.id === updatedRun?.id ? { ...r, status: updatedRun.status } : r
+        ),
         exceptions,
         maskedPaymentDestination: maskedDest,
       });
@@ -403,11 +441,23 @@ export function PayrollRunsTab({
         return;
       }
       const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      const updatedRun = data.run || run;
       applySnapshotToState(cacheKey, {
-        run: data.run || run,
+        run: updatedRun,
         isStale: false,
         liveCalculation: liveCalc,
         revisionSummary,
+        revisions: revisions.map((r) =>
+          r.id === updatedRun?.id
+            ? {
+                ...r,
+                status: updatedRun.status,
+                payout_reference: updatedRun.payout_reference,
+                paid_at: updatedRun.paid_at,
+                isPublished: isPayslipPublishedToEmployee(updatedRun),
+              }
+            : r
+        ),
         exceptions,
         maskedPaymentDestination: maskedDest,
       });
@@ -454,6 +504,7 @@ export function PayrollRunsTab({
         isStale: false,
         liveCalculation: data.liveCalculation || liveCalc,
         revisionSummary: data.revisionSummary ?? revisionSummary,
+        revisions: Array.isArray(data.revisions) ? data.revisions : revisions,
         exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
         maskedPaymentDestination: maskedDest,
       });
@@ -575,14 +626,15 @@ export function PayrollRunsTab({
                 {isPayslipPublished ? "Payslip Published" : "Payslip Unpublished"}
               </span>
               {run && (
-                <span className="px-2 py-0.5 rounded-full bg-card-subtle border border-border-light text-[10px] font-bold text-text-secondary tabular-nums">
-                  v{run.run_version}
+                <span className="px-2 py-0.5 rounded-full bg-brand-purple/10 border border-brand-purple/20 text-[10px] font-bold text-brand-purple tabular-nums">
+                  v{run.run_version} (Latest)
                 </span>
               )}
             </div>
             <p className="text-xs text-text-secondary mt-0.5 tabular-nums">
               Base {effectiveMonthlySalary > 0 ? `${formatInr(effectiveMonthlySalary)}/mo` : "Not set"} ·{" "}
               {effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day` : "—"}
+              {run?.revision_reason ? ` · Revision reason: ${run.revision_reason}` : ""}
             </p>
           </div>
 
@@ -858,24 +910,33 @@ export function PayrollRunsTab({
           <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
             <div className="space-y-0.5">
               <p className="font-extrabold">
-                Post-Payment Revision Delta (Prior Paid{" "}
-                {revisionSummary.priorPaidVersion ? `v${revisionSummary.priorPaidVersion}` : "Snapshot"})
+                Revision Adjustment (vs.{" "}
+                {revisionSummary.priorPaidVersion ? `v${revisionSummary.priorPaidVersion}` : "prior"}{" "}
+                Paid)
               </p>
               <p className="text-[11px] text-blue-900 tabular-nums">
-                Already Paid: <strong>{formatInr(revisionSummary.priorPaidAmount)}</strong> ·
-                Revised Net Pay: <strong>{formatInr(revisionSummary.revisedNetPay)}</strong> ·{" "}
+                {formatInr(revisionSummary.priorPaidAmount)} was already paid in{" "}
+                {revisionSummary.priorPaidVersion ? `v${revisionSummary.priorPaidVersion}` : "a prior revision"}.{" "}
+                This revised calculation is <strong>{formatInr(revisionSummary.revisedNetPay)}</strong>
                 {revisionSummary.payableDelta > 0 ? (
-                  <span className="font-extrabold text-emerald-700">
-                    Payable Delta: +{formatInr(revisionSummary.payableDelta)}
-                  </span>
+                  <>
+                    , so{" "}
+                    <span className="font-extrabold text-emerald-700">
+                      {formatInr(revisionSummary.payableDelta)} remains payable
+                    </span>
+                    .
+                  </>
                 ) : revisionSummary.recoveryDue > 0 ? (
-                  <span className="font-extrabold text-rose-700">
-                    Overpaid / Recovery Due: -{formatInr(revisionSummary.recoveryDue)} (payout blocked)
-                  </span>
+                  <>
+                    {" "}
+                    (
+                    <span className="font-extrabold text-rose-700">
+                      {formatInr(revisionSummary.recoveryDue)} less than already paid
+                    </span>
+                    ), so no additional payout can be initiated.
+                  </>
                 ) : (
-                  <span className="font-bold text-text-secondary">
-                    ₹0 Adjustment — No additional payout due
-                  </span>
+                  <> — already settled in full (₹0 remaining payable).</>
                 )}
               </p>
             </div>
@@ -886,8 +947,8 @@ export function PayrollRunsTab({
         {isStale && run && (
           <div className="p-3.5 rounded-xl bg-orange-50 border border-orange-200 flex flex-wrap items-center justify-between gap-2 text-xs text-orange-900">
             <span>
-              <strong>Stale Snapshot Detected:</strong> Source attendance, leaves, or salary profile
-              changed since v{run.run_version} was calculated. Approval is blocked until you recalculate.
+              <strong>Inputs Changed Since Calculation:</strong> Attendance, leave, or salary was
+              updated after v{run.run_version} was calculated. Recalculate now before approving.
             </span>
             {!isImmutable && (
               <button
@@ -1186,6 +1247,96 @@ export function PayrollRunsTab({
               </pre>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Collapsible Revision History (v1, v2, v3...) */}
+      {revisions.length > 0 && (
+        <div className="rounded-2xl bg-card border border-border-light shadow-sm overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setHistoryExpanded((prev) => !prev)}
+            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-card-subtle/60 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2">
+              <GitBranchPlus className="w-4 h-4 text-brand-purple shrink-0" />
+              <span className="text-xs font-extrabold text-text-primary">
+                Revision History ({revisions.length})
+              </span>
+              <span className="text-[11px] text-text-secondary">
+                {historyExpanded
+                  ? "Hide historical snapshots"
+                  : "View latest and previous revision snapshots"}
+              </span>
+            </div>
+            <span className="text-[11px] font-bold text-brand-purple">
+              {historyExpanded ? "Collapse" : "Inspect"}
+            </span>
+          </button>
+
+          {historyExpanded && (
+            <div className="border-t border-border-light divide-y divide-border-light/70">
+              {revisions.map((rev, idx) => {
+                const isLatest = idx === 0;
+                return (
+                  <div
+                    key={rev.id}
+                    className="px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-extrabold text-text-primary tabular-nums">
+                          v{rev.run_version}
+                        </span>
+                        <span
+                          className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-bold border",
+                            isLatest
+                              ? "bg-brand-purple/10 text-brand-purple border-brand-purple/20"
+                              : "bg-card-subtle text-text-secondary border-border-light"
+                          )}
+                        >
+                          {isLatest ? "Latest" : "Previous"}
+                        </span>
+                        <span
+                          className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border",
+                            LIFECYCLE_BADGE_STYLES[rev.status] || LIFECYCLE_BADGE_STYLES.DRAFT
+                          )}
+                        >
+                          {rev.status}
+                        </span>
+                        <span
+                          className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-bold border",
+                            rev.isPublished
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-card-subtle text-text-secondary border-border-light"
+                          )}
+                        >
+                          {rev.isPublished ? "Payslip Published" : "Payslip Unpublished"}
+                        </span>
+                      </div>
+                      {rev.revision_reason && (
+                        <p className="text-[11px] text-text-secondary truncate">
+                          Reason: {rev.revision_reason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="sm:text-right shrink-0 tabular-nums">
+                      <p className="font-extrabold text-text-primary">{formatInr(rev.net_pay)}</p>
+                      {rev.payout_reference && (
+                        <p className="text-[10px] text-text-secondary">
+                          Ref: {rev.payout_reference}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

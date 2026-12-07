@@ -146,6 +146,26 @@ export function listDevDemoPriorPaidRuns(
   return list.filter((r) => r.status === "PAID" && (!excludeRunId || r.id !== excludeRunId));
 }
 
+export function listDevDemoRunHistory(
+  employeeId: string,
+  monthKey: string
+): PersistedPayrollRunRow[] {
+  const store = getDemoStore();
+  const key = `${employeeId}:${monthKey}`;
+  const list = store.runsHistoryByKey[key] || (store.runsByKey[key] ? [store.runsByKey[key]] : []);
+  return [...list].sort((a, b) => Number(b.run_version || 0) - Number(a.run_version || 0));
+}
+
+export function getDevDemoRunById(runId: string): PersistedPayrollRunRow | null {
+  const store = getDemoStore();
+  const fromCurrent = Object.values(store.runsByKey).find((r) => r.id === runId);
+  if (fromCurrent) return fromCurrent;
+  const fromHistory = Object.values(store.runsHistoryByKey)
+    .flat()
+    .find((r) => r.id === runId);
+  return fromHistory || null;
+}
+
 export function isDuplicateDevDemoUtr(utrReference: string, excludeRunId?: string | null): boolean {
   const normalized = utrReference.trim().toLowerCase();
   if (!normalized) return false;

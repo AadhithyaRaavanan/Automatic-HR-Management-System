@@ -13,7 +13,10 @@ import {
   transitionPayrollRunStatus,
   upsertPayrollDraftSnapshot,
 } from "@/features/payroll/persistence";
-import { computePostPaymentRevisionDelta } from "@/features/payroll/mock-data";
+import {
+  computePostPaymentRevisionDelta,
+  isPayslipPublishedToEmployee,
+} from "@/features/payroll/mock-data";
 import {
   enrichPayrollExceptions,
   isMissingPayrollTableError,
@@ -29,6 +32,7 @@ import {
   isLocalDevDemoPayrollAllowed,
   listDevDemoDirectoryEmployees,
   listDevDemoPriorPaidRuns,
+  listDevDemoRunHistory,
   transitionDevDemoRunStatus,
   upsertDevDemoRun,
 } from "@/features/payroll/server/dev-demo-store";
@@ -36,6 +40,49 @@ import {
 export const dynamic = "force-dynamic";
 
 const MONTH_REGEX = /^\d{4}-\d{2}$/;
+
+function formatRevisionList(rows: any[]) {
+  return (rows || []).map((r: any) => ({
+    id: r.id,
+    run_version: Number(r.run_version || 1),
+    status: r.status,
+    net_pay: Number(r.net_pay || 0),
+    gross_pay: Number(r.gross_pay || 0),
+    total_deductions: Number(r.total_deductions || 0),
+    unpaid_days: Number(r.unpaid_days || 0),
+    revision_reason: r.revision_reason || null,
+    payout_reference: r.payout_reference || null,
+    paid_at: r.paid_at || null,
+    approved_at: r.approved_at || null,
+    approved_by: r.approved_by || null,
+    created_at: r.created_at || null,
+    isPublished: isPayslipPublishedToEmployee(r),
+  }));
+}
+
+async function getRunRevisionsForMonth(
+  db: any,
+  organizationId: string,
+  employeeId: string,
+  monthKey: string
+) {
+  try {
+    const res = await db
+      .from("payroll_runs")
+      .select(
+        "id, run_version, status, net_pay, gross_pay, total_deductions, unpaid_days, revision_reason, payout_reference, paid_at, approved_at, approved_by, created_at"
+      )
+      .eq("organization_id", organizationId)
+      .eq("employee_id", employeeId)
+      .eq("payroll_month", monthKey)
+      .order("run_version", { ascending: false });
+    if (res?.error) return [];
+    const rows = Array.isArray(res?.data) ? res.data : res?.data ? [res.data] : [];
+    return formatRevisionList(rows);
+  } catch {
+    return [];
+  }
+}
 
 async function getLatestRunRow(
   db: any,
@@ -98,6 +145,7 @@ export async function GET(request: NextRequest) {
       isStale: demoState.isStale,
       liveCalculation: demoState.liveCalculation,
       revisionSummary,
+      revisions: formatRevisionList(listDevDemoRunHistory(employeeId, monthKey)),
       exceptions: enrichPayrollExceptions(
         demoState.liveCalculation.exceptions,
         monthKey,
@@ -158,12 +206,20 @@ export async function GET(request: NextRequest) {
       })),
     });
 
+    const revisions = await getRunRevisionsForMonth(
+      db,
+      auth.context.organizationId,
+      employeeId,
+      monthKey
+    );
+
     return NextResponse.json({
       run,
       migrationPending,
       isStale,
       liveCalculation,
       revisionSummary,
+      revisions,
       exceptions,
       paymentMethod: loaded.paymentMethod,
       maskedPaymentDestination: loaded.maskedPaymentDestination,
@@ -347,6 +403,7 @@ export async function POST(request: NextRequest) {
           isStale: false,
           liveCalculation: res.liveCalculation,
           revisionSummary,
+          revisions: formatRevisionList(listDevDemoRunHistory(employeeId, monthKey)),
           exceptions: enrichPayrollExceptions(
             res.liveCalculation.exceptions,
             monthKey,
@@ -357,6 +414,15 @@ export async function POST(request: NextRequest) {
         });
       }
       if (action === "approve") {
+        if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+          return NextResponse.json(
+            {
+              error: "Forbidden: Maker-checker separation prohibits approving your own payroll run.",
+              code: "SELF_APPROVAL_FORBIDDEN",
+            },
+            { status: 403 }
+          );
+        }
         const runId = String(body.runId || "").trim();
         const updated = runId
           ? transitionDevDemoRunStatus({
@@ -368,9 +434,22 @@ export async function POST(request: NextRequest) {
         if (!updated) {
           return NextResponse.json({ error: "Draft run not found." }, { status: 400 });
         }
-        return NextResponse.json({ run: updated });
+        return NextResponse.json({
+          run: updated,
+          revisions: formatRevisionList(listDevDemoRunHistory(employeeId, monthKey)),
+        });
       }
       if (action === "publish") {
+        if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+          return NextResponse.json(
+            {
+              error:
+                "Forbidden: Maker-checker separation prohibits initiating payout for your own payroll run.",
+              code: "SELF_PAYOUT_FORBIDDEN",
+            },
+            { status: 403 }
+          );
+        }
         const runId = String(body.runId || "").trim();
         const demoState = getOrComputeDevDemoRunState({
           organizationId: auth.context.organizationId,
@@ -439,6 +518,7 @@ export async function POST(request: NextRequest) {
           isStale: false,
           liveCalculation: rev.liveCalculation,
           revisionSummary,
+          revisions: formatRevisionList(listDevDemoRunHistory(employeeId, monthKey)),
           exceptions: enrichPayrollExceptions(
             rev.liveCalculation.exceptions,
             monthKey,
@@ -509,11 +589,19 @@ export async function POST(request: NextRequest) {
         })),
       });
 
+      const revisions = await getRunRevisionsForMonth(
+        db,
+        auth.context.organizationId,
+        employeeId,
+        monthKey
+      );
+
       return NextResponse.json({
         run: upsertRes.data,
         isStale: false,
         liveCalculation: calculation,
         revisionSummary,
+        revisions,
         exceptions: enrichPayrollExceptions(calculation.exceptions, monthKey, employeeId),
         paymentMethod: loaded.paymentMethod,
         maskedPaymentDestination: loaded.maskedPaymentDestination,
@@ -652,11 +740,19 @@ export async function POST(request: NextRequest) {
         })),
       });
 
+      const revisions = await getRunRevisionsForMonth(
+        db,
+        auth.context.organizationId,
+        employeeId,
+        monthKey
+      );
+
       return NextResponse.json({
         run: revRes.data,
         isStale: false,
         liveCalculation: calculation,
         revisionSummary,
+        revisions,
         exceptions: enrichPayrollExceptions(calculation.exceptions, monthKey, employeeId),
       });
     }
