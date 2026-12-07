@@ -3,16 +3,24 @@
 import * as React from "react";
 import { IndianRupee, Loader2 } from "lucide-react";
 import { toast } from "sonner";
-import { formatInr } from "@/features/payroll/mock-data";
+import {
+  formatInr,
+  normalizePayrollDepartmentLabel,
+} from "@/features/payroll/mock-data";
 import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
 
 interface PayProfilesTabProps {
   employee: DirectoryPayrollEmployee;
-  onProfileSaved: () => Promise<void> | void;
+  organizationId?: string | null;
+  onProfileSaved: (
+    employeeId?: string,
+    savedProfile?: { monthlySalary: number; updatedAt?: string }
+  ) => Promise<void> | void;
 }
 
 export function PayProfilesTab({
   employee,
+  organizationId,
   onProfileSaved,
 }: PayProfilesTabProps) {
   const [monthlySalary, setMonthlySalary] = React.useState<string>(
@@ -38,9 +46,12 @@ export function PayProfilesTab({
 
     setSaving(true);
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
       const res = await fetch("/api/payroll/profiles", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           employeeId: employee.employeeId,
           monthlySalary: parsedSalary,
@@ -53,7 +64,10 @@ export function PayProfilesTab({
       }
 
       toast.success(`Saved ${employee.fullName}: ${formatInr(parsedSalary)}/mo`);
-      await onProfileSaved();
+      await onProfileSaved(employee.employeeId, {
+        monthlySalary: Number(data?.profile?.monthlySalary ?? parsedSalary),
+        updatedAt: data?.profile?.updatedAt,
+      });
     } catch {
       toast.error("Network error while saving monthly salary.");
     } finally {
@@ -73,7 +87,7 @@ export function PayProfilesTab({
               Monthly Salary — {employee.fullName}
             </h2>
             <span className="px-2 py-0.5 rounded-full bg-card-subtle border border-border-light text-[10px] font-bold text-text-secondary">
-              {employee.department}
+              {normalizePayrollDepartmentLabel(employee.department)}
             </span>
           </div>
           <p className="text-xs text-text-secondary mt-0.5">
@@ -107,10 +121,10 @@ export function PayProfilesTab({
             min={0}
             step={100}
             required
-            placeholder="15000"
+            placeholder="Enter monthly salary in INR"
             value={monthlySalary}
             onChange={(e) => setMonthlySalary(e.target.value)}
-            className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-card-subtle border border-border-light text-sm font-bold text-text-primary tabular-nums focus:outline-none focus:ring-2 focus:ring-brand-purple/25"
+            className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-card-subtle border border-border-light text-sm font-bold text-text-primary placeholder:font-normal placeholder:text-text-secondary/70 tabular-nums focus:outline-none focus:ring-2 focus:ring-brand-purple/25"
           />
         </div>
         <p className="text-[11px] text-text-secondary">

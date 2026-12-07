@@ -3,6 +3,7 @@ import {
   formatMonthKeyLabel,
   formatPaymentMethodLabel,
   formatPayrollDate,
+  getVerifiedProviderReference,
 } from "@/features/payroll/mock-data";
 
 export interface PayslipPdfInput {
@@ -19,6 +20,8 @@ export interface PayslipPdfInput {
   payableWorkingDays: number;
   divisorDays?: number;
   grossPay: number;
+  lopAmount?: number;
+  otherDeductions?: number;
   totalDeductions: number;
   netPay: number;
 }
@@ -48,20 +51,49 @@ export function buildPayslipPdfBytes(input: PayslipPdfInput): Uint8Array {
   const methodLabel = formatPaymentMethodLabel(input.paymentMethod);
   const payoutDateText = formatPayrollDate(input.payoutDateIso);
   const isPaid = input.status === "PAID";
-  const paidAction = isPaid ? `Paid via ${methodLabel}` : `Scheduled via ${methodLabel}`;
+  const paidAction = isPaid ? `Paid via ${methodLabel}` : `Processing via ${methodLabel}`;
+  const verifiedRef = getVerifiedProviderReference({
+    status: input.status,
+    payoutReference: input.payoutReference,
+  });
 
   const lines: PdfLine[] = [
     { text: "ZEN XEA - MONTHLY PAYSLIP RECEIPT", bold: true, size: 16, gapAfter: 8 },
     { text: `Pay Period: ${monthLabel}   |   Revision: v${input.runVersion}   |   Status: ${input.status}`, size: 10, gapAfter: 14 },
     { text: `Employee Name: ${input.employeeName}`, bold: true, size: 11, gapAfter: 6 },
     { text: `Payment Method: ${paidAction}`, bold: true, size: 11, gapAfter: 6 },
-    { text: `${isPaid ? "Confirmed Paid Date" : "Expected Payout Date"}: ${payoutDateText}   |   Reference: ${input.payoutReference || "Pending"}`, size: 10, gapAfter: 16 },
+    { text: `${isPaid ? "Confirmed Paid Date" : "Expected Payout Date"}: ${payoutDateText}   |   Provider Txn ID: ${verifiedRef || "Awaiting verification"}`, size: 10, gapAfter: 16 },
     { text: "ATTENDANCE & PAYABLE DAYS", bold: true, size: 12, gapAfter: 8 },
     { text: `Days Worked: ${input.actualWorkedDays}d   |   Approved Paid Leave: ${input.paidLeaveDays}d   |   Unpaid Days: ${input.unpaidDays}d`, size: 10, gapAfter: 6 },
     { text: `Payable Working Days: ${input.payableWorkingDays}d / ${input.divisorDays || 30}d`, size: 10, gapAfter: 16 },
     { text: "EARNINGS BREAKDOWN", bold: true, size: 12, gapAfter: 8 },
     { text: `Gross Pay Earned: ${formatPdfCurrency(input.grossPay)}`, size: 11, gapAfter: 6 },
-    { text: `Total Deductions: -${formatPdfCurrency(input.totalDeductions)}`, size: 11, gapAfter: 6 },
+    ...(typeof input.lopAmount === "number" || input.unpaidDays > 0
+      ? [
+          {
+            text: `Loss of Pay (${input.unpaidDays}d LOP): -${formatPdfCurrency(
+              typeof input.lopAmount === "number" ? input.lopAmount : input.totalDeductions
+            )}`,
+            size: 11,
+            gapAfter: 6,
+          },
+          ...(typeof input.otherDeductions === "number" && input.otherDeductions > 0
+            ? [
+                {
+                  text: `Other Deductions: -${formatPdfCurrency(input.otherDeductions)}`,
+                  size: 11,
+                  gapAfter: 6,
+                },
+              ]
+            : []),
+        ]
+      : [
+          {
+            text: `Other Deductions: -${formatPdfCurrency(input.totalDeductions)}`,
+            size: 11,
+            gapAfter: 6,
+          },
+        ]),
     { text: `Net Payable Amount: ${formatPdfCurrency(input.netPay)} (${paidAction})`, bold: true, size: 12, gapAfter: 18 },
     { text: "Generated electronically by Zen Xea Payroll. Bank details are masked and stored separately.", size: 9, gapAfter: 4 },
   ];

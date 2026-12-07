@@ -260,7 +260,7 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
         code: "PENDING_LEAVE",
         severity: "blocking",
         date,
-        message: `Pending ${normalizeLeaveCategoryCode(pending.leave_type_code)} leave request (${pending.id}) overlaps ${date}.`,
+        message: `Pending ${normalizeLeaveCategoryCode(pending.leave_type_code)} leave request overlaps ${date}.`,
         sourceIds: [pending.id],
       });
     }

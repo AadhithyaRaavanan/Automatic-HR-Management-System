@@ -532,6 +532,35 @@ export async function resolveTenantCaller(
         }
       }
 
+      if (!localEmp && user.email) {
+        try {
+          const empBaseQ = readClient
+            .from("employees")
+            .select("id, organization_id, department_id, status");
+          const emailEmpRes =
+            typeof empBaseQ.ilike === "function"
+              ? await empBaseQ.ilike("email", user.email).maybeSingle()
+              : await empBaseQ.eq("email", user.email).maybeSingle();
+          if (!emailEmpRes?.error && emailEmpRes?.data) {
+            localEmp = emailEmpRes.data;
+          } else if (
+            readClient !== supabase &&
+            typeof supabase?.from === "function"
+          ) {
+            const ssrBaseQ = supabase
+              .from("employees")
+              .select("id, organization_id, department_id, status");
+            const ssrEmailRes =
+              typeof ssrBaseQ.ilike === "function"
+                ? await ssrBaseQ.ilike("email", user.email).maybeSingle()
+                : await ssrBaseQ.eq("email", user.email).maybeSingle();
+            if (!ssrEmailRes?.error && ssrEmailRes?.data) {
+              localEmp = ssrEmailRes.data;
+            }
+          }
+        } catch {}
+      }
+
       const empStatus = String(localEmp?.status || "").toLowerCase();
       if (localEmp && !["inactive", "deactivated", "suspended", "terminated"].includes(empStatus)) {
         let fallbackOrgId: string | null = localEmp.organization_id || null;
@@ -589,6 +618,39 @@ export async function resolveTenantCaller(
             departmentId: localEmp.department_id || null,
           });
         }
+      }
+    } catch {}
+  }
+
+  if (
+    activeMemberships.length === 0 &&
+    !hasSuspendedOrInactiveMembership &&
+    !hasInactiveOrganization &&
+    process.env.NODE_ENV === "development" &&
+    isDemoModeEnabled()
+  ) {
+    try {
+      const { DEMO_ACCOUNTS } = await import("@/features/auth/demo-provisioner");
+      const demoAccount = user.email
+        ? DEMO_ACCOUNTS[user.email.toLowerCase().trim()]
+        : undefined;
+      const appMetaRole =
+        typeof user.app_metadata?.user_role === "string"
+          ? user.app_metadata.user_role.trim().toLowerCase()
+          : null;
+      const resolvedDemoRole = (demoAccount?.role || appMetaRole) as EmployeeRole | undefined;
+      if (
+        resolvedDemoRole &&
+        ["admin", "hr", "manager", "team_lead", "employee"].includes(resolvedDemoRole)
+      ) {
+        activeMemberships.push({
+          organizationId: "00000000-0000-0000-0000-000000000001",
+          organizationName: "Acme Corp",
+          organizationTimezone: "Asia/Kolkata",
+          requireMfa: false,
+          role: resolvedDemoRole,
+          departmentId: null,
+        });
       }
     } catch {}
   }

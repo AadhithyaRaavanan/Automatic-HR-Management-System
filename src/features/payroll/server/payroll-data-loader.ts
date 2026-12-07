@@ -22,6 +22,7 @@ import {
   maskBankAccount,
   maskPayoutLinkContact,
   maskUpiId,
+  normalizePayrollDepartmentLabel,
 } from "@/features/payroll/mock-data";
 
 export interface PayrollActionableException extends PayrollException {
@@ -93,6 +94,20 @@ export async function loadActivePayrollPolicy(
   }
 }
 
+export function resolveMonthlySalaryFromBreakdown(breakdown: any): number {
+  if (!breakdown || typeof breakdown !== "object") return 0;
+  const direct = Number(breakdown.monthlySalary ?? breakdown.monthly_salary ?? 0);
+  if (Number.isFinite(direct) && direct > 0) {
+    return Math.round(direct);
+  }
+  const dailyRate = Number(breakdown.dailyRate || 0);
+  const divisorDays = Number(breakdown.divisorDays || 0);
+  if (Number.isFinite(dailyRate) && dailyRate > 0 && Number.isFinite(divisorDays) && divisorDays > 0) {
+    return Math.round(dailyRate * divisorDays);
+  }
+  return 0;
+}
+
 export async function listOrgPayrollDirectory(
   db: any,
   organizationId: string
@@ -131,9 +146,10 @@ export async function listOrgPayrollDirectory(
 
   let profileRows: any[] = [];
   let onboardingRows: any[] = [];
+  let runRows: any[] = [];
   let migrationPending = false;
   try {
-    const [profRes, onbRes] = await Promise.all([
+    const [profRes, onbRes, runsRes] = await Promise.all([
       db
         .from("payroll_profiles")
         .select("*")
@@ -149,10 +165,22 @@ export async function listOrgPayrollDirectory(
               )
           ).catch(() => ({ data: [] }))
         : Promise.resolve({ data: [] }),
+      (empRows || []).length > 0
+        ? Promise.resolve(
+            db
+              .from("payroll_runs")
+              .select("employee_id, calculation_breakdown, payroll_month, run_version, updated_at")
+              .eq("organization_id", organizationId)
+              .order("payroll_month", { ascending: false })
+              .order("run_version", { ascending: false })
+          ).catch(() => ({ data: [] }))
+        : Promise.resolve({ data: [] }),
     ]);
     if (profRes?.error) {
       if (isMissingPayrollTableError(profRes.error)) {
         migrationPending = true;
+      } else {
+        throw new Error(profRes.error.message || "Failed to load employee salary profiles.");
       }
     } else if (Array.isArray(profRes?.data)) {
       profileRows = profRes.data;
@@ -160,8 +188,15 @@ export async function listOrgPayrollDirectory(
     if (Array.isArray(onbRes?.data)) {
       onboardingRows = onbRes.data;
     }
-  } catch {
-    migrationPending = true;
+    if (!runsRes?.error && Array.isArray(runsRes?.data)) {
+      runRows = runsRes.data;
+    }
+  } catch (err: any) {
+    if (isMissingPayrollTableError(err)) {
+      migrationPending = true;
+    } else {
+      throw err;
+    }
   }
 
   const profileByEmpId = new Map<string, any>();
@@ -171,6 +206,17 @@ export async function listOrgPayrollDirectory(
   const onboardingByEmpId = new Map<string, any>();
   for (const o of onboardingRows) {
     if (o?.user_id) onboardingByEmpId.set(o.user_id, o);
+  }
+  const latestRunSalaryByEmpId = new Map<string, { monthlySalary: number; updatedAt: string }>();
+  for (const r of runRows) {
+    if (!r?.employee_id || latestRunSalaryByEmpId.has(r.employee_id)) continue;
+    const derived = resolveMonthlySalaryFromBreakdown(r.calculation_breakdown);
+    if (derived > 0) {
+      latestRunSalaryByEmpId.set(r.employee_id, {
+        monthlySalary: derived,
+        updatedAt: r.updated_at ? String(r.updated_at).slice(0, 10) : "From latest run",
+      });
+    }
   }
 
   const employees: DirectoryPayrollEmployee[] = (empRows || []).map((e: any) => {
@@ -198,18 +244,22 @@ export async function listOrgPayrollDirectory(
 
     const deptObj = Array.isArray(e.departments) ? e.departments[0] : e.departments;
     const jobTitleObj = Array.isArray(e.job_titles) ? e.job_titles[0] : e.job_titles;
+    const profileSalary = Number(prof?.monthly_salary || 0);
+    const runFallback = profileSalary > 0 ? null : latestRunSalaryByEmpId.get(e.id);
+    const resolvedMonthlySalary =
+      profileSalary > 0 ? profileSalary : runFallback?.monthlySalary || 0;
 
     return {
       employeeId: e.id,
       fullName: e.full_name || e.email || "Employee",
       email: e.email || "",
-      department: deptObj?.name || "General",
+      department: normalizePayrollDepartmentLabel(deptObj?.name),
       designation: jobTitleObj?.title_name || "Team Member",
       joinedOn: e.joined_on || "2026-01-01",
       status: e.status || "active",
       profile: {
         id: prof?.id || null,
-        monthlySalary: Number(prof?.monthly_salary || 0),
+        monthlySalary: resolvedMonthlySalary,
         paymentMethod,
         netBankingRail,
         upiId: rawUpi,
@@ -221,7 +271,9 @@ export async function listOrgPayrollDirectory(
         payoutLinkEmail,
         payoutLinkPhone,
         payoutLinkContactMasked,
-        updatedAt: prof?.updated_at ? String(prof.updated_at).slice(0, 10) : "Not configured",
+        updatedAt: prof?.updated_at
+          ? String(prof.updated_at).slice(0, 10)
+          : runFallback?.updatedAt || "Not configured",
       },
     };
   });

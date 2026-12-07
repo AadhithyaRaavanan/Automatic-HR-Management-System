@@ -6,7 +6,10 @@ import {
   sanitizePayrollAuditDetails,
   transitionPayrollRunStatus,
 } from "@/features/payroll/persistence";
-import { isSupportedPaymentMethod } from "@/features/payroll/mock-data";
+import {
+  isSupportedPaymentMethod,
+  isSyntheticInternalPayoutReference,
+} from "@/features/payroll/mock-data";
 import { notifyPayrollTransition } from "./payroll-notifications";
 
 export type PayoutProviderStatus = "SETTLED" | "FAILED" | "MISMATCH";
@@ -193,8 +196,9 @@ export async function reconcilePayrollPayout(
     targetStatus = "RECONCILIATION_REQUIRED";
     reconciliationReason = reconciliationReason || "Provider flagged settlement mismatch.";
   } else {
-    // SETTLED: require verified non-empty UTR/reference AND exact net_pay match
-    const hasValidRef = trimmedRef.length >= 3;
+    // SETTLED: require verified non-empty, non-synthetic UTR/reference AND exact net_pay match
+    const hasValidRef =
+      trimmedRef.length >= 6 && !isSyntheticInternalPayoutReference(trimmedRef);
     const expectedNet = Number(run.net_pay || 0);
     const amountMatches =
       params.settledAmount === undefined ||
@@ -204,7 +208,9 @@ export async function reconcilePayrollPayout(
     if (!hasValidRef || !amountMatches) {
       targetStatus = "RECONCILIATION_REQUIRED";
       reconciliationReason = !hasValidRef
-        ? "Missing verified payment reference/UTR on settlement callback."
+        ? isSyntheticInternalPayoutReference(trimmedRef)
+          ? `Rejected internal placeholder reference (${trimmedRef}). Provide a verified provider/bank transaction ID.`
+          : "Missing or invalid provider transaction ID/UTR (minimum 6 characters) on settlement callback."
         : `Settled amount (${params.settledAmount}) does not match expected net_pay (${expectedNet}).`;
     } else {
       targetStatus = "PAID";
@@ -219,7 +225,8 @@ export async function reconcilePayrollPayout(
     actorId: actorId || run.created_by || run.employee_id,
     toStatus: targetStatus,
     payoutIdempotencyKey: run.payout_idempotency_key || params.payoutIdempotencyKey || undefined,
-    payoutReference: trimmedRef || run.payout_reference || undefined,
+    payoutReference:
+      targetStatus === "PAID" ? trimmedRef || run.payout_reference || undefined : undefined,
     reason: reconciliationReason,
   });
 

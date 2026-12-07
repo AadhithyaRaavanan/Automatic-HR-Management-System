@@ -20,6 +20,15 @@ import {
 } from "@/features/payroll/server/payroll-data-loader";
 import { initiatePayrollPayout } from "@/features/payroll/server/payout-reconciliation";
 import { notifyPayrollTransition } from "@/features/payroll/server/payroll-notifications";
+import {
+  createDevDemoRevision,
+  getOrComputeDevDemoRunState,
+  isDemoEmployeeId,
+  isLocalDevDemoPayrollAllowed,
+  listDevDemoDirectoryEmployees,
+  transitionDevDemoRunStatus,
+  upsertDevDemoRun,
+} from "@/features/payroll/server/dev-demo-store";
 
 export const dynamic = "force-dynamic";
 
@@ -63,6 +72,27 @@ export async function GET(request: NextRequest) {
       { error: "Valid employee_id and month (YYYY-MM) are required." },
       { status: 400 }
     );
+  }
+
+  if (isLocalDevDemoPayrollAllowed() && isDemoEmployeeId(employeeId)) {
+    const demoState = getOrComputeDevDemoRunState({
+      organizationId: auth.context.organizationId,
+      employeeId,
+      monthKey,
+    });
+    return NextResponse.json({
+      run: demoState.run,
+      migrationPending: false,
+      isStale: demoState.isStale,
+      liveCalculation: demoState.liveCalculation,
+      exceptions: enrichPayrollExceptions(
+        demoState.liveCalculation.exceptions,
+        monthKey,
+        employeeId
+      ),
+      paymentMethod: "net_banking",
+      maskedPaymentDestination: "Bank on file",
+    });
   }
 
   const targetCheck = await verifyTargetEmployeeInOrg(auth.context, employeeId);
@@ -109,6 +139,26 @@ export async function GET(request: NextRequest) {
       maskedPaymentDestination: loaded.maskedPaymentDestination,
     });
   } catch (err: any) {
+    if (isLocalDevDemoPayrollAllowed()) {
+      const demoState = getOrComputeDevDemoRunState({
+        organizationId: auth.context.organizationId,
+        employeeId,
+        monthKey,
+      });
+      return NextResponse.json({
+        run: demoState.run,
+        migrationPending: false,
+        isStale: demoState.isStale,
+        liveCalculation: demoState.liveCalculation,
+        exceptions: enrichPayrollExceptions(
+          demoState.liveCalculation.exceptions,
+          monthKey,
+          employeeId
+        ),
+        paymentMethod: "net_banking",
+        maskedPaymentDestination: "Bank on file",
+      });
+    }
     return NextResponse.json(
       { error: err?.message || "Failed to load payroll run." },
       { status: 500 }
@@ -141,7 +191,39 @@ export async function POST(request: NextRequest) {
 
     // 1. Batch Recalculate for all active employees in org
     if (action === "calculate" && batch) {
-      const directory = await listOrgPayrollDirectory(db, auth.context.organizationId);
+      const directory = await listOrgPayrollDirectory(db, auth.context.organizationId).catch(() => ({
+        employees: [],
+        migrationPending: true,
+      }));
+      if (
+        isLocalDevDemoPayrollAllowed() &&
+        (directory.migrationPending || directory.employees.length === 0)
+      ) {
+        const demoEmployees = listDevDemoDirectoryEmployees();
+        const results = demoEmployees.map((emp) => {
+          const res = upsertDevDemoRun({
+            organizationId: auth.context.organizationId,
+            employeeId: emp.employeeId,
+            monthKey,
+            actorId: auth.context.userId,
+          });
+          return res.ok
+            ? {
+                employeeId: emp.employeeId,
+                fullName: emp.fullName,
+                ok: true,
+                status: res.run.status,
+                netPay: res.run.net_pay,
+              }
+            : {
+                employeeId: emp.employeeId,
+                fullName: emp.fullName,
+                ok: false,
+                error: res.error,
+              };
+        });
+        return NextResponse.json({ batch: true, results });
+      }
       const results: Array<{
         employeeId: string;
         fullName: string;
@@ -209,6 +291,67 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "employeeId is required." }, { status: 400 });
     }
 
+    if (isLocalDevDemoPayrollAllowed() && isDemoEmployeeId(employeeId)) {
+      if (action === "calculate") {
+        const res = upsertDevDemoRun({
+          organizationId: auth.context.organizationId,
+          employeeId,
+          monthKey,
+          actorId: auth.context.userId,
+        });
+        if (!res.ok) {
+          const status = res.code === "SNAPSHOT_IMMUTABLE" ? 409 : 400;
+          return NextResponse.json({ error: res.error, code: res.code }, { status });
+        }
+        return NextResponse.json({
+          run: res.run,
+          isStale: false,
+          liveCalculation: res.liveCalculation,
+          exceptions: enrichPayrollExceptions(
+            res.liveCalculation.exceptions,
+            monthKey,
+            employeeId
+          ),
+          paymentMethod: "net_banking",
+          maskedPaymentDestination: "Bank on file",
+        });
+      }
+      if (action === "approve") {
+        const runId = String(body.runId || "").trim();
+        const updated = runId
+          ? transitionDevDemoRunStatus({
+              runId,
+              nextStatus: "APPROVED",
+              actorId: auth.context.userId,
+            })
+          : null;
+        if (!updated) {
+          return NextResponse.json({ error: "Draft run not found." }, { status: 400 });
+        }
+        return NextResponse.json({ run: updated });
+      }
+      if (action === "revise") {
+        const revisionReason = String(body.revisionReason || "").trim();
+        const rev = createDevDemoRevision({
+          organizationId: auth.context.organizationId,
+          employeeId,
+          monthKey,
+          actorId: auth.context.userId,
+          revisionReason,
+        });
+        return NextResponse.json({
+          run: rev.run,
+          isStale: false,
+          liveCalculation: rev.liveCalculation,
+          exceptions: enrichPayrollExceptions(
+            rev.liveCalculation.exceptions,
+            monthKey,
+            employeeId
+          ),
+        });
+      }
+    }
+
     const targetCheck = await verifyTargetEmployeeInOrg(auth.context, employeeId);
     if (!targetCheck.allowed) {
       return NextResponse.json(
@@ -270,6 +413,15 @@ export async function POST(request: NextRequest) {
       if (!runId) {
         return NextResponse.json({ error: "runId is required for approval." }, { status: 400 });
       }
+      if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+        return NextResponse.json(
+          {
+            error: "Forbidden: Maker-checker separation prohibits approving your own payroll run.",
+            code: "SELF_APPROVAL_FORBIDDEN",
+          },
+          { status: 403 }
+        );
+      }
       const loaded = await loadEmployeePayrollInput({
         db,
         organizationId: auth.context.organizationId,
@@ -306,6 +458,15 @@ export async function POST(request: NextRequest) {
       const runId = String(body.runId || "").trim();
       if (!runId) {
         return NextResponse.json({ error: "runId is required for payout." }, { status: 400 });
+      }
+      if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+        return NextResponse.json(
+          {
+            error: "Forbidden: Maker-checker separation prohibits initiating payout for your own payroll run.",
+            code: "SELF_PAYOUT_FORBIDDEN",
+          },
+          { status: 403 }
+        );
       }
 
       const initRes = await initiatePayrollPayout({

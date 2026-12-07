@@ -175,6 +175,32 @@ function PayrollWorkspace() {
     loadDirectory();
   }, [loadDirectory]);
 
+  const handleProfileSaved = React.useCallback(
+    async (
+      employeeId?: string,
+      savedProfile?: { monthlySalary: number; updatedAt?: string }
+    ) => {
+      if (employeeId && savedProfile) {
+        setEmployees((prev) =>
+          prev.map((emp) =>
+            emp.employeeId === employeeId
+              ? {
+                  ...emp,
+                  profile: {
+                    ...emp.profile,
+                    monthlySalary: savedProfile.monthlySalary,
+                    updatedAt: savedProfile.updatedAt || emp.profile.updatedAt,
+                  },
+                }
+              : emp
+          )
+        );
+      }
+      await loadDirectory();
+    },
+    [loadDirectory]
+  );
+
   const selectedEmployee = React.useMemo(
     () => employees.find((e) => e.employeeId === selectedEmployeeId) || employees[0] || null,
     [employees, selectedEmployeeId]
@@ -330,7 +356,8 @@ function PayrollWorkspace() {
               ) : selectedEmployee ? (
                 <PayProfilesTab
                   employee={selectedEmployee}
-                  onProfileSaved={loadDirectory}
+                  organizationId={organizationId}
+                  onProfileSaved={handleProfileSaved}
                 />
               ) : (
                 <div className="rounded-2xl bg-card border border-border-light shadow-sm p-8 text-center text-xs text-text-secondary">
@@ -352,6 +379,7 @@ function PayrollWorkspace() {
               ) : selectedEmployee ? (
                 <PayrollRunsTab
                   employee={selectedEmployee}
+                  organizationId={organizationId}
                   onNavigateToProfile={() => handleTabChange("profiles")}
                 />
               ) : (

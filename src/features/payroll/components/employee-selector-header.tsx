@@ -3,7 +3,10 @@
 import * as React from "react";
 import { Check, ChevronDown, Search, UserCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatInr } from "@/features/payroll/mock-data";
+import {
+  formatInr,
+  normalizePayrollDepartmentLabel,
+} from "@/features/payroll/mock-data";
 import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
 
 interface EmployeeSelectorHeaderProps {
@@ -107,7 +110,7 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
               </span>
             </div>
             <p className="text-[11px] text-text-secondary truncate mt-0.5 tabular-nums">
-              {selected.designation} · {selected.department} ·{" "}
+              {selected.designation} · {normalizePayrollDepartmentLabel(selected.department)} ·{" "}
               {selected.profile.monthlySalary > 0
                 ? `${formatInr(selected.profile.monthlySalary)}/mo`
                 : "Salary not set"}
@@ -176,7 +179,7 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
                         </span>
                       </div>
                       <p className="text-[11px] text-text-secondary truncate">
-                        {emp.designation} · {emp.department} · {empMasked}
+                        {emp.designation} · {normalizePayrollDepartmentLabel(emp.department)} · {empMasked}
                       </p>
                     </div>
                     {isSelected && <Check className="w-4 h-4 text-brand-purple shrink-0" />}

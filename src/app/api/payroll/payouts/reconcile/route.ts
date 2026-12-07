@@ -6,6 +6,11 @@ import {
   PayoutProviderStatus,
   reconcilePayrollPayout,
 } from "@/features/payroll/server/payout-reconciliation";
+import {
+  isLocalDevDemoPayrollAllowed,
+  transitionDevDemoRunStatus,
+} from "@/features/payroll/server/dev-demo-store";
+import { isSyntheticInternalPayoutReference } from "@/features/payroll/mock-data";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +62,31 @@ export async function POST(request: NextRequest) {
         { error: "providerStatus must be one of SETTLED, FAILED, or MISMATCH." },
         { status: 400 }
       );
+    }
+
+    if (isLocalDevDemoPayrollAllowed() && runId?.startsWith("demo-run-")) {
+      const hasValidDemoRef =
+        Boolean(paymentReference) &&
+        String(paymentReference).length >= 6 &&
+        !isSyntheticInternalPayoutReference(paymentReference);
+      const nextStatus =
+        rawProviderStatus === "SETTLED"
+          ? hasValidDemoRef
+            ? "PAID"
+            : "RECONCILIATION_REQUIRED"
+          : rawProviderStatus === "FAILED"
+          ? "FAILED"
+          : "RECONCILIATION_REQUIRED";
+      const updated = transitionDevDemoRunStatus({
+        runId,
+        nextStatus,
+        actorId,
+        paymentReference: nextStatus === "PAID" ? paymentReference : undefined,
+      });
+      if (!updated) {
+        return NextResponse.json({ error: "Demo payroll run not found." }, { status: 404 });
+      }
+      return NextResponse.json({ run: updated, idempotentReplay: false });
     }
 
     const db = getAdminClient() as any;

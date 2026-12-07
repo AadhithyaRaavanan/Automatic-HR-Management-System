@@ -2,7 +2,11 @@ import "server-only";
 
 import { notify } from "@/features/notifications/notify";
 import { getHrUsers } from "@/features/notifications/recipients";
-import { formatInr, formatPaymentMethodLabel, formatPayrollDate } from "@/features/payroll/mock-data";
+import {
+  formatPaymentMethodLabel,
+  formatPayrollDate,
+  getVerifiedProviderReference,
+} from "@/features/payroll/mock-data";
 import type { PersistedPayrollRunRow } from "@/features/payroll/persistence";
 
 export interface NotifyPayrollTransitionParams {
@@ -25,13 +29,6 @@ export async function notifyPayrollTransition(
   const dedupeKey = `payroll-transition:${run.id}:${run.status}`;
   const methodLabel = formatPaymentMethodLabel(run.payment_method);
   const maskedDest = run.masked_payment_destination || methodLabel;
-  const channelDisplay =
-    maskedDest && maskedDest.toLowerCase() !== methodLabel.toLowerCase()
-      ? `${methodLabel} (${maskedDest})`
-      : methodLabel;
-  const grossPay = Number(run.gross_pay || 0);
-  const totalDeductions = Number(run.total_deductions || 0);
-  const netPay = Number(run.net_pay || 0);
 
   if (run.status === "NEEDS_REVIEW") {
     const hrIds =
@@ -58,17 +55,13 @@ export async function notifyPayrollTransition(
   }
 
   if (run.status === "PAYOUT_PENDING") {
-    const expectedDate = run.calculation_breakdown?.expectedPayoutDate
-      ? formatPayrollDate(run.calculation_breakdown.expectedPayoutDate)
-      : null;
-    const scheduleText = expectedDate ? ` Expected payout on ${expectedDate}` : " Queued for payout";
     await notify({
       userIds: [run.employee_id],
       organizationId,
       type: "payroll_published",
       typeGroup: "requests",
       title: `Payslip Published — ${run.payroll_month}`,
-      body: `Your ${run.payroll_month} payslip is published (${formatInr(netPay)}). Gross: ${formatInr(grossPay)}, Deductions: -${formatInr(totalDeductions)}, Net: ${formatInr(netPay)}.${scheduleText} · Paid via ${channelDisplay}.`,
+      body: `Your payslip is published, view it in the app (${run.payroll_month}).`,
       link: "/payroll",
       entityType: "payroll_run",
       entityId: run.id,
@@ -83,14 +76,18 @@ export async function notifyPayrollTransition(
     const paidDate = formatPayrollDate(
       run.paid_at || run.calculation_breakdown?.expectedPayoutDate || null
     );
-    const settledOn = paidDate !== "—" ? ` on ${paidDate}` : "";
+    const settledOn = paidDate !== "—" ? ` · Paid Date: ${paidDate}` : "";
+    const verifiedRef = getVerifiedProviderReference({
+      status: run.status,
+      payoutReference: run.payout_reference,
+    });
     await notify({
       userIds: [run.employee_id],
       organizationId,
       type: "payroll_payout",
       typeGroup: "requests",
       title: `Payout Confirmed — ${run.payroll_month}`,
-      body: `${formatInr(netPay)} paid via ${channelDisplay}${settledOn}. Earnings: Gross ${formatInr(grossPay)}, Deductions -${formatInr(totalDeductions)}, Net ${formatInr(netPay)}. Ref: ${run.payout_reference || "Verified"}.`,
+      body: `Your payslip is published, view it in the app (${run.payroll_month}${settledOn}${verifiedRef ? ` · Ref: ${verifiedRef}` : ""}).`,
       link: "/payroll",
       entityType: "payroll_run",
       entityId: run.id,

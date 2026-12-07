@@ -109,6 +109,7 @@ export async function ensureDemoAccount(emailInput: string): Promise<boolean> {
     try {
       await admin.from("employees").upsert({
         id: userId,
+        organization_id: orgId,
         full_name: account.name,
         email: account.email,
         timezone: "UTC",
@@ -121,14 +122,17 @@ export async function ensureDemoAccount(emailInput: string): Promise<boolean> {
 
     // 4. Ensure organization_members record exists
     try {
-      await admin.from("organization_members").upsert({
-        organization_id: orgId,
-        user_id: userId,
-        role: account.role,
-        status: "active",
-        shift_start_time: "09:00:00",
-        shift_end_time: "17:00:00",
-      } as any);
+      await (admin.from("organization_members") as any).upsert(
+        {
+          organization_id: orgId,
+          user_id: userId,
+          role: account.role,
+          status: "active",
+          shift_start_time: "09:00:00",
+          shift_end_time: "17:00:00",
+        },
+        { onConflict: "organization_id,user_id" }
+      );
     } catch (memberErr) {
       console.warn("[DemoProvisioner] member upsert notice:", memberErr);
     }

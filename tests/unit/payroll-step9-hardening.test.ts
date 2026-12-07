@@ -1,0 +1,588 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { NextRequest, NextResponse } from "next/server";
+
+vi.mock("server-only", () => ({}));
+
+const { mockResolveTenantCaller, mockVerifyTargetEmployeeInOrg, mockNotify } = vi.hoisted(
+  () => ({
+    mockResolveTenantCaller: vi.fn(),
+    mockVerifyTargetEmployeeInOrg: vi.fn(async () => ({ allowed: true, employee: {} })),
+    mockNotify: vi.fn(async () => ({ success: true, inAppCount: 1, emailCount: 1 })),
+  })
+);
+
+vi.mock("@/features/auth/tenant-context", () => ({
+  resolveTenantCaller: mockResolveTenantCaller,
+  verifyTargetEmployeeInOrg: mockVerifyTargetEmployeeInOrg,
+}));
+
+vi.mock("@/features/notifications/notify", () => ({
+  notify: mockNotify,
+}));
+
+vi.mock("@/features/notifications/recipients", () => ({
+  getHrUsers: vi.fn(async () => ["hr-checker-1"]),
+}));
+
+const dbState = vi.hoisted(() => ({
+  runs: [] as any[],
+  auditLogs: [] as any[],
+  notifications: [] as any[],
+}));
+
+vi.mock("@/lib/supabase/admin", () => {
+  const from = (table: string) => {
+    const filters: Array<(r: any) => boolean> = [];
+    let pendingInsert: any = null;
+    let pendingUpdate: any = null;
+    let orderCol: string | null = null;
+    let orderAsc = true;
+    const getList = () =>
+      table === "payroll_runs"
+        ? dbState.runs
+        : table === "notifications"
+        ? dbState.notifications
+        : dbState.auditLogs;
+
+    const chain: any = {
+      select: () => chain,
+      eq: (col: string, val: any) => {
+        filters.push((r) => r[col] === val);
+        return chain;
+      },
+      in: (col: string, vals: any[]) => {
+        filters.push((r) => vals.includes(r[col]));
+        return chain;
+      },
+      order: (col: string, opts?: { ascending?: boolean }) => {
+        orderCol = col;
+        orderAsc = opts?.ascending ?? true;
+        return chain;
+      },
+      limit: () => chain,
+      insert: (row: any) => {
+        pendingInsert = row;
+        return chain;
+      },
+      update: (patch: any) => {
+        pendingUpdate = patch;
+        return chain;
+      },
+      single: async () => {
+        const list = getList();
+        if (pendingInsert) {
+          const rec = {
+            id: pendingInsert.id || `${table}-${list.length + 1}`,
+            ...pendingInsert,
+          };
+          list.push(rec);
+          return { data: { ...rec }, error: null };
+        }
+        if (pendingUpdate) {
+          const idx = list.findIndex((r) => filters.every((fn) => fn(r)));
+          if (idx >= 0) {
+            list[idx] = { ...list[idx], ...pendingUpdate };
+            return { data: { ...list[idx] }, error: null };
+          }
+          return { data: null, error: { message: "Not found" } };
+        }
+        const matched = list.filter((r) => filters.every((fn) => fn(r)));
+        return { data: matched[0] || null, error: null };
+      },
+      maybeSingle: async () => {
+        let matched = getList().filter((r) => filters.every((fn) => fn(r)));
+        if (orderCol) {
+          const col = orderCol;
+          matched = [...matched].sort((a, b) =>
+            orderAsc
+              ? Number(a[col] || 0) - Number(b[col] || 0)
+              : Number(b[col] || 0) - Number(a[col] || 0)
+          );
+        }
+        return { data: matched[0] || null, error: null };
+      },
+      then: (resolve: any) => {
+        if (pendingInsert) {
+          const list = getList();
+          const rec = { id: `${table}-${list.length + 1}`, ...pendingInsert };
+          list.push(rec);
+          return resolve({ data: [{ ...rec }], error: null });
+        }
+        let matched = getList().filter((r) => filters.every((fn) => fn(r)));
+        if (orderCol) {
+          const col = orderCol;
+          matched = [...matched].sort((a, b) =>
+            orderAsc
+              ? Number(a[col] || 0) - Number(b[col] || 0)
+              : Number(b[col] || 0) - Number(a[col] || 0)
+          );
+        }
+        return resolve({ data: matched, error: null });
+      },
+    };
+    return chain;
+  };
+  return {
+    getAdminClient: () => ({ from }),
+    supabaseAdmin: { from },
+    isSupabaseAdminConfigured: () => true,
+  };
+});
+
+import { POST as postPayrollRun } from "@/app/api/payroll/runs/route";
+import { POST as postPayoutInitiate } from "@/app/api/payroll/payouts/initiate/route";
+import { GET as getMyPayslips } from "@/app/api/payroll/my-payslips/route";
+import { getAdminClient } from "@/lib/supabase/admin";
+import {
+  calculateEmployeePayroll,
+  resolvePayrollMonthCalendar,
+} from "@/features/payroll/engine";
+import {
+  computePayrollInputFingerprint,
+  createPayrollRevision,
+  transitionPayrollRunStatus,
+  upsertPayrollDraftSnapshot,
+} from "@/features/payroll/persistence";
+
+describe("Step 9 End-to-End Verification & Edge-Case Hardening", () => {
+  beforeEach(() => {
+    dbState.runs.length = 0;
+    dbState.auditLogs.length = 0;
+    dbState.notifications.length = 0;
+    mockResolveTenantCaller.mockReset();
+    mockVerifyTargetEmployeeInOrg.mockClear();
+    mockNotify.mockClear();
+  });
+
+  it("1. Maker-Checker Role Separation: blocks unauthorized roles and self-approval/self-payout by HR", async () => {
+    // 1a. Non-HR/Admin role (employee / manager) denied on approval and payout initiation
+    mockResolveTenantCaller.mockResolvedValueOnce({
+      response: NextResponse.json(
+        { error: "Forbidden: Action requires one of [admin, hr] roles." },
+        { status: 403 }
+      ),
+    });
+    const empApproveRes = await postPayrollRun(
+      new NextRequest("http://localhost/api/payroll/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "approve",
+          runId: "run-1",
+          employeeId: "emp-1",
+          monthKey: "2026-11",
+        }),
+      })
+    );
+    expect(empApproveRes.status).toBe(403);
+
+    mockResolveTenantCaller.mockResolvedValueOnce({
+      response: NextResponse.json(
+        { error: "Forbidden: Action requires one of [admin, hr] roles." },
+        { status: 403 }
+      ),
+    });
+    const empPayoutRes = await postPayoutInitiate(
+      new NextRequest("http://localhost/api/payroll/payouts/initiate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runId: "run-1", employeeId: "emp-1" }),
+      })
+    );
+    expect(empPayoutRes.status).toBe(403);
+
+    // 1b. HR user cannot self-approve or self-initiate payout on their own employeeId
+    mockResolveTenantCaller.mockResolvedValueOnce({
+      context: {
+        userId: "hr-self-1",
+        email: "hr@zenxea.com",
+        organizationId: "org-1",
+        role: "hr",
+      },
+    });
+    const selfApproveRes = await postPayrollRun(
+      new NextRequest("http://localhost/api/payroll/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "approve",
+          runId: "run-hr",
+          employeeId: "hr-self-1",
+          monthKey: "2026-11",
+        }),
+      })
+    );
+    expect(selfApproveRes.status).toBe(403);
+    expect((await selfApproveRes.json()).code).toBe("SELF_APPROVAL_FORBIDDEN");
+
+    mockResolveTenantCaller.mockResolvedValueOnce({
+      context: {
+        userId: "hr-self-1",
+        email: "hr@zenxea.com",
+        organizationId: "org-1",
+        role: "hr",
+      },
+    });
+    const selfPayoutRes = await postPayoutInitiate(
+      new NextRequest("http://localhost/api/payroll/payouts/initiate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runId: "run-hr", employeeId: "hr-self-1" }),
+      })
+    );
+    expect(selfPayoutRes.status).toBe(403);
+    expect((await selfPayoutRes.json()).code).toBe("SELF_PAYOUT_FORBIDDEN");
+  });
+
+  it("2. Employee View & Publication Gating: My Payslips exposes only explicitly published payslips for the signed-in employee", async () => {
+    const targetEmpId = "kpi-emp-1";
+    dbState.runs.push(
+      {
+        id: "run-draft",
+        organization_id: "org-1",
+        employee_id: targetEmpId,
+        payroll_month: "2026-12",
+        run_version: 1,
+        status: "DRAFT",
+        payslip_published: false,
+        net_pay: 35000,
+        gross_pay: 35000,
+        total_deductions: 0,
+      },
+      {
+        id: "run-review",
+        organization_id: "org-1",
+        employee_id: targetEmpId,
+        payroll_month: "2026-11",
+        run_version: 2,
+        status: "NEEDS_REVIEW",
+        payslip_published: false,
+        net_pay: 33250,
+        gross_pay: 35000,
+        total_deductions: 1750,
+      },
+      {
+        id: "run-paid-unpublished",
+        organization_id: "org-1",
+        employee_id: targetEmpId,
+        payroll_month: "2026-10",
+        run_version: 1,
+        status: "PAID",
+        payslip_published: false,
+        net_pay: 35000,
+        gross_pay: 35000,
+        total_deductions: 0,
+        payout_reference: "432198765432",
+      },
+      {
+        id: "run-published",
+        organization_id: "org-1",
+        employee_id: targetEmpId,
+        payroll_month: "2026-11",
+        run_version: 1,
+        status: "PAID",
+        payslip_published: true,
+        net_pay: 33250,
+        gross_pay: 35000,
+        total_deductions: 1750,
+        payout_reference: "998877665544",
+      },
+      {
+        id: "run-other-emp",
+        organization_id: "org-1",
+        employee_id: "other-emp-2",
+        payroll_month: "2026-11",
+        run_version: 1,
+        status: "PAID",
+        payslip_published: true,
+        net_pay: 50000,
+        gross_pay: 50000,
+        total_deductions: 0,
+      }
+    );
+
+    mockResolveTenantCaller.mockResolvedValueOnce({
+      context: {
+        userId: targetEmpId,
+        email: "kpi.employee@zenxea.com",
+        organizationId: "org-1",
+        role: "employee",
+        employee: { full_name: "KPI Tasks Test Employee" },
+      },
+    });
+
+    const res = await getMyPayslips(
+      new NextRequest("http://localhost/api/payroll/my-payslips")
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.payslips).toHaveLength(1);
+    expect(body.payslips[0].id).toBe("run-published");
+    expect(body.payslips[0].net_pay).toBe(33250);
+  });
+
+  it("3. Recalculation Idempotency & Multi-Revision History Preservation (v1, v2, v3)", async () => {
+    const db = getAdminClient() as any;
+    const cal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-rev", full_name: "Rev Employee", joined_on: "2026-01-01" },
+      holidays: [],
+    });
+    const baseInput = {
+      monthKey: "2026-11",
+      employee: { id: "emp-rev", full_name: "Rev Employee", joined_on: "2026-01-01" },
+      salaryProfile: { id: "p-1", employee_id: "emp-rev", monthly_salary: 35000 },
+      attendanceDays: cal.scheduledWorkingDates.map((d, idx) => ({
+        id: `a-${idx}`,
+        work_date: d,
+        status: idx === 0 ? "absent" : idx === 1 ? "half_day" : "present",
+        total_minutes: idx === 0 ? 0 : idx === 1 ? 240 : 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+    };
+
+    const calc1 = calculateEmployeePayroll(baseInput);
+    const fp1 = computePayrollInputFingerprint(baseInput);
+    const draft1a = await upsertPayrollDraftSnapshot({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: calc1,
+      inputFingerprint: fp1,
+    });
+    const draft1b = await upsertPayrollDraftSnapshot({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: calculateEmployeePayroll(baseInput),
+      inputFingerprint: computePayrollInputFingerprint(baseInput),
+    });
+
+    expect(draft1a.ok && draft1b.ok).toBe(true);
+    expect(dbState.runs).toHaveLength(1);
+    if (draft1a.ok && draft1b.ok) {
+      expect(draft1b.data.net_pay).toBe(draft1a.data.net_pay);
+      expect(draft1b.data.input_fingerprint).toBe(draft1a.data.input_fingerprint);
+    }
+
+    // Finalize v1 -> APPROVED -> PAYOUT_PENDING -> PAID
+    await transitionPayrollRunStatus({
+      db,
+      organizationId: "org-1",
+      runId: dbState.runs[0].id,
+      actorId: "admin-1",
+      toStatus: "APPROVED",
+      currentInputFingerprint: fp1,
+    });
+    await transitionPayrollRunStatus({
+      db,
+      organizationId: "org-1",
+      runId: dbState.runs[0].id,
+      actorId: "admin-1",
+      toStatus: "PAYOUT_PENDING",
+      payoutIdempotencyKey: "idem-v1",
+    });
+    await transitionPayrollRunStatus({
+      db,
+      organizationId: "org-1",
+      runId: dbState.runs[0].id,
+      actorId: "admin-1",
+      toStatus: "PAID",
+      payoutReference: "432100001111",
+    });
+
+    // Create & finalize v2 with updated salary 38,000
+    const v2Input = {
+      ...baseInput,
+      salaryProfile: { id: "p-1", employee_id: "emp-rev", monthly_salary: 38000 },
+    };
+    const v2Calc = calculateEmployeePayroll(v2Input);
+    const v2Fp = computePayrollInputFingerprint(v2Input);
+    const v2Res = await createPayrollRevision({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: v2Calc,
+      inputFingerprint: v2Fp,
+      revisionReason: "Salary correction v2",
+    });
+    expect(v2Res.ok).toBe(true);
+    if (v2Res.ok) {
+      await transitionPayrollRunStatus({
+        db,
+        organizationId: "org-1",
+        runId: v2Res.data.id,
+        actorId: "admin-1",
+        toStatus: "APPROVED",
+        currentInputFingerprint: v2Fp,
+      });
+      await transitionPayrollRunStatus({
+        db,
+        organizationId: "org-1",
+        runId: v2Res.data.id,
+        actorId: "admin-1",
+        toStatus: "PAYOUT_PENDING",
+        payoutIdempotencyKey: "idem-v2",
+      });
+      await transitionPayrollRunStatus({
+        db,
+        organizationId: "org-1",
+        runId: v2Res.data.id,
+        actorId: "admin-1",
+        toStatus: "PAID",
+        payoutReference: "432100002222",
+      });
+    }
+
+    // Create v3 draft with 40,000 and recalculate twice -> v1 and v2 stay untouched!
+    const v3Input = {
+      ...baseInput,
+      salaryProfile: { id: "p-1", employee_id: "emp-rev", monthly_salary: 40000 },
+    };
+    const v3Res = await createPayrollRevision({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: calculateEmployeePayroll(v3Input),
+      inputFingerprint: computePayrollInputFingerprint(v3Input),
+      revisionReason: "Retroactive increment v3",
+    });
+    expect(v3Res.ok).toBe(true);
+
+    await upsertPayrollDraftSnapshot({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: calculateEmployeePayroll(v3Input),
+      inputFingerprint: computePayrollInputFingerprint(v3Input),
+    });
+
+    expect(dbState.runs).toHaveLength(3);
+    const [v1, v2, v3] = dbState.runs;
+    expect(v1.run_version).toBe(1);
+    expect(v1.status).toBe("PAID");
+    expect(v1.net_pay).toBe(33250);
+    expect(v2.run_version).toBe(2);
+    expect(v2.status).toBe("PAID");
+    expect(v2.net_pay).toBe(v2Calc.netPay);
+    expect(v3.run_version).toBe(3);
+    expect(v3.status).toBe("DRAFT");
+    expect(v3.net_pay).toBe(calculateEmployeePayroll(v3Input).netPay);
+  });
+
+  it("4. Edge Cases: Mid-month join, mid-cycle salary revision, and leave-quota boundaries", () => {
+    // 4a. Mid-month join on 2026-11-16 (15 eligible days out of 30 calendar days -> 50% base)
+    const joinEmp = { id: "emp-join", full_name: "Mid Joiner", joined_on: "2026-11-16" };
+    const joinCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: joinEmp,
+      holidays: [],
+    });
+    expect(joinCal.eligibleCalendarDates).toHaveLength(15);
+    const joinRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: joinEmp,
+      salaryProfile: { id: "p-j", employee_id: "emp-join", monthly_salary: 30000 },
+      attendanceDays: joinCal.eligibleWorkingDates.map((d, i) => ({
+        id: `j-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+    });
+    expect(joinRes.unpaidDays).toBe(0);
+    expect(joinRes.grossPay).toBe(15000);
+    expect(joinRes.netPay).toBe(15000);
+
+    // 4b. Mid-cycle salary revision: 30,000 (Nov 1..15) -> 42,000 (Nov 16..30) = (15/30)*30000 + (15/30)*42000 = 36,000
+    const revEmp = { id: "emp-seg", full_name: "Mid Cycle", joined_on: "2026-01-01" };
+    const revCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: revEmp,
+      holidays: [],
+    });
+    const revRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: revEmp,
+      salaryProfile: { id: "p-s1", employee_id: "emp-seg", monthly_salary: 30000 },
+      salarySegments: [
+        {
+          id: "p-s1",
+          employee_id: "emp-seg",
+          monthly_salary: 30000,
+          effective_from: "2026-11-01",
+          effective_to: "2026-11-15",
+        },
+        {
+          id: "p-s2",
+          employee_id: "emp-seg",
+          monthly_salary: 42000,
+          effective_from: "2026-11-16",
+          effective_to: "2026-11-30",
+        },
+      ],
+      attendanceDays: revCal.scheduledWorkingDates.map((d, i) => ({
+        id: `s-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+    });
+    expect(revRes.grossPay).toBe(36000);
+    expect(revRes.netPay).toBe(36000);
+
+    // 4c. Leave-quota boundary: CL has 1 day left (allocated 6, prior_used 5), employee takes 3 days approved CL
+    // -> 1d redeemed paid leave, 2d uncovered excess -> 2d LOP
+    const quotaCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: revEmp,
+      holidays: [],
+    });
+    const leaveDates = quotaCal.scheduledWorkingDates.slice(0, 3);
+    const workDates = quotaCal.scheduledWorkingDates.slice(3);
+    const quotaInputBalances = [
+      { id: "b-cl", leave_type_code: "CL", allocated: 6, used: 5, prior_used_before_month: 5 },
+      { id: "b-sl", leave_type_code: "SL", allocated: 6, used: 0, prior_used_before_month: 0 },
+      { id: "b-el", leave_type_code: "EL", allocated: 12, used: 0, prior_used_before_month: 0 },
+    ];
+    const quotaRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: revEmp,
+      salaryProfile: { id: "p-q", employee_id: "emp-seg", monthly_salary: 30000 },
+      attendanceDays: [
+        ...workDates.map((d, i) => ({ id: `w-${i}`, work_date: d, status: "present", total_minutes: 480 })),
+        ...leaveDates.map((d, i) => ({ id: `l-${i}`, work_date: d, status: "absent", total_minutes: 0 })),
+      ],
+      leaveRequests: [
+        {
+          id: "lr-cl-3",
+          leave_type_code: "CL",
+          is_paid: true,
+          start_date: leaveDates[0],
+          end_date: leaveDates[2],
+          day_part: "full",
+          status: "approved",
+        },
+      ],
+      leaveBalances: quotaInputBalances,
+      holidays: [],
+    });
+    expect(quotaRes.paidLeaveDays).toBe(1);
+    expect(quotaRes.unpaidDays).toBe(2);
+    expect(quotaRes.lopAmount).toBe(2000);
+    expect(quotaRes.netPay).toBe(28000);
+    const clQuota = quotaRes.quotas.find((q) => q.code === "CL");
+    expect(clQuota?.redeemedInMonth).toBe(1);
+    expect(clQuota?.uncoveredExcess).toBe(2);
+    expect(clQuota?.remainingAfterMonth).toBe(0);
+    expect(quotaInputBalances[0].used).toBe(5);
+  });
+});

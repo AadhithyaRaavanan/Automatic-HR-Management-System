@@ -9,7 +9,7 @@ import type {
 import {
   PaymentMethodType,
   PayrollRunStatus,
-  isPublishedPayslipStatus,
+  isPayslipPublishedToEmployee,
   maskBankAccount,
   maskEmail,
   maskPhone,
@@ -45,6 +45,7 @@ export interface PersistedPayrollRunRow {
   paid_at: string | null;
   supersedes_run_id: string | null;
   revision_reason: string | null;
+  payslip_published?: boolean | null;
   created_by: string | null;
   created_at?: string;
   updated_at?: string;
@@ -594,6 +595,6 @@ export async function fetchPublishedEmployeePayslips(params: {
 
   const rows: PersistedPayrollRunRow[] = Array.isArray(res?.data) ? res.data : [];
   return rows.filter(
-    (r) => r.employee_id === params.employeeId && isPublishedPayslipStatus(r.status)
+    (r) => r.employee_id === params.employeeId && isPayslipPublishedToEmployee(r)
   );
 }

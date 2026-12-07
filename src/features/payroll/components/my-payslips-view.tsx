@@ -19,6 +19,8 @@ import {
   formatMonthKeyLabel,
   formatPayrollDate,
   formatPayrollDateLong,
+  getVerifiedProviderReference,
+  splitPayrollLopAndDeductions,
 } from "@/features/payroll/mock-data";
 import { downloadPayslipPdf } from "@/features/payroll/payslip-pdf";
 import { PayrollPeriodSelector } from "@/features/payroll/components/payroll-period-selector";
@@ -55,6 +57,9 @@ interface SanitizedPublishedPayslip {
     }>;
     dailyRate?: number;
     proratedBaseSalary?: number;
+    lopAmount?: number;
+    otherDeductionsTotal?: number;
+    deductions?: Array<{ code?: string; amount?: number }>;
     divisorDays?: number;
     payoutDayOfMonth?: number;
     expectedPayoutDate?: string | null;
@@ -111,6 +116,26 @@ export function MyPayslipsView() {
     [payslips, selectedMonthKey]
   );
 
+  const verifiedProviderRef = React.useMemo(
+    () =>
+      getVerifiedProviderReference({
+        status: currentPayslip?.status,
+        payoutReference: currentPayslip?.payout_reference,
+      }),
+    [currentPayslip?.status, currentPayslip?.payout_reference]
+  );
+  const payslipSplit = React.useMemo(() => {
+    if (!currentPayslip) return { lopAmount: 0, otherDeductions: 0 };
+    return splitPayrollLopAndDeductions({
+      totalDeductions: currentPayslip.total_deductions,
+      lopAmount: currentPayslip.calculation_breakdown?.lopAmount,
+      otherDeductionsTotal: currentPayslip.calculation_breakdown?.otherDeductionsTotal,
+      unpaidDays: currentPayslip.unpaid_days,
+      dailyRate: currentPayslip.calculation_breakdown?.dailyRate,
+      deductions: currentPayslip.calculation_breakdown?.deductions,
+    });
+  }, [currentPayslip]);
+
   return (
     <div className="space-y-5">
       {/* Compact Header Toolbar */}
@@ -142,7 +167,7 @@ export function MyPayslipsView() {
                   runVersion: currentPayslip.run_version,
                   status: currentPayslip.status,
                   paymentMethod: currentPayslip.payment_method,
-                  payoutReference: currentPayslip.payout_reference,
+                  payoutReference: verifiedProviderRef,
                   payoutDateIso:
                     currentPayslip.status === "PAID" && currentPayslip.paid_at
                       ? currentPayslip.paid_at.slice(0, 10)
@@ -153,6 +178,8 @@ export function MyPayslipsView() {
                   payableWorkingDays: currentPayslip.payable_working_days,
                   divisorDays: currentPayslip.calculation_breakdown?.divisorDays,
                   grossPay: currentPayslip.gross_pay,
+                  lopAmount: payslipSplit.lopAmount,
+                  otherDeductions: payslipSplit.otherDeductions,
                   totalDeductions: currentPayslip.total_deductions,
                   netPay: currentPayslip.net_pay,
                 })
@@ -241,14 +268,14 @@ export function MyPayslipsView() {
                       <p className="text-sm sm:text-base font-extrabold text-text-primary mt-0.5 tabular-nums">
                         {isPaid
                           ? `Paid ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort}${
-                              currentPayslip.payout_reference
-                                ? ` (Ref: ${currentPayslip.payout_reference})`
-                                : ""
+                              verifiedProviderRef ? ` (Ref: ${verifiedProviderRef})` : ""
                             }`
-                          : `You will receive ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort}`}
+                          : `Processing ${formatInr(currentPayslip.net_pay)} · Est. ${payoutDateShort}`}
                       </p>
                       <p className="text-xs text-text-secondary mt-0.5">
-                        {isPaid ? `Settled on ${payoutDateLong}` : `Scheduled for ${payoutDateLong}`}
+                        {isPaid
+                          ? `Settled on ${payoutDateLong}`
+                          : `Initiated & awaiting verified provider confirmation (Est. ${payoutDateLong})`}
                       </p>
                     </div>
                   </div>
@@ -291,22 +318,31 @@ export function MyPayslipsView() {
                       </span>
                     </div>
                     <p className="text-[11px] font-semibold text-text-primary mt-1.5 tabular-nums">
-                      {isPaid ? `Paid on ${payoutDateShort}` : `Expected: ${payoutDateShort}`}
+                      {isPaid ? `Paid on ${payoutDateShort}` : `Processing · Est. ${payoutDateShort}`}
                     </p>
                     <p className="text-[11px] text-text-secondary truncate">
-                      Ref: {currentPayslip.payout_reference || "Pending reference"}
+                      {verifiedProviderRef
+                        ? `Txn ID: ${verifiedProviderRef}`
+                        : "Awaiting verified provider ID"}
                     </p>
                   </div>
 
                   <div className="p-4 rounded-2xl bg-card border border-border-light shadow-sm">
                     <p className="text-[11px] font-bold text-text-secondary uppercase tracking-wider">
-                      Deductions
+                      {payslipSplit.otherDeductions > 0 ? "LOP & Deductions" : "Loss of Pay (LOP)"}
                     </p>
-                    <p className="text-2xl font-extrabold text-rose-600 mt-1 tabular-nums">
-                      -{formatInr(currentPayslip.total_deductions)}
+                    <p className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
+                      -{formatInr(
+                        payslipSplit.otherDeductions > 0
+                          ? currentPayslip.total_deductions
+                          : payslipSplit.lopAmount
+                      )}
                     </p>
                     <p className="text-[11px] text-text-secondary mt-0.5 tabular-nums">
-                      Unpaid Days: {currentPayslip.unpaid_days}d
+                      {currentPayslip.unpaid_days}d LOP
+                      {payslipSplit.otherDeductions > 0
+                        ? ` · Deductions: -${formatInr(payslipSplit.otherDeductions)}`
+                        : ""}
                     </p>
                   </div>
                 </div>
@@ -409,12 +445,32 @@ export function MyPayslipsView() {
                     {formatInr(currentPayslip.gross_pay)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between py-2 border-b border-border-light/60">
-                  <span className="text-text-secondary">Total Deductions</span>
-                  <span className="font-bold text-rose-600 tabular-nums">
-                    -{formatInr(currentPayslip.total_deductions)}
-                  </span>
-                </div>
+                {(payslipSplit.lopAmount > 0 || currentPayslip.unpaid_days > 0) && (
+                  <div className="flex items-center justify-between py-2 border-b border-border-light/60">
+                    <span className="text-text-secondary">
+                      Loss of Pay ({currentPayslip.unpaid_days}d LOP)
+                    </span>
+                    <span className="font-bold text-amber-700 tabular-nums">
+                      -{formatInr(payslipSplit.lopAmount)}
+                    </span>
+                  </div>
+                )}
+                {payslipSplit.otherDeductions > 0 && (
+                  <div className="flex items-center justify-between py-2 border-b border-border-light/60">
+                    <span className="text-text-secondary">Other Deductions</span>
+                    <span className="font-bold text-rose-600 tabular-nums">
+                      -{formatInr(payslipSplit.otherDeductions)}
+                    </span>
+                  </div>
+                )}
+                {payslipSplit.lopAmount === 0 &&
+                  currentPayslip.unpaid_days === 0 &&
+                  payslipSplit.otherDeductions === 0 && (
+                    <div className="flex items-center justify-between py-2 border-b border-border-light/60">
+                      <span className="text-text-secondary">LOP / Deductions</span>
+                      <span className="font-bold text-text-secondary tabular-nums">₹0</span>
+                    </div>
+                  )}
                 <div className="flex items-center justify-between pt-2">
                   <span className="text-sm font-extrabold text-text-primary">Net Payable</span>
                   <span className="text-base font-extrabold text-brand-purple tabular-nums">
@@ -447,9 +503,13 @@ export function MyPayslipsView() {
                   </p>
                 </div>
                 <div className="pt-1 border-t border-border-light/70">
-                  <p className="text-[11px] text-text-secondary">Payment Reference</p>
+                  <p className="text-[11px] text-text-secondary">
+                    {currentPayslip.status === "PAID"
+                      ? "Verified Provider Txn ID"
+                      : "Provider Txn ID"}
+                  </p>
                   <p className="font-bold text-text-primary break-all">
-                    {currentPayslip.payout_reference || "—"}
+                    {verifiedProviderRef || "Awaiting verified provider confirmation"}
                   </p>
                 </div>
               </div>

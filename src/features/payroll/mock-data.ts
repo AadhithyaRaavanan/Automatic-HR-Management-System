@@ -62,8 +62,22 @@ export function canManagePayroll(rawRole?: unknown): boolean {
   return normalized === "admin" || normalized === "hr" || normalized === "superadmin";
 }
 
+export function normalizePayrollDepartmentLabel(dept?: string | null): string {
+  const raw = String(dept || "").trim();
+  if (!raw) return "General";
+  return raw.replace(/\bManagment\b/gi, "Management");
+}
+
 export function isPublishedPayslipStatus(status: PayrollRunStatus): boolean {
   return status === "PAID" || status === "PAYOUT_PENDING";
+}
+
+export function isPayslipPublishedToEmployee(run: {
+  status: PayrollRunStatus;
+  payslip_published?: boolean | null;
+}): boolean {
+  if (run.payslip_published === false) return false;
+  return isPublishedPayslipStatus(run.status);
 }
 
 export function maskUpiId(upiId: string): string {
@@ -699,11 +713,318 @@ export const INITIAL_PAYOUT_ALERTS: PayoutAlert[] = [
     monthLabel: "October 2026",
     netPay: 14800,
     paymentMethodLabel: `UPI (${maskUpiId("aarav.sharma@okaxis")})`,
-    paymentReference: "PAY-202610-001",
+    paymentReference: "432198765432",
     sentAt: "Nov 01, 2026 · 10:15 AM",
-    inAppTitle: "October 2026 Salary Credited",
-    inAppBody: `₹14,800 has been processed via UPI (${maskUpiId("aarav.sharma@okaxis")}). Ref: PAY-202610-001.`,
-    emailSubject: "Payslip & Payout Confirmation — October 2026 (Zen Xea)",
-    emailBody: `Hi Aarav,\n\nYour salary for October 2026 has been processed.\n• Net Pay: ₹14,800\n• Payment Method: UPI (${maskUpiId("aarav.sharma@okaxis")})\n• Reference: PAY-202610-001\n\nYou can review your published payslip anytime on /payroll.`,
+    inAppTitle: "October 2026 Payslip Published",
+    inAppBody: "Your payslip is published, view it in the app (October 2026 · Ref: 432198765432).",
+    emailSubject: "Payslip Published — October 2026 (Zen Xea)",
+    emailBody: `Hi Aarav,\n\nYour payslip is published, view it in the app.\n• Pay Period: October 2026\n• Reference: 432198765432`,
   },
 ];
+
+export function formatPayrollDivisorLabel(params: {
+  divisorMode?: string | null;
+  divisorDays?: number | null;
+}): string {
+  const days = Number(params.divisorDays) > 0 ? Number(params.divisorDays) : 30;
+  return params.divisorMode === "scheduled_working_days"
+    ? `${days}d sched divisor`
+    : `${days}d divisor`;
+}
+
+export function formatDaysWorkedSubtext(params: {
+  payableWorkingDays: number;
+  divisorMode?: string | null;
+  divisorDays?: number | null;
+}): string {
+  const divisorLabel = formatPayrollDivisorLabel({
+    divisorMode: params.divisorMode,
+    divisorDays: params.divisorDays,
+  });
+  return `${params.payableWorkingDays}d payable · ${divisorLabel}`;
+}
+
+export function splitPayrollLopAndDeductions(params: {
+  totalDeductions?: number | null;
+  lopAmount?: number | null;
+  otherDeductionsTotal?: number | null;
+  unpaidDays?: number | null;
+  dailyRate?: number | null;
+  deductions?: Array<{ code?: string; amount?: number }> | null;
+}): { lopAmount: number; otherDeductions: number } {
+  const total = Math.max(0, Number(params.totalDeductions || 0));
+
+  if (typeof params.lopAmount === "number" && Number.isFinite(params.lopAmount)) {
+    const lop = Math.max(0, params.lopAmount);
+    const other =
+      typeof params.otherDeductionsTotal === "number" &&
+      Number.isFinite(params.otherDeductionsTotal)
+        ? Math.max(0, params.otherDeductionsTotal)
+        : Math.max(0, total - lop);
+    return { lopAmount: lop, otherDeductions: other };
+  }
+
+  const unpaidLine = Array.isArray(params.deductions)
+    ? params.deductions.find((d) => d?.code === "UNPAID_DAYS")
+    : undefined;
+  if (unpaidLine && Number.isFinite(Number(unpaidLine.amount))) {
+    const lop = Math.max(0, Number(unpaidLine.amount));
+    return { lopAmount: lop, otherDeductions: Math.max(0, total - lop) };
+  }
+
+  const unpaidDays = Math.max(0, Number(params.unpaidDays || 0));
+  const dailyRate = Math.max(0, Number(params.dailyRate || 0));
+  if (unpaidDays > 0 && dailyRate > 0 && total > 0) {
+    const derivedLop = Math.min(total, Math.round(unpaidDays * dailyRate));
+    return { lopAmount: derivedLop, otherDeductions: Math.max(0, total - derivedLop) };
+  }
+
+  return { lopAmount: 0, otherDeductions: total };
+}
+
+const SYNTHETIC_INTERNAL_REF_PATTERN =
+  /^(UPI|NETBANKING|PAYOUT|PAY|BATCH|TEMP|INTERNAL|DEMO[-_]?UTR|DUMMY|MOCK|TEST)[-_]/i;
+
+/**
+ * Rejects internally generated placeholder strings (e.g., "UPI-202611-EMP002", "PAY-202610-001", "DEMO-UTR-...")
+ * so only genuine external bank/gateway transaction IDs/UTRs can verify a PAID settlement.
+ */
+export function isSyntheticInternalPayoutReference(ref?: string | null): boolean {
+  const trimmed = String(ref || "").trim();
+  if (!trimmed) return false;
+  return SYNTHETIC_INTERNAL_REF_PATTERN.test(trimmed);
+}
+
+/**
+ * Returns a verified provider transaction ID ONLY when the payroll run is PAID
+ * and the stored reference is not a synthetic internal pattern.
+ */
+export function getVerifiedProviderReference(params: {
+  status?: string | null;
+  payoutReference?: string | null;
+}): string | null {
+  if (params.status !== "PAID") return null;
+  const trimmed = String(params.payoutReference || "").trim();
+  if (trimmed.length < 6 || isSyntheticInternalPayoutReference(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export interface GroupedPayrollExceptionItem {
+  key: string;
+  code: string;
+  severity: "blocking" | "warning";
+  employeeName: string;
+  summary: string;
+  count: number;
+  dates: string[];
+  sourceHref: string;
+  sourceLabel: string;
+}
+
+const RAW_UUID_IN_TEXT_REGEX =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+function sanitizeExceptionText(text: string): string {
+  return text
+    .replace(/\s*\(\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s*\)/gi, "")
+    .replace(RAW_UUID_IN_TEXT_REGEX, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+export function groupPayrollExceptionsForDisplay(
+  exceptions: Array<{
+    code: string;
+    severity?: "blocking" | "warning";
+    date?: string;
+    message: string;
+    sourceHref?: string;
+    sourceLabel?: string;
+  }>,
+  employeeName?: string | null
+): GroupedPayrollExceptionItem[] {
+  const safeName = String(employeeName || "").trim() || "Employee";
+  const groups = new Map<string, GroupedPayrollExceptionItem>();
+
+  for (const exc of exceptions || []) {
+    const existing = groups.get(exc.code);
+    const cleanDate = exc.date ? String(exc.date).trim() : "";
+
+    if (!existing) {
+      groups.set(exc.code, {
+        key: exc.code,
+        code: exc.code,
+        severity: exc.severity || "warning",
+        employeeName: safeName,
+        summary: sanitizeExceptionText(exc.message || exc.code),
+        count: 1,
+        dates: cleanDate ? [cleanDate] : [],
+        sourceHref: exc.sourceHref || "/payroll",
+        sourceLabel: exc.sourceLabel || "Resolve",
+      });
+    } else {
+      existing.count += 1;
+      if (exc.severity === "blocking") {
+        existing.severity = "blocking";
+      }
+      if (cleanDate && !existing.dates.includes(cleanDate)) {
+        existing.dates.push(cleanDate);
+      }
+    }
+  }
+
+  return Array.from(groups.values()).map((g) => {
+    if (g.count <= 1) return g;
+
+    const sortedDates = [...g.dates].sort();
+    const datePreview =
+      sortedDates.length > 0
+        ? sortedDates.length <= 3
+          ? sortedDates.join(", ")
+          : `${sortedDates.slice(0, 3).join(", ")} +${sortedDates.length - 3} more`
+        : "";
+
+    if (g.code === "MISSING_ATTENDANCE") {
+      return {
+        ...g,
+        summary: `Missing attendance records on ${g.count} scheduled day(s)${
+          datePreview ? ` (${datePreview})` : ""
+        }.`,
+      };
+    }
+    if (g.code === "CONFLICTING_ATTENDANCE") {
+      return {
+        ...g,
+        summary: `Conflicting attendance records on ${g.count} day(s)${
+          datePreview ? ` (${datePreview})` : ""
+        }.`,
+      };
+    }
+    if (g.code === "PENDING_LEAVE") {
+      return {
+        ...g,
+        summary: `Pending leave requests on ${g.count} day(s)${
+          datePreview ? ` (${datePreview})` : ""
+        }.`,
+      };
+    }
+    if (g.code === "CONFLICTING_LEAVE") {
+      return {
+        ...g,
+        summary: `Overlapping leave requests on ${g.count} day(s)${
+          datePreview ? ` (${datePreview})` : ""
+        }.`,
+      };
+    }
+    return {
+      ...g,
+      summary: `${g.summary} (${g.count} occurrences)`,
+    };
+  });
+}
+
+export interface PayrollScheduleDisplay {
+  showPayoutDate: boolean;
+  shortStatusLabel: string;
+  detailLabel: string;
+  dateShort: string | null;
+  dateLong: string | null;
+}
+
+const PAYOUT_ELIGIBLE_STATUSES = new Set<string>(["APPROVED", "PAYOUT_PENDING", "PAID"]);
+
+export function getPayrollScheduleDisplay(params: {
+  status?: string | null;
+  netPay?: number | null;
+  hasBlockingExceptions?: boolean;
+  paidAt?: string | null;
+  expectedPayoutDate?: string | null;
+}): PayrollScheduleDisplay {
+  const status = String(params.status || "DRAFT").toUpperCase();
+  const netPay = Number(params.netPay || 0);
+  const hasBlocking = Boolean(params.hasBlockingExceptions);
+
+  if (hasBlocking || status === "NEEDS_REVIEW") {
+    return {
+      showPayoutDate: false,
+      shortStatusLabel: "Blocked — review required",
+      detailLabel:
+        "Resolve exceptions above before approval; no payout date is scheduled yet.",
+      dateShort: null,
+      dateLong: null,
+    };
+  }
+
+  if (netPay <= 0) {
+    return {
+      showPayoutDate: false,
+      shortStatusLabel: "No payout scheduled (₹0 net pay)",
+      detailLabel: "Net pay is ₹0; no payout or settlement date is scheduled.",
+      dateShort: null,
+      dateLong: null,
+    };
+  }
+
+  if (status === "FAILED") {
+    return {
+      showPayoutDate: false,
+      shortStatusLabel: "Payout failed — retry required",
+      detailLabel:
+        "Previous payout failed; re-initiate or verify settlement before scheduling.",
+      dateShort: null,
+      dateLong: null,
+    };
+  }
+
+  if (status === "RECONCILIATION_REQUIRED") {
+    return {
+      showPayoutDate: false,
+      shortStatusLabel: "Reconciliation required",
+      detailLabel:
+        "Settlement requires provider verification; no confirmed payout date yet.",
+      dateShort: null,
+      dateLong: null,
+    };
+  }
+
+  if (!PAYOUT_ELIGIBLE_STATUSES.has(status)) {
+    return {
+      showPayoutDate: false,
+      shortStatusLabel: "Pending approval (no payout scheduled)",
+      detailLabel:
+        "Draft calculation only — awaiting HR/Admin approval before payout is scheduled.",
+      dateShort: null,
+      dateLong: null,
+    };
+  }
+
+  const dateIso =
+    status === "PAID" && params.paidAt
+      ? params.paidAt.slice(0, 10)
+      : params.expectedPayoutDate || null;
+  const dateShort = formatPayrollDate(dateIso);
+  const dateLong = formatPayrollDateLong(dateIso);
+  const prefix =
+    status === "PAID"
+      ? "Paid on"
+      : status === "PAYOUT_PENDING"
+      ? "Processing (Est.)"
+      : "Payout Date";
+
+  const detailLabel =
+    status === "PAID"
+      ? `Confirmed settlement on ${dateLong}`
+      : status === "PAYOUT_PENDING"
+      ? `Initiated & awaiting verified provider confirmation (Est. ${dateLong})`
+      : `Expected settlement on ${dateLong}`;
+
+  return {
+    showPayoutDate: true,
+    shortStatusLabel: `${prefix}: ${dateShort}`,
+    detailLabel,
+    dateShort,
+    dateLong,
+  };
+}

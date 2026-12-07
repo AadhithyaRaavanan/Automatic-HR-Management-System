@@ -5,6 +5,10 @@ import {
 } from "@/features/auth/tenant-context";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { initiatePayrollPayout } from "@/features/payroll/server/payout-reconciliation";
+import {
+  isLocalDevDemoPayrollAllowed,
+  transitionDevDemoRunStatus,
+} from "@/features/payroll/server/dev-demo-store";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +28,32 @@ export async function POST(request: NextRequest) {
 
     if (!runId) {
       return NextResponse.json({ error: "runId is required." }, { status: 400 });
+    }
+
+    if (employeeId && employeeId === auth.context.userId && auth.context.role !== "admin") {
+      return NextResponse.json(
+        {
+          error: "Forbidden: Maker-checker separation prohibits initiating payout for your own payroll run.",
+          code: "SELF_PAYOUT_FORBIDDEN",
+        },
+        { status: 403 }
+      );
+    }
+
+    if (isLocalDevDemoPayrollAllowed() && runId.startsWith("demo-run-")) {
+      const updated = transitionDevDemoRunStatus({
+        runId,
+        nextStatus: "PAYOUT_PENDING",
+        actorId: auth.context.userId,
+      });
+      if (!updated) {
+        return NextResponse.json({ error: "Demo payroll run not found." }, { status: 404 });
+      }
+      return NextResponse.json({
+        run: updated,
+        idempotentReplay: false,
+        awaitingSettlement: true,
+      });
     }
 
     if (employeeId) {

@@ -3,6 +3,7 @@ import { resolveTenantCaller } from "@/features/auth/tenant-context";
 import { getAdminClient } from "@/lib/supabase/admin";
 import { fetchPublishedEmployeePayslips } from "@/features/payroll/persistence";
 import { isMissingPayrollTableError } from "@/features/payroll/server/payroll-data-loader";
+import { isLocalDevDemoPayrollAllowed } from "@/features/payroll/server/dev-demo-store";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,18 @@ export async function GET(request: NextRequest) {
       });
     } catch (err) {
       if (isMissingPayrollTableError(err)) {
+        if (isLocalDevDemoPayrollAllowed()) {
+          return NextResponse.json({
+            employee: {
+              id: auth.context.userId,
+              fullName: auth.context.employee?.full_name || auth.context.email,
+              email: auth.context.email,
+            },
+            payslips: [],
+            notifications: [],
+            migrationPending: false,
+          });
+        }
         migrationPending = true;
       } else {
         throw err;
@@ -61,6 +74,8 @@ export async function GET(request: NextRequest) {
               quotas: p.calculation_breakdown.quotas,
               dailyRate: p.calculation_breakdown.dailyRate,
               proratedBaseSalary: p.calculation_breakdown.proratedBaseSalary,
+              lopAmount: p.calculation_breakdown.lopAmount,
+              otherDeductionsTotal: p.calculation_breakdown.otherDeductionsTotal,
               earnings: p.calculation_breakdown.earnings,
               deductions: p.calculation_breakdown.deductions,
               divisorDays: p.calculation_breakdown.divisorDays,

@@ -210,6 +210,7 @@ export interface PayrollCalculationResult {
   unpaidDays: number;
   payableWorkingDays: number;
   divisorDays: number;
+  monthlySalary?: number;
   dailyRate: number;
   payoutDayOfMonth: number;
   expectedPayoutDate: string;
@@ -217,6 +218,8 @@ export interface PayrollCalculationResult {
   earnings: Array<{ code: string; label: string; amount: number }>;
   deductions: Array<{ code: string; label: string; amount: number }>;
   grossPay: number;
+  lopAmount?: number;
+  otherDeductionsTotal?: number;
   totalDeductions: number;
   netPay: number;
   sourceIds: {

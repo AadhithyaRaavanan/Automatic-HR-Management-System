@@ -245,12 +245,12 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
     expect(initReplay.ok).toBe(true);
     if (initReplay.ok) expect(initReplay.idempotentReplay).toBe(true);
 
-    // Notification used dedupeKey and masked UPI (never raw aarav.sharma@okaxis)
+    // Notification used dedupeKey and never exposes salary figures or raw UPI
     expect(mockNotify).toHaveBeenCalledTimes(1);
     const firstNotif = (mockNotify.mock.calls[0] as any)[0];
     expect(firstNotif.dedupeKey).toBe("payroll-transition:run-1:PAYOUT_PENDING");
-    expect(firstNotif.body).toContain("aa••••ma@okaxis");
-    expect(firstNotif.body).not.toContain("aarav.sharma@okaxis");
+    expect(firstNotif.body).toContain("Your payslip is published, view it in the app");
+    expect(firstNotif.body).not.toMatch(/₹|15,000|15000|aarav\.sharma@okaxis/);
 
     // 2. Settlement callback with mismatched amount routes to RECONCILIATION_REQUIRED
     const mismatchRes = await reconcilePayrollPayout({
@@ -280,6 +280,9 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       expect(paidRes.run.status).toBe("PAID");
       expect(paidRes.run.payout_reference).toBe("UTR999888777");
     }
+    const paidNotif = (mockNotify.mock.calls[mockNotify.mock.calls.length - 1] as any)[0];
+    expect(paidNotif.body).toContain("Your payslip is published, view it in the app");
+    expect(paidNotif.body).not.toMatch(/₹|15,000|15000|Gross|Deductions|Net/i);
 
     // Replaying identical PAID confirmation is idempotent
     const paidReplay = await reconcilePayrollPayout({

@@ -24,10 +24,15 @@ import { cn } from "@/lib/utils";
 import { Modal } from "@/components/ui/modal";
 import {
   PayrollRunStatus,
+  formatDaysWorkedSubtext,
   formatInr,
   formatMonthKeyLabel,
-  formatPayrollDate,
-  formatPayrollDateLong,
+  formatPayrollDivisorLabel,
+  getPayrollScheduleDisplay,
+  getVerifiedProviderReference,
+  groupPayrollExceptionsForDisplay,
+  isPayslipPublishedToEmployee,
+  splitPayrollLopAndDeductions,
 } from "@/features/payroll/mock-data";
 import { PayrollPeriodSelector } from "@/features/payroll/components/payroll-period-selector";
 import type { PayrollCalculationResult } from "@/features/payroll/engine";
@@ -39,6 +44,7 @@ import type {
 
 interface PayrollRunsTabProps {
   employee: DirectoryPayrollEmployee;
+  organizationId?: string | null;
   onNavigateToProfile?: () => void;
 }
 
@@ -62,6 +68,7 @@ const LIFECYCLE_BADGE_STYLES: Record<PayrollRunStatus, string> = {
 
 export function PayrollRunsTab({
   employee,
+  organizationId,
   onNavigateToProfile,
 }: PayrollRunsTabProps) {
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>("2026-11");
@@ -134,7 +141,12 @@ export function PayrollRunsTab({
       try {
         const res = await fetch(
           `/api/payroll/runs?employee_id=${encodeURIComponent(employee.employeeId)}&month=${encodeURIComponent(selectedMonthKey)}`,
-          { cache: "no-store", signal: controller.signal }
+          {
+            cache: "no-store",
+            credentials: "same-origin",
+            headers: organizationId ? { "x-organization-id": organizationId } : undefined,
+            signal: controller.signal,
+          }
         );
         const data = await res.json().catch(() => null);
         if (!res.ok) {
@@ -162,6 +174,7 @@ export function PayrollRunsTab({
       employee.employeeId,
       employee.profile.monthlySalary,
       employee.profile.updatedAt,
+      organizationId,
       selectedMonthKey,
       applySnapshotToState,
     ]
@@ -193,9 +206,12 @@ export function PayrollRunsTab({
   const handleCalculateSingle = async () => {
     setBusyAction("calculate");
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
       const res = await fetch("/api/payroll/runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           action: "calculate",
           employeeId: employee.employeeId,
@@ -229,9 +245,12 @@ export function PayrollRunsTab({
   const handleBatchCalculate = async () => {
     setBusyAction("batch");
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
       const res = await fetch("/api/payroll/runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify({
           action: "calculate",
           batch: true,
@@ -414,13 +433,78 @@ export function PayrollRunsTab({
     }
   };
 
-  const payoutScheduleDate =
-    currentStatus === "PAID" && run?.paid_at
-      ? run.paid_at.slice(0, 10)
-      : activeCalc?.expectedPayoutDate || null;
-  const payoutDateShort = formatPayrollDate(payoutScheduleDate);
-  const payoutDateLong = formatPayrollDateLong(payoutScheduleDate);
-  const payoutSchedulePrefix = currentStatus === "PAID" ? "Paid on" : "Payout Date";
+  const snapshotMonthlySalary = React.useMemo(() => {
+    if (!activeCalc) return 0;
+    const direct = Number(activeCalc.monthlySalary || 0);
+    if (Number.isFinite(direct) && direct > 0) return Math.round(direct);
+    if (activeCalc.dailyRate > 0 && activeCalc.divisorDays > 0) {
+      return Math.round(activeCalc.dailyRate * activeCalc.divisorDays);
+    }
+    return 0;
+  }, [activeCalc]);
+
+  const effectiveMonthlySalary =
+    employee.profile.monthlySalary > 0
+      ? employee.profile.monthlySalary
+      : snapshotMonthlySalary;
+
+  const effectiveDivisorDays = activeCalc?.divisorDays || 30;
+  const effectiveDailyRate =
+    activeCalc &&
+    effectiveMonthlySalary > 0 &&
+    snapshotMonthlySalary === effectiveMonthlySalary
+      ? activeCalc.dailyRate
+      : effectiveMonthlySalary > 0
+      ? Math.round(effectiveMonthlySalary / effectiveDivisorDays)
+      : 0;
+
+  const divisorLabel = activeCalc
+    ? formatPayrollDivisorLabel({
+        divisorMode: activeCalc.divisorMode,
+        divisorDays: activeCalc.divisorDays,
+      })
+    : "30d divisor";
+
+  const daysWorkedSubtext = activeCalc
+    ? formatDaysWorkedSubtext({
+        payableWorkingDays: activeCalc.payableWorkingDays,
+        divisorMode: activeCalc.divisorMode,
+        divisorDays: activeCalc.divisorDays,
+      })
+    : "Loading period attendance…";
+
+  const { lopAmount, otherDeductions } = React.useMemo(() => {
+    if (!activeCalc) return { lopAmount: 0, otherDeductions: 0 };
+    return splitPayrollLopAndDeductions({
+      totalDeductions: activeCalc.totalDeductions,
+      lopAmount: activeCalc.lopAmount,
+      otherDeductionsTotal: activeCalc.otherDeductionsTotal,
+      unpaidDays: activeCalc.unpaidDays,
+      dailyRate: activeCalc.dailyRate,
+      deductions: activeCalc.deductions,
+    });
+  }, [activeCalc]);
+
+  const groupedExceptions = React.useMemo(
+    () => groupPayrollExceptionsForDisplay(exceptions, employee.fullName),
+    [exceptions, employee.fullName]
+  );
+
+  const scheduleDisplay = getPayrollScheduleDisplay({
+    status: currentStatus,
+    netPay: activeCalc?.netPay ?? 0,
+    hasBlockingExceptions: Boolean(
+      activeCalc?.hasBlockingExceptions || run?.has_blocking_exceptions
+    ),
+    paidAt: run?.paid_at,
+    expectedPayoutDate: activeCalc?.expectedPayoutDate,
+  });
+  const verifiedProviderRef = getVerifiedProviderReference({
+    status: run?.status,
+    payoutReference: run?.payout_reference,
+  });
+
+  const isPayslipPublished = run ? isPayslipPublishedToEmployee(run) : false;
 
   return (
     <div className="space-y-5">
@@ -440,6 +524,16 @@ export function PayrollRunsTab({
               >
                 {currentStatus}
               </span>
+              <span
+                className={cn(
+                  "px-2 py-0.5 rounded-full text-[10px] font-bold border",
+                  isPayslipPublished
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    : "bg-card-subtle text-text-secondary border-border-light"
+                )}
+              >
+                {isPayslipPublished ? "Payslip Published" : "Payslip Unpublished"}
+              </span>
               {run && (
                 <span className="px-2 py-0.5 rounded-full bg-card-subtle border border-border-light text-[10px] font-bold text-text-secondary tabular-nums">
                   v{run.run_version}
@@ -447,8 +541,8 @@ export function PayrollRunsTab({
               )}
             </div>
             <p className="text-xs text-text-secondary mt-0.5 tabular-nums">
-              Base {formatInr(employee.profile.monthlySalary)}/mo ·{" "}
-              {activeCalc ? `${formatInr(activeCalc.dailyRate)}/day` : "—"}
+              Base {effectiveMonthlySalary > 0 ? `${formatInr(effectiveMonthlySalary)}/mo` : "Not set"} ·{" "}
+              {effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day` : "—"}
             </p>
           </div>
 
@@ -558,15 +652,15 @@ export function PayrollRunsTab({
                 Monthly Salary
               </p>
               <p className="text-lg sm:text-xl font-extrabold text-text-primary tabular-nums mt-0.5">
-                {employee.profile.monthlySalary > 0
-                  ? formatInr(employee.profile.monthlySalary)
+                {effectiveMonthlySalary > 0
+                  ? formatInr(effectiveMonthlySalary)
                   : "Not set"}
               </p>
               <p className="text-[11px] text-text-secondary tabular-nums truncate">
-                {activeCalc
-                  ? `${formatInr(activeCalc.dailyRate)}/day (${activeCalc.divisorDays}d divisor)`
-                  : employee.profile.monthlySalary > 0
-                  ? `${formatInr(Math.round(employee.profile.monthlySalary / 30))}/day est.`
+                {effectiveDailyRate > 0
+                  ? activeCalc && snapshotMonthlySalary === effectiveMonthlySalary
+                    ? `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d divisor)`
+                    : `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d est.)`
                   : "Set monthly salary in Salary & Payout"}
               </p>
             </div>
@@ -584,9 +678,7 @@ export function PayrollRunsTab({
                 {activeCalc ? `${activeCalc.actualWorkedDays}d` : loading ? "…" : "—"}
               </p>
               <p className="text-[11px] text-text-secondary tabular-nums truncate">
-                {activeCalc
-                  ? `${activeCalc.payableWorkingDays}d payable of ${activeCalc.calendar.scheduledWorkingDays}d sched`
-                  : "Loading period attendance…"}
+                {daysWorkedSubtext}
               </p>
             </div>
           </div>
@@ -628,21 +720,23 @@ export function PayrollRunsTab({
               </p>
               <p className="text-[11px] text-text-secondary tabular-nums truncate">
                 {activeCalc
-                  ? `${payoutSchedulePrefix}: ${payoutDateShort}`
+                  ? scheduleDisplay.shortStatusLabel
                   : "Calculating current pay…"}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Payout Schedule & Amount Callout */}
+        {/* Payout Schedule & Status Callout */}
         {activeCalc && (
           <div
             className={cn(
               "p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3",
               currentStatus === "PAID"
                 ? "bg-emerald-50/70 border-emerald-200"
-                : "bg-brand-purple/5 border-brand-purple/20"
+                : scheduleDisplay.showPayoutDate
+                ? "bg-brand-purple/5 border-brand-purple/20"
+                : "bg-card-subtle border-border-light"
             )}
           >
             <div className="flex items-start sm:items-center gap-3">
@@ -651,30 +745,39 @@ export function PayrollRunsTab({
                   "w-9 h-9 rounded-xl flex items-center justify-center shrink-0",
                   currentStatus === "PAID"
                     ? "bg-emerald-100 text-emerald-700"
-                    : "bg-brand-purple/10 text-brand-purple"
+                    : scheduleDisplay.showPayoutDate
+                    ? "bg-brand-purple/10 text-brand-purple"
+                    : "bg-amber-50 text-amber-700"
                 )}
               >
                 <CalendarCheck className="w-4 h-4" />
               </div>
               <div>
                 <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
-                  Payout Schedule &amp; Amount
+                  {scheduleDisplay.showPayoutDate
+                    ? "Payout Schedule & Amount"
+                    : "Approval & Payout Status"}
                 </p>
                 <p className="text-xs sm:text-sm font-extrabold text-text-primary mt-0.5 tabular-nums">
                   {formatInr(activeCalc.netPay)}{" "}
                   <span className="font-semibold text-text-secondary">·</span>{" "}
                   <span
                     className={
-                      currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
+                      currentStatus === "PAID"
+                        ? "text-emerald-700"
+                        : scheduleDisplay.showPayoutDate
+                        ? "text-brand-purple"
+                        : "text-amber-800"
                     }
                   >
-                    {payoutSchedulePrefix}: {payoutDateShort}
+                    {scheduleDisplay.shortStatusLabel}
                   </span>
                 </p>
                 <p className="text-[11px] text-text-secondary">
-                  {currentStatus === "PAID"
-                    ? `Confirmed settlement on ${payoutDateLong}${run?.payout_reference ? ` (Ref: ${run.payout_reference})` : ""}`
-                    : `Expected settlement on ${payoutDateLong}`}
+                  {scheduleDisplay.detailLabel}
+                  {currentStatus === "PAID" && verifiedProviderRef
+                    ? ` · Provider Txn ID: ${verifiedProviderRef}`
+                    : ""}
                 </p>
               </div>
             </div>
@@ -700,27 +803,31 @@ export function PayrollRunsTab({
           </div>
         )}
 
-        {/* Actionable Source-Linked Exceptions */}
-        {exceptions.length > 0 && (
+        {/* Actionable Source-Linked Exceptions (Grouped per Employee & Cause, No Raw UUIDs) */}
+        {groupedExceptions.length > 0 && (
           <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-amber-800">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Source Exceptions ({exceptions.length})</span>
+            <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-amber-800">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  Attention Needed — {employee.fullName || "Employee"} ({groupedExceptions.length})
+                </span>
+              </div>
+              {exceptions.length > groupedExceptions.length && (
+                <span className="text-[10px] font-semibold text-amber-700">
+                  {exceptions.length} source items grouped
+                </span>
+              )}
             </div>
             <div className="space-y-1.5">
-              {exceptions.map((exc, idx) => (
+              {groupedExceptions.map((exc) => (
                 <div
-                  key={`${exc.code}-${exc.date || idx}`}
+                  key={exc.key}
                   className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900"
                 >
                   <span>
-                    {exc.date && <strong className="tabular-nums mr-1">{exc.date}:</strong>}
-                    {exc.message}
-                    {exc.sourceIds.length > 0 && (
-                      <span className="text-[10px] text-amber-700 ml-1.5">
-                        (Source: {exc.sourceIds.join(", ")})
-                      </span>
-                    )}
+                    <strong className="mr-1">{exc.employeeName}:</strong>
+                    {exc.summary}
                   </span>
                   {exc.code === "MISSING_SALARY_PROFILE" && onNavigateToProfile ? (
                     <button
@@ -782,17 +889,31 @@ export function PayrollRunsTab({
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
-                <p className="text-[10px] font-bold text-text-secondary uppercase">
-                  Sched / Worked
-                </p>
-                <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
-                  {activeCalc.calendar.scheduledWorkingDays}d / {activeCalc.actualWorkedDays}d
-                </p>
-                <p className="text-[10px] text-text-secondary tabular-nums">
-                  Paid Leave: {activeCalc.paidLeaveDays}d
-                </p>
-              </div>
+              {activeCalc.divisorMode === "scheduled_working_days" ? (
+                <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
+                  <p className="text-[10px] font-bold text-text-secondary uppercase">
+                    Sched / Worked
+                  </p>
+                  <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                    {activeCalc.calendar.scheduledWorkingDays}d / {activeCalc.actualWorkedDays}d
+                  </p>
+                  <p className="text-[10px] text-text-secondary tabular-nums">
+                    Paid Leave: {activeCalc.paidLeaveDays}d
+                  </p>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
+                  <p className="text-[10px] font-bold text-text-secondary uppercase">
+                    Worked / Paid Leave
+                  </p>
+                  <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                    {activeCalc.actualWorkedDays}d / {activeCalc.paidLeaveDays}d
+                  </p>
+                  <p className="text-[10px] text-text-secondary tabular-nums">
+                    Active policy: {activeCalc.divisorDays}d divisor
+                  </p>
+                </div>
+              )}
 
               <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
                 <p className="text-[10px] font-bold text-text-secondary uppercase">
@@ -802,20 +923,32 @@ export function PayrollRunsTab({
                   {activeCalc.payableWorkingDays}d / {activeCalc.unpaidDays}d
                 </p>
                 <p className="text-[10px] text-text-secondary tabular-nums">
-                  Divisor: {activeCalc.divisorDays}d ({activeCalc.divisorMode})
+                  {divisorLabel}
                 </p>
               </div>
 
               <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
                 <p className="text-[10px] font-bold text-text-secondary uppercase">
-                  Gross / Deductions
+                  {otherDeductions > 0 ? "Gross / LOP & Ded." : "Gross / LOP"}
                 </p>
                 <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
                   {formatInr(activeCalc.grossPay)}
                 </p>
-                <p className="text-[10px] font-bold text-rose-600 tabular-nums">
-                  -{formatInr(activeCalc.totalDeductions)}
-                </p>
+                {lopAmount > 0 && (
+                  <p className="text-[10px] font-bold text-amber-700 tabular-nums">
+                    -{formatInr(lopAmount)} ({activeCalc.unpaidDays}d LOP)
+                  </p>
+                )}
+                {otherDeductions > 0 && (
+                  <p className="text-[10px] font-bold text-rose-600 tabular-nums">
+                    -{formatInr(otherDeductions)} Deductions
+                  </p>
+                )}
+                {lopAmount === 0 && otherDeductions === 0 && (
+                  <p className="text-[10px] font-medium text-text-secondary tabular-nums">
+                    No LOP / Deductions
+                  </p>
+                )}
               </div>
 
               <div className="p-3 rounded-xl bg-brand-purple/5 border border-brand-purple/20">
@@ -824,7 +957,7 @@ export function PayrollRunsTab({
                   {formatInr(activeCalc.netPay)}
                 </p>
                 <p className="text-[10px] font-semibold text-text-primary tabular-nums">
-                  {payoutSchedulePrefix}: {payoutDateShort}
+                  {scheduleDisplay.shortStatusLabel}
                 </p>
               </div>
             </div>
@@ -905,7 +1038,7 @@ export function PayrollRunsTab({
               {currentStatus === "PAID" ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
                   <CheckCircle2 className="w-3 h-3" />
-                  Published ({run?.payout_reference || "Paid"})
+                  Published ({verifiedProviderRef || "Paid"})
                 </span>
               ) : (
                 <span className="px-2 py-0.5 rounded-full bg-card-subtle border border-border-light text-[10px] font-bold text-text-secondary">
@@ -921,9 +1054,8 @@ export function PayrollRunsTab({
                   : `Payslip Published — ${selectedMonthKey}`}
               </p>
               <p className="text-xs text-text-secondary leading-relaxed break-words">
-                {currentStatus === "PAID"
-                  ? `${formatInr(activeCalc.netPay)} paid on ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).${run?.payout_reference ? ` Ref: ${run.payout_reference}.` : ""}`
-                  : `${formatInr(activeCalc.netPay)} scheduled for ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).`}
+                Your payslip is published, view it in the app ({monthLabel}
+                {verifiedProviderRef ? ` · Ref: ${verifiedProviderRef}` : ""}).
               </p>
             </div>
           </div>
@@ -945,10 +1077,14 @@ export function PayrollRunsTab({
 
             <div className="p-3.5 rounded-xl bg-card-subtle/80 border border-border-light space-y-2 flex-1">
               <p className="text-xs font-bold text-text-primary break-words">
-                Subject: Payslip &amp; Earnings Summary — {monthLabel}
+                Subject: Payslip Published — {monthLabel}
               </p>
               <pre className="text-[11px] text-text-secondary whitespace-pre-wrap break-words font-sans leading-relaxed">
-                {`Hi ${employee.fullName.split(" ")[0]},\n\nHere is your earnings summary for ${monthLabel}:\n• Days Worked: ${activeCalc.actualWorkedDays}d (${activeCalc.payableWorkingDays}d payable)\n• Gross Pay Earned: ${formatInr(activeCalc.grossPay)}\n• Total Deductions: -${formatInr(activeCalc.totalDeductions)}\n• Net Payable: ${formatInr(activeCalc.netPay)}\n• ${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${payoutDateLong}`}
+                {`Hi ${employee.fullName.split(" ")[0]},\n\nYour payslip is published, view it in the app.\n• Pay Period: ${monthLabel}\n• ${
+                  scheduleDisplay.showPayoutDate
+                    ? `${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${scheduleDisplay.dateLong}`
+                    : `Status: ${scheduleDisplay.shortStatusLabel}`
+                }`}
               </pre>
             </div>
           </div>

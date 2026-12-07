@@ -18,6 +18,11 @@ import {
   maskUpiId,
 } from "@/features/payroll/mock-data";
 import { sanitizePayrollAuditDetails } from "@/features/payroll/persistence";
+import {
+  isDemoEmployeeId,
+  isLocalDevDemoPayrollAllowed,
+  updateDevDemoSalaryProfile,
+} from "@/features/payroll/server/dev-demo-store";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +62,11 @@ export async function PUT(request: NextRequest) {
         },
         { status: 400 }
       );
+    }
+
+    if (isLocalDevDemoPayrollAllowed() && isDemoEmployeeId(employeeId)) {
+      const profile = updateDevDemoSalaryProfile({ employeeId, monthlySalary });
+      return NextResponse.json({ profile });
     }
 
     const targetCheck = await verifyTargetEmployeeInOrg(auth.context, employeeId);
@@ -215,6 +225,10 @@ export async function PUT(request: NextRequest) {
     }
 
     if (upsertErr) {
+      if (isLocalDevDemoPayrollAllowed()) {
+        const profile = updateDevDemoSalaryProfile({ employeeId, monthlySalary });
+        return NextResponse.json({ profile });
+      }
       return NextResponse.json(
         { error: upsertErr.message || "Failed to save payroll profile." },
         { status: 500 }

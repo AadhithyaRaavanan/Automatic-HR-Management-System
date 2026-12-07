@@ -6,6 +6,10 @@ import {
   listOrgPayrollDirectory,
   loadActivePayrollPolicy,
 } from "@/features/payroll/server/payroll-data-loader";
+import {
+  isLocalDevDemoPayrollAllowed,
+  listDevDemoDirectoryEmployees,
+} from "@/features/payroll/server/dev-demo-store";
 
 export const dynamic = "force-dynamic";
 
@@ -27,12 +31,30 @@ export async function GET(request: NextRequest) {
       loadActivePayrollPolicy(db, auth.context.organizationId),
     ]);
 
+    if (
+      isLocalDevDemoPayrollAllowed() &&
+      (directory.migrationPending || directory.employees.length === 0)
+    ) {
+      return NextResponse.json({
+        employees: listDevDemoDirectoryEmployees(),
+        migrationPending: false,
+        policy: {},
+      });
+    }
+
     return NextResponse.json({
       employees: directory.employees,
       migrationPending: directory.migrationPending,
       policy,
     });
   } catch (err: any) {
+    if (isLocalDevDemoPayrollAllowed()) {
+      return NextResponse.json({
+        employees: listDevDemoDirectoryEmployees(),
+        migrationPending: false,
+        policy: {},
+      });
+    }
     return NextResponse.json(
       { error: err?.message || "Failed to load payroll directory." },
       { status: 500 }

@@ -94,7 +94,7 @@ export function calculateEmployeePayroll(
     exceptions.push({
       code: "MISSING_SALARY_PROFILE",
       severity: "blocking",
-      message: `Active salary profile with positive monthly_salary is missing for employee ${input.employee.id}.`,
+      message: `Active salary profile with positive monthly salary is missing for ${input.employee.full_name || "this employee"}.`,
       sourceIds: [input.employee.id],
     });
   }
@@ -225,6 +225,8 @@ export function calculateEmployeePayroll(
   }
 
   const grossPay = applyPayrollRounding(grossPayRaw, policy.roundingMode);
+  const lopAmount = applyPayrollRounding(unpaidDeductionRaw, policy.roundingMode);
+  const otherDeductionsTotal = applyPayrollRounding(fixedDeductionsSumRaw, policy.roundingMode);
   const totalDeductions = applyPayrollRounding(totalDeductionsRaw, policy.roundingMode);
   const netPay = applyPayrollRounding(netPayRaw, policy.roundingMode);
 
@@ -257,6 +259,7 @@ export function calculateEmployeePayroll(
     unpaidDays: reconciled.unpaidDays,
     payableWorkingDays: Number(payableWorkingDays.toFixed(4)),
     divisorDays,
+    monthlySalary,
     dailyRate,
     payoutDayOfMonth,
     expectedPayoutDate,
@@ -264,6 +267,8 @@ export function calculateEmployeePayroll(
     earnings,
     deductions,
     grossPay,
+    lopAmount,
+    otherDeductionsTotal,
     totalDeductions,
     netPay,
     sourceIds: {
