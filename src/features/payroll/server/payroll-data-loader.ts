@@ -100,7 +100,7 @@ export async function listOrgPayrollDirectory(
   employees: DirectoryPayrollEmployee[];
   migrationPending: boolean;
 }> {
-  const { data: empRows, error: empErr } = await db
+  let { data: empRows, error: empErr } = await db
     .from("employees")
     .select(
       "id, full_name, email, joined_on, status, departments:department_id(name), job_titles:job_title_id(title_name)"
@@ -108,6 +108,22 @@ export async function listOrgPayrollDirectory(
     .eq("organization_id", organizationId)
     .eq("status", "active")
     .order("full_name", { ascending: true });
+
+  if (
+    empErr &&
+    /column .* does not exist|could not find|relationship|schema cache/i.test(
+      String(empErr.message || "")
+    )
+  ) {
+    const fallbackRes = await db
+      .from("employees")
+      .select("id, full_name, email, joined_on, status")
+      .eq("organization_id", organizationId)
+      .eq("status", "active")
+      .order("full_name", { ascending: true });
+    empRows = fallbackRes.data;
+    empErr = fallbackRes.error;
+  }
 
   if (empErr) {
     throw new Error(empErr.message || "Failed to load organization employees.");
@@ -152,12 +168,15 @@ export async function listOrgPayrollDirectory(
       prof?.payout_link_contact_masked ||
       maskPayoutLinkContact({ email: payoutLinkEmail, phone: payoutLinkPhone });
 
+    const deptObj = Array.isArray(e.departments) ? e.departments[0] : e.departments;
+    const jobTitleObj = Array.isArray(e.job_titles) ? e.job_titles[0] : e.job_titles;
+
     return {
       employeeId: e.id,
       fullName: e.full_name || e.email || "Employee",
       email: e.email || "",
-      department: e.departments?.name || "General",
-      designation: e.job_titles?.title_name || "Team Member",
+      department: deptObj?.name || "General",
+      designation: jobTitleObj?.title_name || "Team Member",
       joinedOn: e.joined_on || "2026-01-01",
       status: e.status || "active",
       profile: {

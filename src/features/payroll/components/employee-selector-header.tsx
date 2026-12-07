@@ -10,12 +10,16 @@ interface EmployeeSelectorHeaderProps {
   employees: DirectoryPayrollEmployee[];
   selectedEmployeeId: string;
   onSelectEmployee: (employeeId: string) => void;
+  loading?: boolean;
+  error?: string | null;
 }
 
 export function EmployeeSelectorHeader({
   employees,
   selectedEmployeeId,
   onSelectEmployee,
+  loading = false,
+  error = null,
 }: EmployeeSelectorHeaderProps) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -49,6 +53,18 @@ export function EmployeeSelectorHeader({
         e.profile.upiIdMasked.toLowerCase().includes(q)
     );
   }, [employees, query]);
+
+  if (loading && !selected) {
+    return (
+      <div className="rounded-2xl bg-card border border-border-light shadow-sm p-4 sm:p-5">
+        <div className="h-11 rounded-xl bg-card-subtle animate-pulse" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return null;
+  }
 
   if (!selected) {
     return (
@@ -157,10 +173,17 @@ export function EmployeeSelectorHeader({
             ) : (
               filtered.map((emp) => {
                 const isSelected = emp.employeeId === selected.employeeId;
-                const empBadge = emp.profile.paymentMethod === "upi" ? "UPI" : "Net Banking";
+                const empBadge =
+                  emp.profile.paymentMethod === "upi"
+                    ? "UPI"
+                    : emp.profile.paymentMethod === "payout_link"
+                    ? "Payout Link"
+                    : "Net Banking";
                 const empMasked =
                   emp.profile.paymentMethod === "upi"
                     ? emp.profile.upiIdMasked || "Not configured"
+                    : emp.profile.paymentMethod === "payout_link"
+                    ? emp.profile.payoutLinkContactMasked || "Masked contact"
                     : `${emp.profile.bankName || "Bank"} • ${emp.profile.maskedAccount || "••••"}`;
                 return (
                   <button
@@ -190,6 +213,8 @@ export function EmployeeSelectorHeader({
                             "px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0",
                             emp.profile.paymentMethod === "upi"
                               ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : emp.profile.paymentMethod === "payout_link"
+                              ? "bg-violet-50 text-brand-purple border border-brand-purple/25"
                               : "bg-blue-50 text-blue-700 border border-blue-200"
                           )}
                         >

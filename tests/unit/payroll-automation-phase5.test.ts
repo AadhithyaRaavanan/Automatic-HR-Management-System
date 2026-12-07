@@ -43,7 +43,7 @@ function createPhase5MockDb() {
       status: "active",
       timezone: "Asia/Kolkata",
       departments: { name: "Engineering" },
-      job_titles: { title: "Engineer" },
+      job_titles: { title_name: "Engineer" },
     },
     {
       id: "emp-bad",
@@ -54,7 +54,7 @@ function createPhase5MockDb() {
       status: "active",
       timezone: "Asia/Kolkata",
       departments: { name: "Ops" },
-      job_titles: { title: "Ops" },
+      job_titles: { title_name: "Ops" },
     },
   ];
   const profiles = [

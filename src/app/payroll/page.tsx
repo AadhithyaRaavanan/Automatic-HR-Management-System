@@ -10,7 +10,7 @@ import { EmployeeSelectorHeader } from "@/features/payroll/components/employee-s
 import { PayProfilesTab } from "@/features/payroll/components/pay-profiles-tab";
 import { PayrollRunsTab } from "@/features/payroll/components/payroll-runs-tab";
 import { MyPayslipsView } from "@/features/payroll/components/my-payslips-view";
-import { AlertTriangle, FileText, PlayCircle, UserCog, Wallet } from "lucide-react";
+import { AlertTriangle, FileText, PlayCircle, RefreshCw, UserCog, Wallet } from "lucide-react";
 
 type PayrollTab = "profiles" | "runs" | "my_payslips";
 
@@ -214,9 +214,25 @@ function PayrollWorkspace() {
       )}
 
       {directoryError && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-900">
-          <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
-          <span>{directoryError}</span>
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs text-rose-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+            <span>
+              <strong>Failed to load payroll employee directory:</strong> {directoryError}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={loadDirectory}
+            disabled={dirLoading}
+            className="px-3 py-1.5 rounded-lg bg-card border border-rose-200 text-rose-800 font-bold hover:bg-rose-100/50 inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={cn("w-3.5 h-3.5", dirLoading && "animate-spin")} />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
@@ -278,6 +294,8 @@ function PayrollWorkspace() {
           employees={employees}
           selectedEmployeeId={selectedEmployeeId}
           onSelectEmployee={setSelectedEmployeeId}
+          loading={dirLoading}
+          error={directoryError}
         />
       )}
 
@@ -291,6 +309,10 @@ function PayrollWorkspace() {
             >
               {dirLoading && !selectedEmployee ? (
                 <div className="h-[520px] rounded-2xl bg-card-subtle animate-pulse" />
+              ) : directoryError ? (
+                <div className="rounded-2xl bg-card border border-rose-200 shadow-sm p-8 text-center text-xs text-rose-800">
+                  Employee directory query failed. Fix the error above and click Retry.
+                </div>
               ) : selectedEmployee ? (
                 <PayProfilesTab
                   employee={selectedEmployee}
@@ -309,6 +331,10 @@ function PayrollWorkspace() {
             >
               {dirLoading && !selectedEmployee ? (
                 <div className="h-[640px] rounded-2xl bg-card-subtle animate-pulse" />
+              ) : directoryError ? (
+                <div className="rounded-2xl bg-card border border-rose-200 shadow-sm p-8 text-center text-xs text-rose-800">
+                  Employee directory query failed. Fix the error above and click Retry.
+                </div>
               ) : selectedEmployee ? (
                 <PayrollRunsTab
                   employee={selectedEmployee}
