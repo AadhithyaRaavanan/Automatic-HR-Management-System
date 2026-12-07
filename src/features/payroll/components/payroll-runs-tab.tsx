@@ -88,6 +88,16 @@ const LIFECYCLE_BADGE_STYLES: Record<PayrollRunStatus, string> = {
   RECONCILIATION_REQUIRED: "bg-orange-50 text-orange-700 border-orange-200",
 };
 
+const LIFECYCLE_STATUS_LABELS: Record<PayrollRunStatus, string> = {
+  DRAFT: "Draft",
+  NEEDS_REVIEW: "Needs Review",
+  APPROVED: "Approved",
+  PAYOUT_PENDING: "Payout Pending",
+  PAID: "Paid",
+  FAILED: "Failed",
+  RECONCILIATION_REQUIRED: "Needs Reconciliation",
+};
+
 export function PayrollRunsTab({
   employee,
   organizationId,
@@ -508,7 +518,7 @@ export function PayrollRunsTab({
         exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
         maskedPaymentDestination: maskedDest,
       });
-      toast.success(`Created revision v${data.run?.run_version} for ${employee.fullName}.`);
+      toast.success(`Created a new draft revision for ${employee.fullName}.`);
       setRevisionModalOpen(false);
       setRevisionReason("");
     } catch {
@@ -609,11 +619,11 @@ export function PayrollRunsTab({
               </h2>
               <span
                 className={cn(
-                  "px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide border",
+                  "px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wide border",
                   LIFECYCLE_BADGE_STYLES[currentStatus]
                 )}
               >
-                {currentStatus}
+                {LIFECYCLE_STATUS_LABELS[currentStatus]}
               </span>
               <span
                 className={cn(
@@ -623,18 +633,13 @@ export function PayrollRunsTab({
                     : "bg-card-subtle text-text-secondary border-border-light"
                 )}
               >
-                {isPayslipPublished ? "Payslip Published" : "Payslip Unpublished"}
+                {isPayslipPublished ? "Published" : "Unpublished"}
               </span>
-              {run && (
-                <span className="px-2 py-0.5 rounded-full bg-brand-purple/10 border border-brand-purple/20 text-[10px] font-bold text-brand-purple tabular-nums">
-                  v{run.run_version} (Latest)
-                </span>
-              )}
             </div>
             <p className="text-xs text-text-secondary mt-0.5 tabular-nums">
               Base {effectiveMonthlySalary > 0 ? `${formatInr(effectiveMonthlySalary)}/mo` : "Not set"} ·{" "}
               {effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day` : "—"}
-              {run?.revision_reason ? ` · Revision reason: ${run.revision_reason}` : ""}
+              {run?.revision_reason ? ` · Note: ${run.revision_reason}` : ""}
             </p>
           </div>
 
@@ -905,50 +910,29 @@ export function PayrollRunsTab({
           </div>
         )}
 
-        {/* Post-Payment Revision Delta Banner */}
+        {/* Prior Settlement Notice */}
         {revisionSummary?.hasPriorPaid && (
-          <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
-            <div className="space-y-0.5">
-              <p className="font-extrabold">
-                Revision Adjustment (vs.{" "}
-                {revisionSummary.priorPaidVersion ? `v${revisionSummary.priorPaidVersion}` : "prior"}{" "}
-                Paid)
-              </p>
-              <p className="text-[11px] text-blue-900 tabular-nums">
-                {formatInr(revisionSummary.priorPaidAmount)} was already paid in{" "}
-                {revisionSummary.priorPaidVersion ? `v${revisionSummary.priorPaidVersion}` : "a prior revision"}.{" "}
-                This revised calculation is <strong>{formatInr(revisionSummary.revisedNetPay)}</strong>
-                {revisionSummary.payableDelta > 0 ? (
-                  <>
-                    , so{" "}
-                    <span className="font-extrabold text-emerald-700">
-                      {formatInr(revisionSummary.payableDelta)} remains payable
-                    </span>
-                    .
-                  </>
-                ) : revisionSummary.recoveryDue > 0 ? (
-                  <>
-                    {" "}
-                    (
-                    <span className="font-extrabold text-rose-700">
-                      {formatInr(revisionSummary.recoveryDue)} less than already paid
-                    </span>
-                    ), so no additional payout can be initiated.
-                  </>
-                ) : (
-                  <> — already settled in full (₹0 remaining payable).</>
-                )}
-              </p>
-            </div>
+          <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-950">
+            {revisionSummary.payableDelta > 0 ? (
+              <span>
+                A prior payout for this month was already settled; only the remaining balance of{" "}
+                <strong className="tabular-nums">{formatInr(revisionSummary.payableDelta)}</strong>{" "}
+                will be paid.
+              </span>
+            ) : (
+              <span>
+                A payout for this month has already been settled; no additional payout is due.
+              </span>
+            )}
           </div>
         )}
 
-        {/* Stale-Input Guard Banner */}
+        {/* Updated Records Notice */}
         {isStale && run && (
           <div className="p-3.5 rounded-xl bg-orange-50 border border-orange-200 flex flex-wrap items-center justify-between gap-2 text-xs text-orange-900">
             <span>
-              <strong>Inputs Changed Since Calculation:</strong> Attendance, leave, or salary was
-              updated after v{run.run_version} was calculated. Recalculate now before approving.
+              <strong>Updated Records Available:</strong> Attendance, leave, or salary changed
+              since this calculation was saved. Recalculate before approving.
             </span>
             {!isImmutable && (
               <button
@@ -1250,102 +1234,12 @@ export function PayrollRunsTab({
         </div>
       )}
 
-      {/* Collapsible Revision History (v1, v2, v3...) */}
-      {revisions.length > 0 && (
-        <div className="rounded-2xl bg-card border border-border-light shadow-sm overflow-hidden">
-          <button
-            type="button"
-            onClick={() => setHistoryExpanded((prev) => !prev)}
-            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-card-subtle/60 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-2">
-              <GitBranchPlus className="w-4 h-4 text-brand-purple shrink-0" />
-              <span className="text-xs font-extrabold text-text-primary">
-                Revision History ({revisions.length})
-              </span>
-              <span className="text-[11px] text-text-secondary">
-                {historyExpanded
-                  ? "Hide historical snapshots"
-                  : "View latest and previous revision snapshots"}
-              </span>
-            </div>
-            <span className="text-[11px] font-bold text-brand-purple">
-              {historyExpanded ? "Collapse" : "Inspect"}
-            </span>
-          </button>
-
-          {historyExpanded && (
-            <div className="border-t border-border-light divide-y divide-border-light/70">
-              {revisions.map((rev, idx) => {
-                const isLatest = idx === 0;
-                return (
-                  <div
-                    key={rev.id}
-                    className="px-5 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-extrabold text-text-primary tabular-nums">
-                          v{rev.run_version}
-                        </span>
-                        <span
-                          className={cn(
-                            "px-2 py-0.5 rounded-full text-[10px] font-bold border",
-                            isLatest
-                              ? "bg-brand-purple/10 text-brand-purple border-brand-purple/20"
-                              : "bg-card-subtle text-text-secondary border-border-light"
-                          )}
-                        >
-                          {isLatest ? "Latest" : "Previous"}
-                        </span>
-                        <span
-                          className={cn(
-                            "px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border",
-                            LIFECYCLE_BADGE_STYLES[rev.status] || LIFECYCLE_BADGE_STYLES.DRAFT
-                          )}
-                        >
-                          {rev.status}
-                        </span>
-                        <span
-                          className={cn(
-                            "px-2 py-0.5 rounded-full text-[10px] font-bold border",
-                            rev.isPublished
-                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                              : "bg-card-subtle text-text-secondary border-border-light"
-                          )}
-                        >
-                          {rev.isPublished ? "Payslip Published" : "Payslip Unpublished"}
-                        </span>
-                      </div>
-                      {rev.revision_reason && (
-                        <p className="text-[11px] text-text-secondary truncate">
-                          Reason: {rev.revision_reason}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="sm:text-right shrink-0 tabular-nums">
-                      <p className="font-extrabold text-text-primary">{formatInr(rev.net_pay)}</p>
-                      {rev.payout_reference && (
-                        <p className="text-[10px] text-text-secondary">
-                          Ref: {rev.payout_reference}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Auditable Revision Modal */}
       <Modal
         open={revisionModalOpen}
         onOpenChange={setRevisionModalOpen}
         title={`Create Payroll Revision — ${employee.fullName}`}
-        description={`Snapshot v${run?.run_version || 1} is finalized (${currentStatus}). Revisions preserve historical snapshots and increment run_version.`}
+        description={`This payroll record is finalized (${LIFECYCLE_STATUS_LABELS[currentStatus]}). Creating a revision lets you recalculate a new draft while keeping the finalized record intact.`}
         className="max-w-md"
       >
         <form onSubmit={handleCreateRevision} className="space-y-4">
