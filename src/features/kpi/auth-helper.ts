@@ -79,8 +79,36 @@ export async function verifyEmployeeAccess(
     .eq("id", targetEmployeeId)
     .maybeSingle();
 
-  if (!targetEmp || targetEmp.organization_id !== caller.organizationId) {
+  if (targetEmp?.organization_id && targetEmp.organization_id !== caller.organizationId) {
     return false;
+  }
+
+  let orgMem: any = null;
+  if (!targetEmp || !targetEmp.organization_id) {
+    // Also check organization_members in case the target user is in the caller's org
+    // without a backfilled employees.organization_id or employees row yet.
+    const { data: memberRow } = await (supabaseAdmin.from("organization_members") as any)
+      .select("user_id, organization_id, role, department_id, status")
+      .eq("user_id", targetEmployeeId)
+      .eq("organization_id", caller.organizationId)
+      .maybeSingle();
+
+    const memberStatus = String(memberRow?.status || "").toLowerCase();
+    const hasActiveOrgMembership =
+      Boolean(memberRow) && !["suspended", "inactive", "deactivated"].includes(memberStatus);
+
+    // Locally (non-production), allow admins to view legacy employees rows with null organization_id
+    // even if organization_members has not been backfilled yet, while still blocking any cross-org row.
+    const allowLocalNullOrgAdmin =
+      process.env.NODE_ENV !== "production" &&
+      caller.role === "admin" &&
+      Boolean(targetEmp) &&
+      !targetEmp.organization_id;
+
+    if (!hasActiveOrgMembership && !allowLocalNullOrgAdmin) {
+      return false;
+    }
+    orgMem = memberRow;
   }
 
   if (caller.role === "admin" || caller.role === "hr") {
@@ -88,8 +116,9 @@ export async function verifyEmployeeAccess(
   }
 
   if (caller.role === "manager") {
-    if (targetEmp.manager_id === caller.userId) return true;
-    if (caller.departmentId && targetEmp.department_id === caller.departmentId) return true;
+    if (targetEmp?.manager_id === caller.userId) return true;
+    const targetDeptId = targetEmp?.department_id ?? orgMem?.department_id ?? null;
+    if (caller.departmentId && targetDeptId === caller.departmentId) return true;
     return false;
   }
 

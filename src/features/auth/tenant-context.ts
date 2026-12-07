@@ -152,12 +152,35 @@ async function fetchUserMemberships(dbClient: any, userId: string, allowInvited:
       ? await membersQuery.maybeSingle()
       : await membersQuery;
 
-  const memberError = queryRes?.error || null;
-  const membersRows: any[] = Array.isArray(queryRes?.data)
+  let memberError = queryRes?.error || null;
+  let membersRows: any[] = Array.isArray(queryRes?.data)
     ? queryRes.data
     : queryRes?.data
     ? [queryRes.data]
     : [];
+
+  // Retry minimal query if optional joined columns (e.g. require_mfa_for_privileged, created_at) fail
+  if (
+    memberError &&
+    (memberError as any).code !== "SUPABASE_ADMIN_NOT_CONFIGURED" &&
+    (memberError as any).code !== "PGRST205" &&
+    membersRows.length === 0
+  ) {
+    let fallbackQuery = dbClient
+      .from("organization_members")
+      .select("organization_id, role, status")
+      .eq("user_id", userId);
+    fallbackQuery = allowInvited
+      ? typeof fallbackQuery.in === "function"
+        ? fallbackQuery.in("status", ["active", "invited"])
+        : fallbackQuery
+      : fallbackQuery.eq("status", "active");
+    const fallbackRes = await fallbackQuery;
+    if (!fallbackRes?.error && fallbackRes?.data) {
+      memberError = null;
+      membersRows = Array.isArray(fallbackRes.data) ? fallbackRes.data : [fallbackRes.data];
+    }
+  }
 
   return { memberError, membersRows };
 }
@@ -384,6 +407,49 @@ export async function resolveTenantCaller(
       role: String(m.role || "employee").toLowerCase() as EmployeeRole,
       departmentId: m.department_id || null,
     });
+  }
+
+  // Local development + demo mode fallback: if organization_members has no active row yet,
+  // resolve from the user's employees row (preserving tenant organization_id) so local admins
+  // are not blocked by unseeded organization_members while keeping prod & unit tests strict.
+  if (
+    activeMemberships.length === 0 &&
+    process.env.NODE_ENV === "development" &&
+    isDemoModeEnabled()
+  ) {
+    try {
+      const { data: localEmp } = await dbClient
+        .from("employees")
+        .select("id, organization_id, role, department_id, status")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      const empStatus = String(localEmp?.status || "").toLowerCase();
+      if (localEmp && !["inactive", "deactivated", "suspended", "terminated"].includes(empStatus)) {
+        let fallbackOrgId: string | null = localEmp.organization_id || null;
+        if (!fallbackOrgId) {
+          const { data: firstOrg } = await dbClient
+            .from("organizations")
+            .select("id, name, timezone, require_mfa_for_privileged")
+            .limit(1)
+            .maybeSingle();
+          fallbackOrgId = firstOrg?.id || null;
+        }
+        if (fallbackOrgId) {
+          const fallbackRole = String(
+            localEmp.role || user.app_metadata?.user_role || "employee"
+          ).toLowerCase() as EmployeeRole;
+          activeMemberships.push({
+            organizationId: fallbackOrgId,
+            organizationName: "Organization",
+            organizationTimezone: "Asia/Kolkata",
+            requireMfa: false,
+            role: fallbackRole,
+            departmentId: localEmp.department_id || null,
+          });
+        }
+      }
+    } catch {}
   }
 
   if (activeMemberships.length === 0) {

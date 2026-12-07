@@ -1,0 +1,238 @@
+import "server-only";
+
+import { getAdminClient } from "@/lib/supabase/admin";
+import {
+  PersistedPayrollRunRow,
+  sanitizePayrollAuditDetails,
+  transitionPayrollRunStatus,
+} from "@/features/payroll/persistence";
+import { isSupportedPaymentMethod } from "@/features/payroll/mock-data";
+import { notifyPayrollTransition } from "./payroll-notifications";
+
+export type PayoutProviderStatus = "SETTLED" | "FAILED" | "MISMATCH";
+
+export interface InitiatePayoutParams {
+  db?: any;
+  organizationId: string;
+  runId: string;
+  actorId: string;
+  idempotencyKey?: string;
+  providerName?: string;
+}
+
+export interface ReconcilePayoutParams {
+  db?: any;
+  organizationId: string;
+  runId?: string;
+  payoutIdempotencyKey?: string;
+  actorId?: string | null;
+  providerStatus: PayoutProviderStatus;
+  paymentReference?: string | null;
+  settledAmount?: number | null;
+  failureReason?: string | null;
+}
+
+/**
+ * Initiates payout by transitioning APPROVED -> PAYOUT_PENDING with a strict idempotency key.
+ * NEVER marks a payslip PAID on initiation alone; settlement must be confirmed via reconcilePayrollPayout.
+ */
+export async function initiatePayrollPayout(
+  params: InitiatePayoutParams
+): Promise<
+  | { ok: true; run: PersistedPayrollRunRow; idempotentReplay: boolean }
+  | { ok: false; code: string; error: string }
+> {
+  const db = params.db || (getAdminClient() as any);
+
+  const res = await db
+    .from("payroll_runs")
+    .select("*")
+    .eq("id", params.runId)
+    .eq("organization_id", params.organizationId)
+    .maybeSingle();
+
+  const run = res?.data as PersistedPayrollRunRow | null;
+  if (!run) {
+    return { ok: false, code: "NOT_FOUND", error: "Payroll run snapshot not found." };
+  }
+
+  const idemKey =
+    params.idempotencyKey?.trim() ||
+    `payroll:${params.organizationId}:${run.employee_id}:${run.payroll_month}:v${run.run_version}`;
+
+  // Idempotent replay when already PAYOUT_PENDING with matching idempotency key
+  if (run.status === "PAYOUT_PENDING" && run.payout_idempotency_key === idemKey) {
+    return { ok: true, run, idempotentReplay: true };
+  }
+
+  if (run.payment_method && !isSupportedPaymentMethod(run.payment_method)) {
+    return {
+      ok: false,
+      code: "UNSUPPORTED_PAYMENT_METHOD",
+      error: `Payout initiation blocked: '${run.payment_method}' is not an automated API-verifiable digital payout rail.`,
+    };
+  }
+
+  if (run.status !== "APPROVED" && run.status !== "FAILED") {
+    return {
+      ok: false,
+      code: "INVALID_STATE",
+      error: `Payout initiation requires APPROVED or FAILED status (current: ${run.status}).`,
+    };
+  }
+
+  const transitionRes = await transitionPayrollRunStatus({
+    db,
+    organizationId: params.organizationId,
+    runId: run.id,
+    actorId: params.actorId,
+    toStatus: "PAYOUT_PENDING",
+    payoutIdempotencyKey: idemKey,
+    reason: params.providerName ? `Initiated via ${params.providerName}` : "Payout initiated",
+  });
+
+  if (!transitionRes.ok) {
+    return { ok: false, code: transitionRes.code, error: transitionRes.error };
+  }
+
+  await notifyPayrollTransition({
+    organizationId: params.organizationId,
+    run: transitionRes.data,
+    actorId: params.actorId,
+  });
+
+  return { ok: true, run: transitionRes.data, idempotentReplay: false };
+}
+
+/**
+ * Verified provider settlement callback / reconciliation handler.
+ * Transitions PAYOUT_PENDING -> PAID ONLY upon confirmed SETTLED status, non-empty UTR/reference,
+ * and exact amount match. Routes mismatches or missing references to RECONCILIATION_REQUIRED,
+ * and provider failures to FAILED.
+ */
+export async function reconcilePayrollPayout(
+  params: ReconcilePayoutParams
+): Promise<
+  | { ok: true; run: PersistedPayrollRunRow; idempotentReplay: boolean }
+  | { ok: false; code: string; error: string }
+> {
+  const db = params.db || (getAdminClient() as any);
+  const actorId = params.actorId || null;
+
+  let query = db
+    .from("payroll_runs")
+    .select("*")
+    .eq("organization_id", params.organizationId);
+
+  if (params.runId) {
+    query = query.eq("id", params.runId);
+  } else if (params.payoutIdempotencyKey) {
+    query = query.eq("payout_idempotency_key", params.payoutIdempotencyKey);
+  } else {
+    return {
+      ok: false,
+      code: "MISSING_LOOKUP_KEY",
+      error: "Either runId or payoutIdempotencyKey is required for reconciliation.",
+    };
+  }
+
+  const res = await query.maybeSingle();
+  const run = res?.data as PersistedPayrollRunRow | null;
+  if (!run) {
+    return { ok: false, code: "NOT_FOUND", error: "Payroll payout record not found." };
+  }
+
+  const trimmedRef = String(params.paymentReference || "").trim();
+
+  // Idempotent replay when already settled with the same reference
+  if (run.status === "PAID") {
+    if (!trimmedRef || run.payout_reference === trimmedRef) {
+      return { ok: true, run, idempotentReplay: true };
+    }
+    // Conflicting reference on already-PAID run -> audit conflict
+    await db.from("payroll_audit_logs").insert({
+      organization_id: params.organizationId,
+      payroll_run_id: run.id,
+      employee_id: run.employee_id,
+      payroll_month: run.payroll_month,
+      actor_id: actorId,
+      action: "PAYOUT_RECONCILIATION_CONFLICT",
+      from_status: run.status,
+      to_status: run.status,
+      details: sanitizePayrollAuditDetails({
+        existing_reference: run.payout_reference,
+        incoming_reference: trimmedRef,
+      }),
+    });
+    return {
+      ok: false,
+      code: "CONFLICTING_REFERENCE",
+      error: `Run ${run.id} is already PAID under reference ${run.payout_reference}.`,
+    };
+  }
+
+  if (
+    run.status !== "PAYOUT_PENDING" &&
+    run.status !== "RECONCILIATION_REQUIRED" &&
+    run.status !== "FAILED"
+  ) {
+    return {
+      ok: false,
+      code: "INVALID_STATE",
+      error: `Cannot reconcile payroll run in status ${run.status}. Initiate payout first.`,
+    };
+  }
+
+  let targetStatus: "PAID" | "FAILED" | "RECONCILIATION_REQUIRED";
+  let reconciliationReason: string | null = params.failureReason || null;
+
+  if (params.providerStatus === "FAILED") {
+    targetStatus = "FAILED";
+    reconciliationReason = reconciliationReason || "Provider reported payout failure.";
+  } else if (params.providerStatus === "MISMATCH") {
+    targetStatus = "RECONCILIATION_REQUIRED";
+    reconciliationReason = reconciliationReason || "Provider flagged settlement mismatch.";
+  } else {
+    // SETTLED: require verified non-empty UTR/reference AND exact net_pay match
+    const hasValidRef = trimmedRef.length >= 3;
+    const expectedNet = Number(run.net_pay || 0);
+    const amountMatches =
+      params.settledAmount === undefined ||
+      params.settledAmount === null ||
+      Math.abs(Number(params.settledAmount) - expectedNet) < 0.01;
+
+    if (!hasValidRef || !amountMatches) {
+      targetStatus = "RECONCILIATION_REQUIRED";
+      reconciliationReason = !hasValidRef
+        ? "Missing verified payment reference/UTR on settlement callback."
+        : `Settled amount (${params.settledAmount}) does not match expected net_pay (${expectedNet}).`;
+    } else {
+      targetStatus = "PAID";
+      reconciliationReason = `Verified settlement reference ${trimmedRef}`;
+    }
+  }
+
+  const transitionRes = await transitionPayrollRunStatus({
+    db,
+    organizationId: params.organizationId,
+    runId: run.id,
+    actorId: actorId || run.created_by || run.employee_id,
+    toStatus: targetStatus,
+    payoutIdempotencyKey: run.payout_idempotency_key || params.payoutIdempotencyKey || undefined,
+    payoutReference: trimmedRef || run.payout_reference || undefined,
+    reason: reconciliationReason,
+  });
+
+  if (!transitionRes.ok) {
+    return { ok: false, code: transitionRes.code, error: transitionRes.error };
+  }
+
+  await notifyPayrollTransition({
+    organizationId: params.organizationId,
+    run: transitionRes.data,
+    actorId,
+    reason: reconciliationReason,
+  });
+
+  return { ok: true, run: transitionRes.data, idempotentReplay: false };
+}

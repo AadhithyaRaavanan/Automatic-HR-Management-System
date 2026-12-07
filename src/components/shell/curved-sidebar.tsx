@@ -32,6 +32,7 @@ import {
   Palette,
   Search,
   PanelLeft,
+  Wallet,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { isDemoModeEnabled } from "@/lib/config/demo";
@@ -56,6 +57,7 @@ const baseNavItems: NavItem[] = [
   { label: "Tasks", href: "/tasks", icon: CheckSquare, group: "main" },
   { label: "KPI", href: "/kpi", icon: Target, group: "main" },
   { label: "Leave", href: "/leave", icon: CalendarDays, group: "main" },
+  { label: "Payroll", href: "/payroll", icon: Wallet, group: "main" },
   { label: "Requests", href: "/requests", icon: FileCheck2, group: "main" },
   { label: "Reports", href: "/reports", icon: BarChart3, roles: ["hr", "admin"], group: "main" },
   { label: "Locations", href: "/admin/locations", icon: MapPin, roles: ["admin"], group: "settings" },

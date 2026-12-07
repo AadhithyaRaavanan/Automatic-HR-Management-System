@@ -1,0 +1,366 @@
+import { NextRequest, NextResponse } from "next/server";
+import {
+  resolveTenantCaller,
+  verifyTargetEmployeeInOrg,
+} from "@/features/auth/tenant-context";
+import { getAdminClient } from "@/lib/supabase/admin";
+import { calculateEmployeePayroll } from "@/features/payroll/engine";
+import {
+  computePayrollInputFingerprint,
+  createPayrollRevision,
+  detectStalePayrollInputs,
+  transitionPayrollRunStatus,
+  upsertPayrollDraftSnapshot,
+} from "@/features/payroll/persistence";
+import {
+  enrichPayrollExceptions,
+  isMissingPayrollTableError,
+  listOrgPayrollDirectory,
+  loadEmployeePayrollInput,
+} from "@/features/payroll/server/payroll-data-loader";
+import { initiatePayrollPayout } from "@/features/payroll/server/payout-reconciliation";
+import { notifyPayrollTransition } from "@/features/payroll/server/payroll-notifications";
+
+export const dynamic = "force-dynamic";
+
+const MONTH_REGEX = /^\d{4}-\d{2}$/;
+
+async function getLatestRunRow(
+  db: any,
+  organizationId: string,
+  employeeId: string,
+  monthKey: string
+) {
+  const res = await db
+    .from("payroll_runs")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("employee_id", employeeId)
+    .eq("payroll_month", monthKey)
+    .order("run_version", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (res?.error && isMissingPayrollTableError(res.error)) {
+    return { run: null, migrationPending: true };
+  }
+  return { run: res?.data || null, migrationPending: false };
+}
+
+export async function GET(request: NextRequest) {
+  const auth = await resolveTenantCaller(request, {
+    allowedRoles: ["admin", "hr"],
+    requireAal2ForPrivileged: false,
+  });
+  if ("response" in auth) return auth.response;
+
+  const { searchParams } = new URL(request.url);
+  const employeeId = String(searchParams.get("employee_id") || "").trim();
+  const monthKey = String(searchParams.get("month") || "").trim();
+
+  if (!employeeId || !MONTH_REGEX.test(monthKey)) {
+    return NextResponse.json(
+      { error: "Valid employee_id and month (YYYY-MM) are required." },
+      { status: 400 }
+    );
+  }
+
+  const targetCheck = await verifyTargetEmployeeInOrg(auth.context, employeeId);
+  if (!targetCheck.allowed) {
+    return NextResponse.json(
+      { error: "Forbidden: Target employee is outside your organization." },
+      { status: 403 }
+    );
+  }
+
+  try {
+    const db = getAdminClient() as any;
+    const [{ run, migrationPending }, loaded] = await Promise.all([
+      getLatestRunRow(db, auth.context.organizationId, employeeId, monthKey),
+      loadEmployeePayrollInput({
+        db,
+        organizationId: auth.context.organizationId,
+        employeeId,
+        monthKey,
+      }),
+    ]);
+
+    const liveCalculation = calculateEmployeePayroll(loaded.input);
+    const currentFingerprint = computePayrollInputFingerprint(loaded.input);
+    const isStale = run
+      ? detectStalePayrollInputs(run, currentFingerprint).isStale
+      : false;
+
+    const exceptions = enrichPayrollExceptions(
+      run && !isStale && Array.isArray(run.exceptions)
+        ? (run.exceptions as any)
+        : liveCalculation.exceptions,
+      monthKey,
+      employeeId
+    );
+
+    return NextResponse.json({
+      run,
+      migrationPending,
+      isStale,
+      liveCalculation,
+      exceptions,
+      paymentMethod: loaded.paymentMethod,
+      maskedPaymentDestination: loaded.maskedPaymentDestination,
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to load payroll run." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: NextRequest) {
+  const auth = await resolveTenantCaller(request, {
+    allowedRoles: ["admin", "hr"],
+    requireAal2ForPrivileged: false,
+  });
+  if ("response" in auth) return auth.response;
+
+  try {
+    const body = await request.json();
+    const action = String(body.action || "").trim().toLowerCase();
+    const monthKey = String(body.monthKey || body.month || "").trim();
+    const employeeId = String(body.employeeId || "").trim();
+    const batch = Boolean(body.batch);
+
+    if (!MONTH_REGEX.test(monthKey)) {
+      return NextResponse.json(
+        { error: "Valid monthKey (YYYY-MM) is required." },
+        { status: 400 }
+      );
+    }
+
+    const db = getAdminClient() as any;
+
+    // 1. Batch Recalculate for all active employees in org
+    if (action === "calculate" && batch) {
+      const directory = await listOrgPayrollDirectory(db, auth.context.organizationId);
+      const results: Array<{
+        employeeId: string;
+        fullName: string;
+        ok: boolean;
+        status?: string;
+        netPay?: number;
+        error?: string;
+      }> = [];
+
+      for (const emp of directory.employees) {
+        const loaded = await loadEmployeePayrollInput({
+          db,
+          organizationId: auth.context.organizationId,
+          employeeId: emp.employeeId,
+          monthKey,
+        });
+        const calculation = calculateEmployeePayroll(loaded.input);
+        const inputFingerprint = computePayrollInputFingerprint(loaded.input);
+        const upsertRes = await upsertPayrollDraftSnapshot({
+          db,
+          organizationId: auth.context.organizationId,
+          actorId: auth.context.userId,
+          calculation,
+          inputFingerprint,
+          paymentMethod: loaded.paymentMethod,
+          maskedPaymentDestination: loaded.maskedPaymentDestination,
+        });
+
+        results.push(
+          upsertRes.ok
+            ? {
+                employeeId: emp.employeeId,
+                fullName: emp.fullName,
+                ok: true,
+                status: upsertRes.data.status,
+                netPay: upsertRes.data.net_pay,
+              }
+            : {
+                employeeId: emp.employeeId,
+                fullName: emp.fullName,
+                ok: false,
+                error: upsertRes.error,
+              }
+        );
+      }
+
+      return NextResponse.json({ batch: true, results });
+    }
+
+    if (!employeeId) {
+      return NextResponse.json({ error: "employeeId is required." }, { status: 400 });
+    }
+
+    const targetCheck = await verifyTargetEmployeeInOrg(auth.context, employeeId);
+    if (!targetCheck.allowed) {
+      return NextResponse.json(
+        { error: "Forbidden: Target employee is outside your organization." },
+        { status: 403 }
+      );
+    }
+
+    // 2. Single-Employee Calculate / Recalculate Draft
+    if (action === "calculate") {
+      const loaded = await loadEmployeePayrollInput({
+        db,
+        organizationId: auth.context.organizationId,
+        employeeId,
+        monthKey,
+      });
+      const calculation = calculateEmployeePayroll(loaded.input);
+      const inputFingerprint = computePayrollInputFingerprint(loaded.input);
+
+      const upsertRes = await upsertPayrollDraftSnapshot({
+        db,
+        organizationId: auth.context.organizationId,
+        actorId: auth.context.userId,
+        calculation,
+        inputFingerprint,
+        paymentMethod: loaded.paymentMethod,
+        maskedPaymentDestination: loaded.maskedPaymentDestination,
+      });
+
+      if (!upsertRes.ok) {
+        const status = upsertRes.code === "SNAPSHOT_IMMUTABLE" ? 409 : 400;
+        return NextResponse.json(
+          { error: upsertRes.error, code: upsertRes.code },
+          { status }
+        );
+      }
+
+      if (upsertRes.data.status === "NEEDS_REVIEW") {
+        await notifyPayrollTransition({
+          organizationId: auth.context.organizationId,
+          run: upsertRes.data,
+          actorId: auth.context.userId,
+        });
+      }
+
+      return NextResponse.json({
+        run: upsertRes.data,
+        isStale: false,
+        liveCalculation: calculation,
+        exceptions: enrichPayrollExceptions(calculation.exceptions, monthKey, employeeId),
+        paymentMethod: loaded.paymentMethod,
+        maskedPaymentDestination: loaded.maskedPaymentDestination,
+      });
+    }
+
+    // 3. Approve Draft Snapshot (blocks if unresolved exceptions or stale inputs)
+    if (action === "approve") {
+      const runId = String(body.runId || "").trim();
+      if (!runId) {
+        return NextResponse.json({ error: "runId is required for approval." }, { status: 400 });
+      }
+      const loaded = await loadEmployeePayrollInput({
+        db,
+        organizationId: auth.context.organizationId,
+        employeeId,
+        monthKey,
+      });
+      const currentInputFingerprint = computePayrollInputFingerprint(loaded.input);
+
+      const approveRes = await transitionPayrollRunStatus({
+        db,
+        organizationId: auth.context.organizationId,
+        runId,
+        actorId: auth.context.userId,
+        toStatus: "APPROVED",
+        currentInputFingerprint,
+      });
+
+      if (!approveRes.ok) {
+        const status =
+          approveRes.code === "STALE_INPUTS" || approveRes.code === "BLOCKING_EXCEPTIONS"
+            ? 409
+            : 400;
+        return NextResponse.json(
+          { error: approveRes.error, code: approveRes.code },
+          { status }
+        );
+      }
+
+      return NextResponse.json({ run: approveRes.data });
+    }
+
+    // 4. Initiate Payout (APPROVED -> PAYOUT_PENDING; settlement confirmed separately via /api/payroll/payouts/reconcile)
+    if (action === "publish") {
+      const runId = String(body.runId || "").trim();
+      if (!runId) {
+        return NextResponse.json({ error: "runId is required for payout." }, { status: 400 });
+      }
+
+      const initRes = await initiatePayrollPayout({
+        db,
+        organizationId: auth.context.organizationId,
+        runId,
+        actorId: auth.context.userId,
+        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : undefined,
+        providerName: body.providerName ? String(body.providerName) : undefined,
+      });
+
+      if (!initRes.ok) {
+        const status = initRes.code === "NOT_FOUND" ? 404 : 409;
+        return NextResponse.json(
+          { error: initRes.error, code: initRes.code },
+          { status }
+        );
+      }
+
+      return NextResponse.json({
+        run: initRes.run,
+        idempotentReplay: initRes.idempotentReplay,
+        awaitingSettlement: true,
+      });
+    }
+
+    // 5. Create Auditable Revision (new run_version superseding APPROVED/PAID snapshot)
+    if (action === "revise") {
+      const revisionReason = String(body.revisionReason || "").trim();
+      const loaded = await loadEmployeePayrollInput({
+        db,
+        organizationId: auth.context.organizationId,
+        employeeId,
+        monthKey,
+      });
+      const calculation = calculateEmployeePayroll(loaded.input);
+      const inputFingerprint = computePayrollInputFingerprint(loaded.input);
+
+      const revRes = await createPayrollRevision({
+        db,
+        organizationId: auth.context.organizationId,
+        actorId: auth.context.userId,
+        calculation,
+        inputFingerprint,
+        revisionReason,
+        paymentMethod: loaded.paymentMethod,
+        maskedPaymentDestination: loaded.maskedPaymentDestination,
+      });
+
+      if (!revRes.ok) {
+        return NextResponse.json(
+          { error: revRes.error, code: revRes.code },
+          { status: 400 }
+        );
+      }
+
+      return NextResponse.json({
+        run: revRes.data,
+        isStale: false,
+        liveCalculation: calculation,
+        exceptions: enrichPayrollExceptions(calculation.exceptions, monthKey, employeeId),
+      });
+    }
+
+    return NextResponse.json({ error: `Unsupported action: ${action}` }, { status: 400 });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to execute payroll run action." },
+      { status: 500 }
+    );
+  }
+}

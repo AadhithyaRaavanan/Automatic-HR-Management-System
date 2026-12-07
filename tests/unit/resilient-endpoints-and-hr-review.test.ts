@@ -182,6 +182,64 @@ describe("Resilient /api/attendance/process-timeouts & KPI caller auth", () => {
     expect(denied.errorResponse?.status).toBe(403);
   });
 
+  it("allows Admin to access same-org members via organization_members fallback while preserving cross-org isolation", async () => {
+    const { verifyEmployeeAccess } = await import("@/features/kpi/auth-helper");
+    const adminCaller = {
+      userId: "admin-1",
+      email: "kpi-tasks-admin@zenxea.com",
+      role: "admin" as const,
+      departmentId: null,
+      organizationId: "org-1",
+    };
+
+    mockAdminDb = {
+      from: vi.fn((table: string) => {
+        const filters: Record<string, any> = {};
+        const chain: any = {
+          select: () => chain,
+          eq: (col: string, val: any) => {
+            filters[col] = val;
+            return chain;
+          },
+          maybeSingle: async () => {
+            if (table === "employees") {
+              if (filters.id === "emp-other-org") {
+                return { data: { id: "emp-other-org", organization_id: "org-2", department_id: null, manager_id: null }, error: null };
+              }
+              if (filters.id === "emp-null-org") {
+                return { data: { id: "emp-null-org", organization_id: null, department_id: null, manager_id: null }, error: null };
+              }
+              if (filters.id === "emp-null-org-no-mem") {
+                return { data: { id: "emp-null-org-no-mem", organization_id: null, department_id: null, manager_id: null }, error: null };
+              }
+              return { data: null, error: null };
+            }
+            if (table === "organization_members") {
+              if (
+                (filters.user_id === "emp-member-only" || filters.user_id === "emp-null-org") &&
+                filters.organization_id === "org-1"
+              ) {
+                return {
+                  data: { user_id: filters.user_id, organization_id: "org-1", role: "employee", department_id: "dept-1", status: "active" },
+                  error: null,
+                };
+              }
+              return { data: null, error: null };
+            }
+            return { data: null, error: null };
+          },
+        };
+        return chain;
+      }),
+    };
+
+    expect(await verifyEmployeeAccess(adminCaller, "emp-member-only")).toBe(true);
+    expect(await verifyEmployeeAccess(adminCaller, "emp-null-org")).toBe(true);
+    expect(await verifyEmployeeAccess(adminCaller, "emp-null-org-no-mem")).toBe(true);
+    expect(await verifyEmployeeAccess(adminCaller, "emp-other-org")).toBe(false);
+    expect(await verifyEmployeeAccess(adminCaller, "emp-stranger")).toBe(false);
+  });
+
   it("returns admin self leave_requests and leave_balances from /api/leave/requests even when organization_members is absent and client RLS hides aal1 rows", async () => {
     const sampleBalance = {
       id: "bal-1",

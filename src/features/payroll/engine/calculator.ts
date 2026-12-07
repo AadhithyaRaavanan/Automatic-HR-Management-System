@@ -1,0 +1,278 @@
+import {
+  DEFAULT_PAYROLL_POLICY,
+  isValidTimezone,
+  resolveExpectedPayoutDate,
+  resolvePayrollMonthCalendar,
+} from "./calendar";
+import { reconcilePayrollAttendanceAndLeaves } from "./reconciler";
+import type {
+  PayrollCalculationInput,
+  PayrollCalculationResult,
+  PayrollException,
+  PayrollPolicyConfig,
+  PayrollRoundingMode,
+} from "./types";
+
+export function applyPayrollRounding(value: number, mode: PayrollRoundingMode): number {
+  const safe = Number.isFinite(value) ? value : 0;
+  switch (mode) {
+    case "half_up_2dp":
+      return Math.round((safe + Number.EPSILON) * 100) / 100;
+    case "floor_integer":
+      return Math.floor(safe);
+    case "ceil_integer":
+      return Math.ceil(safe);
+    case "nearest_integer":
+    default:
+      return Math.round(safe);
+  }
+}
+
+/**
+ * Pure, deterministic Phase 2 payroll calculation & reconciliation entrypoint.
+ * Performs full-precision calculations before applying the configured rounding mode.
+ * Does NOT mutate leave balances, attendance logs, or trigger payouts.
+ */
+export function calculateEmployeePayroll(
+  input: PayrollCalculationInput
+): PayrollCalculationResult {
+  const policy: PayrollPolicyConfig = {
+    ...DEFAULT_PAYROLL_POLICY,
+    ...input.policy,
+  };
+
+  const exceptions: PayrollException[] = [];
+
+  if (
+    policy.timezone &&
+    !isValidTimezone(policy.timezone)
+  ) {
+    exceptions.push({
+      code: "INVALID_POLICY",
+      severity: "blocking",
+      message: `Invalid payroll policy timezone: "${policy.timezone}".`,
+      sourceIds: [policy.policyVersion],
+    });
+  }
+
+  if (
+    !["30_days", "calendar_days", "scheduled_working_days"].includes(policy.divisorMode)
+  ) {
+    exceptions.push({
+      code: "INVALID_POLICY",
+      severity: "blocking",
+      message: `Unsupported payroll divisor mode: "${policy.divisorMode}".`,
+      sourceIds: [policy.policyVersion],
+    });
+  }
+
+  const calendar = resolvePayrollMonthCalendar({
+    monthKey: input.monthKey,
+    employee: input.employee,
+    holidays: input.holidays,
+    policy,
+  });
+
+  if (calendar.scheduledWorkingDays === 0) {
+    exceptions.push({
+      code: "ZERO_SCHEDULED_DAYS",
+      severity: "blocking",
+      message: `Month ${input.monthKey} has zero scheduled working days under the active holiday/weekly-off policy.`,
+      sourceIds: calendar.holidaySourceIds,
+    });
+  }
+
+  const activeSegments = (
+    input.salarySegments && input.salarySegments.length > 0
+      ? input.salarySegments
+      : input.salaryProfile
+      ? [input.salaryProfile]
+      : []
+  ).filter((s) => Number(s.monthly_salary) > 0);
+
+  if (activeSegments.length === 0) {
+    exceptions.push({
+      code: "MISSING_SALARY_PROFILE",
+      severity: "blocking",
+      message: `Active salary profile with positive monthly_salary is missing for employee ${input.employee.id}.`,
+      sourceIds: [input.employee.id],
+    });
+  }
+
+  const reconciled = reconcilePayrollAttendanceAndLeaves({
+    calendar,
+    attendanceDays: input.attendanceDays,
+    regularizations: input.regularizations,
+    leaveRequests: input.leaveRequests,
+    leaveBalances: input.leaveBalances,
+  });
+
+  exceptions.push(...reconciled.exceptions);
+
+  const primaryProfile = activeSegments[0] || input.salaryProfile;
+  const monthlySalary = Math.max(0, Number(primaryProfile?.monthly_salary || 0));
+
+  let divisorDays = 30;
+  if (policy.divisorMode === "calendar_days") {
+    divisorDays = calendar.calendarDays;
+  } else if (policy.divisorMode === "scheduled_working_days") {
+    divisorDays = calendar.scheduledWorkingDays;
+  }
+
+  // Full-precision daily rate & proration math BEFORE rounding
+  const dailyRateRaw = divisorDays > 0 ? monthlySalary / divisorDays : 0;
+
+  const eligibleRatio =
+    calendar.calendarDays > 0
+      ? calendar.eligibleCalendarDates.length / calendar.calendarDays
+      : 0;
+
+  let proratedBaseBeforeUnpaidRaw = 0;
+  let unpaidDeductionRaw = 0;
+  const payableWorkingDays = reconciled.actualWorkedDays + reconciled.paidLeaveDays;
+
+  if (activeSegments.length > 1 && calendar.eligibleCalendarDates.length > 0) {
+    // Mid-month salary revision: compute daily contribution per effective salary segment
+    const reconByDate = new Map(reconciled.dailyReconciliations.map((d) => [d.date, d]));
+    for (const date of calendar.eligibleCalendarDates) {
+      const seg =
+        activeSegments.find(
+          (s) =>
+            (!s.effective_from || date >= s.effective_from) &&
+            (!s.effective_to || date <= s.effective_to)
+        ) || primaryProfile;
+      const segSalary = Math.max(0, Number(seg?.monthly_salary || 0));
+      const segDaily = divisorDays > 0 ? segSalary / divisorDays : 0;
+      const dayRecon = reconByDate.get(date);
+
+      if (policy.divisorMode === "scheduled_working_days") {
+        if (dayRecon?.isScheduledWorkingDay) {
+          proratedBaseBeforeUnpaidRaw += segDaily;
+          unpaidDeductionRaw += segDaily * (dayRecon.unpaidFraction || 0);
+        }
+      } else {
+        const calendarShare = calendar.calendarDays > 0 ? segSalary / calendar.calendarDays : 0;
+        proratedBaseBeforeUnpaidRaw += calendarShare;
+        if (dayRecon?.isScheduledWorkingDay) {
+          unpaidDeductionRaw += segDaily * (dayRecon.unpaidFraction || 0);
+        }
+      }
+    }
+  } else if (policy.divisorMode === "scheduled_working_days") {
+    proratedBaseBeforeUnpaidRaw = dailyRateRaw * calendar.eligibleWorkingDays;
+    unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
+  } else {
+    // 30-day or calendar-day divisor: Sundays & declared paid holidays are non-deductible;
+    // base is prorated by active employment window and only unpaid days are deducted at dailyRateRaw.
+    proratedBaseBeforeUnpaidRaw = monthlySalary * eligibleRatio;
+    unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
+  }
+
+  const calculatedBaseAfterUnpaidRaw = Math.max(
+    0,
+    proratedBaseBeforeUnpaidRaw - unpaidDeductionRaw
+  );
+
+  // Additional earnings (prorated by active window if earnings.prorate !== false)
+  const rawEarnings = (primaryProfile?.earnings || []).map((e) => {
+    const rawAmount =
+      e.prorate === false ? Number(e.amount || 0) : Number(e.amount || 0) * eligibleRatio;
+    return {
+      code: e.code,
+      label: e.label,
+      rawAmount: Math.max(0, rawAmount),
+    };
+  });
+
+  const rawFixedDeductions = (primaryProfile?.fixed_deductions || []).map((d) => ({
+    code: d.code,
+    label: d.label,
+    rawAmount: Math.max(0, Number(d.amount || 0)),
+  }));
+
+  const earningsSumRaw = rawEarnings.reduce((sum, e) => sum + e.rawAmount, 0);
+  const fixedDeductionsSumRaw = rawFixedDeductions.reduce((sum, d) => sum + d.rawAmount, 0);
+
+  const grossPayRaw = proratedBaseBeforeUnpaidRaw + earningsSumRaw;
+  const totalDeductionsRaw = unpaidDeductionRaw + fixedDeductionsSumRaw;
+  const netPayRaw = Math.max(0, grossPayRaw - totalDeductionsRaw);
+
+  const proratedBaseSalary = applyPayrollRounding(
+    calculatedBaseAfterUnpaidRaw,
+    policy.roundingMode
+  );
+  const dailyRate = applyPayrollRounding(dailyRateRaw, "half_up_2dp");
+  const earnings = rawEarnings.map((e) => ({
+    code: e.code,
+    label: e.label,
+    amount: applyPayrollRounding(e.rawAmount, policy.roundingMode),
+  }));
+
+  const deductions: Array<{ code: string; label: string; amount: number }> = [];
+  if (unpaidDeductionRaw > 0) {
+    deductions.push({
+      code: "UNPAID_DAYS",
+      label: `Unpaid / LOP Days (${reconciled.unpaidDays}d)`,
+      amount: applyPayrollRounding(unpaidDeductionRaw, policy.roundingMode),
+    });
+  }
+  for (const d of rawFixedDeductions) {
+    deductions.push({
+      code: d.code,
+      label: d.label,
+      amount: applyPayrollRounding(d.rawAmount, policy.roundingMode),
+    });
+  }
+
+  const grossPay = applyPayrollRounding(grossPayRaw, policy.roundingMode);
+  const totalDeductions = applyPayrollRounding(totalDeductionsRaw, policy.roundingMode);
+  const netPay = applyPayrollRounding(netPayRaw, policy.roundingMode);
+
+  const hasBlockingExceptions = exceptions.some((e) => e.severity === "blocking");
+  const payoutDayOfMonth =
+    typeof policy.payoutDayOfMonth === "number" ? policy.payoutDayOfMonth : 7;
+  const expectedPayoutDate = resolveExpectedPayoutDate({
+    monthKey: input.monthKey,
+    payoutDayOfMonth,
+    weeklyOffDays: policy.weeklyOffDays,
+    holidays: input.holidays,
+    timezone: calendar.timezone,
+    nonWorkingAdjustment: policy.payoutNonWorkingAdjustment,
+  });
+
+  return {
+    employeeId: input.employee.id,
+    monthKey: input.monthKey,
+    policyVersion: policy.policyVersion,
+    divisorMode: policy.divisorMode,
+    roundingMode: policy.roundingMode,
+    calendar,
+    dailyReconciliations: reconciled.dailyReconciliations,
+    quotas: reconciled.quotas,
+    exceptions,
+    hasBlockingExceptions,
+    actualWorkedDays: reconciled.actualWorkedDays,
+    weeklyOffWorkedDays: reconciled.weeklyOffWorkedDays,
+    paidLeaveDays: reconciled.paidLeaveDays,
+    unpaidDays: reconciled.unpaidDays,
+    payableWorkingDays: Number(payableWorkingDays.toFixed(4)),
+    divisorDays,
+    dailyRate,
+    payoutDayOfMonth,
+    expectedPayoutDate,
+    proratedBaseSalary,
+    earnings,
+    deductions,
+    grossPay,
+    totalDeductions,
+    netPay,
+    sourceIds: {
+      employeeId: input.employee.id,
+      salaryProfileId: input.salaryProfile?.id || null,
+      holidayIds: calendar.holidaySourceIds,
+      leaveRequestIds: reconciled.sourceIds.leaveRequestIds,
+      leaveBalanceIds: reconciled.sourceIds.leaveBalanceIds,
+      regularizationIds: reconciled.sourceIds.regularizationIds,
+    },
+  };
+}

@@ -1,0 +1,341 @@
+"use client";
+
+import * as React from "react";
+import { useSearchParams } from "next/navigation";
+import { AppShell, useAppSession } from "@/components/shell/app-shell";
+import { cn } from "@/lib/utils";
+import { canManagePayroll } from "@/features/payroll/mock-data";
+import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
+import { EmployeeSelectorHeader } from "@/features/payroll/components/employee-selector-header";
+import { PayProfilesTab } from "@/features/payroll/components/pay-profiles-tab";
+import { PayrollRunsTab } from "@/features/payroll/components/payroll-runs-tab";
+import { MyPayslipsView } from "@/features/payroll/components/my-payslips-view";
+import { AlertTriangle, FileText, PlayCircle, UserCog, Wallet } from "lucide-react";
+
+type PayrollTab = "profiles" | "runs" | "my_payslips";
+
+export default function PayrollPage() {
+  return (
+    <AppShell>
+      <React.Suspense
+        fallback={
+          <div className="max-w-7xl mx-auto space-y-5">
+            <div className="h-10 w-60 rounded-xl bg-card-subtle animate-pulse" />
+            <div className="h-44 rounded-2xl bg-card-subtle animate-pulse" />
+          </div>
+        }
+      >
+        <PayrollWorkspace />
+      </React.Suspense>
+    </AppShell>
+  );
+}
+
+function findScrollableAncestor(node: HTMLElement | null): HTMLElement | null {
+  let current = node?.parentElement || null;
+  while (current) {
+    const style = window.getComputedStyle(current);
+    const overflowY = style.overflowY;
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      current.scrollHeight > current.clientHeight
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return (document.scrollingElement as HTMLElement | null) || document.documentElement;
+}
+
+function PayrollWorkspace() {
+  const searchParams = useSearchParams();
+  const { userRole, isLoaded } = useAppSession();
+  const isAdminOrHr = canManagePayroll(userRole);
+  const workspaceRef = React.useRef<HTMLDivElement | null>(null);
+  const pendingScrollRef = React.useRef<{
+    container: HTMLElement | null;
+    top: number;
+    winX: number;
+    winY: number;
+  } | null>(null);
+
+  const tabParam = searchParams.get("tab");
+  const empParam = searchParams.get("employee_id");
+
+  const [activeTab, setActiveTab] = React.useState<PayrollTab>(() => {
+    if (tabParam === "profiles" || tabParam === "runs" || tabParam === "my_payslips") {
+      return tabParam;
+    }
+    return isAdminOrHr ? "runs" : "my_payslips";
+  });
+
+  const handleTabChange = React.useCallback(
+    (nextTab: PayrollTab) => {
+      if (nextTab === activeTab) return;
+      if (typeof window !== "undefined") {
+        const container = findScrollableAncestor(workspaceRef.current);
+        pendingScrollRef.current = {
+          container,
+          top: container ? container.scrollTop : 0,
+          winX: window.scrollX,
+          winY: window.scrollY,
+        };
+      }
+      setActiveTab(nextTab);
+    },
+    [activeTab]
+  );
+
+  React.useLayoutEffect(() => {
+    const snap = pendingScrollRef.current;
+    if (!snap) return;
+    pendingScrollRef.current = null;
+
+    const restore = () => {
+      if (snap.container && snap.container.scrollTop !== snap.top) {
+        snap.container.scrollTop = snap.top;
+      }
+      if (window.scrollX !== snap.winX || window.scrollY !== snap.winY) {
+        window.scrollTo({ top: snap.winY, left: snap.winX, behavior: "auto" });
+      }
+    };
+
+    restore();
+    const rafId = window.requestAnimationFrame(restore);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeTab]);
+
+  const [employees, setEmployees] = React.useState<DirectoryPayrollEmployee[]>([]);
+  const [selectedEmployeeId, setSelectedEmployeeId] = React.useState<string>("");
+  const [dirLoading, setDirLoading] = React.useState<boolean>(false);
+  const [migrationPending, setMigrationPending] = React.useState<boolean>(false);
+  const [directoryError, setDirectoryError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!isLoaded) return;
+    if (!isAdminOrHr) {
+      setActiveTab("my_payslips");
+    } else if (tabParam === "profiles" || tabParam === "runs" || tabParam === "my_payslips") {
+      setActiveTab(tabParam);
+    }
+  }, [isLoaded, isAdminOrHr, tabParam]);
+
+  const loadDirectory = React.useCallback(async () => {
+    if (!isLoaded || !isAdminOrHr) return;
+
+    setDirLoading(true);
+    setDirectoryError(null);
+    try {
+      const res = await fetch("/api/payroll/directory", { cache: "no-store" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setEmployees([]);
+        setDirectoryError(data?.error || "Failed to load live payroll directory.");
+        return;
+      }
+
+      setMigrationPending(Boolean(data?.migrationPending));
+      const list: DirectoryPayrollEmployee[] = Array.isArray(data?.employees)
+        ? data.employees
+        : [];
+      setEmployees(list);
+
+      if (empParam && list.some((e) => e.employeeId === empParam)) {
+        setSelectedEmployeeId(empParam);
+      } else {
+        setSelectedEmployeeId((prev) =>
+          prev && list.some((e) => e.employeeId === prev)
+            ? prev
+            : list[0]?.employeeId || ""
+        );
+      }
+    } catch {
+      setEmployees([]);
+      setDirectoryError("Network error while loading live payroll directory.");
+    } finally {
+      setDirLoading(false);
+    }
+  }, [isLoaded, isAdminOrHr, empParam]);
+
+  React.useEffect(() => {
+    loadDirectory();
+  }, [loadDirectory]);
+
+  const selectedEmployee = React.useMemo(
+    () => employees.find((e) => e.employeeId === selectedEmployeeId) || employees[0] || null,
+    [employees, selectedEmployeeId]
+  );
+
+  if (!isLoaded) {
+    return (
+      <div className="max-w-7xl mx-auto space-y-5 min-h-[780px]">
+        <div className="h-10 w-60 rounded-xl bg-card-subtle animate-pulse" />
+        <div className="h-24 rounded-2xl bg-card-subtle animate-pulse" />
+        <div className="h-96 rounded-2xl bg-card-subtle animate-pulse" />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={workspaceRef}
+      style={{ scrollbarGutter: "stable" }}
+      className="max-w-7xl mx-auto space-y-5 [overflow-anchor:none]"
+    >
+      {/* Page Header */}
+      <section className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-brand-purple/10 text-brand-purple flex items-center justify-center shrink-0 border border-brand-purple/15">
+            <Wallet className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-text-primary">
+              Payroll &amp; Payslips
+            </h1>
+            <p className="text-xs text-text-secondary mt-0.5 leading-relaxed">
+              {isAdminOrHr
+                ? "Select an employee account to configure salary, payout method, and run automated payroll."
+                : "Review your published monthly payslips, masked payout destination, and payment alerts."}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="px-3 py-1.5 rounded-full bg-card-subtle border border-border-light text-[11px] font-bold text-text-primary capitalize">
+            {userRole.replace("_", " ")}
+          </span>
+        </div>
+      </section>
+
+      {migrationPending && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2.5 text-xs text-amber-900">
+          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <span>
+            <strong>Database Migration Pending:</strong> Live Supabase payroll tables have not been
+            applied yet. Run the payroll migrations in{" "}
+            <code className="font-mono">supabase/migrations</code> to persist salary profiles,
+            payroll runs, and payouts.
+          </span>
+        </div>
+      )}
+
+      {directoryError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-xs text-rose-900">
+          <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+          <span>{directoryError}</span>
+        </div>
+      )}
+
+      {/* Role-Aware Tab Bar */}
+      <nav
+        aria-label="Payroll sections"
+        className="flex items-center gap-2 overflow-x-auto pb-3 border-b border-border-light/70"
+      >
+        {isAdminOrHr && (
+          <>
+            <button
+              type="button"
+              onClick={() => handleTabChange("profiles")}
+              className={cn(
+                "px-4 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0",
+                activeTab === "profiles"
+                  ? "bg-brand-purple text-white shadow-sm"
+                  : "text-text-secondary hover:text-text-primary bg-card-subtle hover:bg-card border border-border-light"
+              )}
+            >
+              <UserCog className="w-3.5 h-3.5" />
+              <span>Salary &amp; Payout</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleTabChange("runs")}
+              className={cn(
+                "px-4 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0",
+                activeTab === "runs"
+                  ? "bg-brand-purple text-white shadow-sm"
+                  : "text-text-secondary hover:text-text-primary bg-card-subtle hover:bg-card border border-border-light"
+              )}
+            >
+              <PlayCircle className="w-3.5 h-3.5" />
+              <span>Period Calculation &amp; Apply</span>
+            </button>
+          </>
+        )}
+
+        <button
+          type="button"
+          onClick={() => handleTabChange("my_payslips")}
+          className={cn(
+            "px-4 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0",
+            activeTab === "my_payslips"
+              ? "bg-brand-purple text-white shadow-sm"
+              : "text-text-secondary hover:text-text-primary bg-card-subtle hover:bg-card border border-border-light"
+          )}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>My Payslips</span>
+        </button>
+      </nav>
+
+      {/* Shared Employee Selector Header for Admin/HR */}
+      {isAdminOrHr && activeTab !== "my_payslips" && (
+        <EmployeeSelectorHeader
+          employees={employees}
+          selectedEmployeeId={selectedEmployeeId}
+          onSelectEmployee={setSelectedEmployeeId}
+        />
+      )}
+
+      {/* Tab Content (mounted and toggled via hidden to prevent unmount/height-collapse jumps) */}
+      <div className="min-h-[760px] [overflow-anchor:none]">
+        {isAdminOrHr && (
+          <>
+            <div
+              className={activeTab === "profiles" ? "block" : "hidden"}
+              aria-hidden={activeTab !== "profiles"}
+            >
+              {dirLoading && !selectedEmployee ? (
+                <div className="h-[520px] rounded-2xl bg-card-subtle animate-pulse" />
+              ) : selectedEmployee ? (
+                <PayProfilesTab
+                  employee={selectedEmployee}
+                  onProfileSaved={loadDirectory}
+                />
+              ) : (
+                <div className="rounded-2xl bg-card border border-border-light shadow-sm p-8 text-center text-xs text-text-secondary">
+                  No active employees available in Supabase for payroll configuration.
+                </div>
+              )}
+            </div>
+
+            <div
+              className={activeTab === "runs" ? "block" : "hidden"}
+              aria-hidden={activeTab !== "runs"}
+            >
+              {dirLoading && !selectedEmployee ? (
+                <div className="h-[640px] rounded-2xl bg-card-subtle animate-pulse" />
+              ) : selectedEmployee ? (
+                <PayrollRunsTab
+                  employee={selectedEmployee}
+                  onNavigateToProfile={() => handleTabChange("profiles")}
+                />
+              ) : (
+                <div className="rounded-2xl bg-card border border-border-light shadow-sm p-8 text-center text-xs text-text-secondary">
+                  No active employees available in Supabase to calculate payroll runs.
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        <div
+          className={activeTab === "my_payslips" ? "block" : "hidden"}
+          aria-hidden={activeTab !== "my_payslips"}
+        >
+          <MyPayslipsView />
+        </div>
+      </div>
+    </div>
+  );
+}

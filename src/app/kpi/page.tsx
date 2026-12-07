@@ -195,7 +195,10 @@ function KpiContent() {
 
       const res = await fetch(`/api/kpi?${params.toString()}`);
       if (!res.ok) {
-        if (res.status === 403) toast.error("Access denied to target employee KPI");
+        if (res.status === 403) {
+          const errBody = await res.json().catch(() => null);
+          toast.error(errBody?.error || "Access denied to target employee KPI");
+        }
         return null;
       }
       return res.json();

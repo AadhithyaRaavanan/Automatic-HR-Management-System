@@ -1,0 +1,454 @@
+import "server-only";
+
+import { resolvePayrollMonthCalendar } from "@/features/payroll/engine/calendar";
+import type {
+  PayrollAttendanceDayInput,
+  PayrollCalculationInput,
+  PayrollEmployeeInput,
+  PayrollException,
+  PayrollHolidayInput,
+  PayrollLeaveBalanceInput,
+  PayrollLeaveRequestInput,
+  PayrollPolicyConfig,
+  PayrollRegularizationInput,
+  PayrollSalaryProfileInput,
+} from "@/features/payroll/engine/types";
+import { normalizeLeaveCategoryCode } from "@/features/leave/zenxea-leave-engine";
+import {
+  NetBankingRailType,
+  PaymentMethodType,
+  isSupportedNetBankingRail,
+  isSupportedPaymentMethod,
+  maskBankAccount,
+  maskPayoutLinkContact,
+  maskUpiId,
+} from "@/features/payroll/mock-data";
+
+export interface PayrollActionableException extends PayrollException {
+  sourceHref: string;
+  sourceLabel: string;
+}
+
+export interface DirectoryPayrollEmployee {
+  employeeId: string;
+  fullName: string;
+  email: string;
+  department: string;
+  designation: string;
+  joinedOn: string;
+  status: string;
+  profile: {
+    id: string | null;
+    monthlySalary: number;
+    paymentMethod: PaymentMethodType;
+    netBankingRail?: NetBankingRailType;
+    upiId: string;
+    upiIdMasked: string;
+    bankName: string;
+    accountHolder: string;
+    maskedAccount: string;
+    ifsc: string;
+    payoutLinkEmail?: string;
+    payoutLinkPhone?: string;
+    payoutLinkContactMasked?: string;
+    updatedAt: string;
+  };
+}
+
+export function isMissingPayrollTableError(error: unknown): boolean {
+  const err = error as { code?: string; message?: string } | null;
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "");
+  return (
+    code === "PGRST205" ||
+    code === "42P01" ||
+    /could not find the table|relation .* does not exist|schema cache/i.test(msg)
+  );
+}
+
+export async function loadActivePayrollPolicy(
+  db: any,
+  organizationId: string
+): Promise<Partial<PayrollPolicyConfig>> {
+  try {
+    const { data, error } = await db
+      .from("payroll_policies")
+      .select("policy_version, divisor_mode, rounding_mode, timezone, weekly_off_days")
+      .eq("organization_id", organizationId)
+      .eq("is_active", true)
+      .order("effective_from", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) return {};
+    return {
+      policyVersion: data.policy_version,
+      divisorMode: data.divisor_mode,
+      roundingMode: data.rounding_mode,
+      timezone: data.timezone,
+      weeklyOffDays: Array.isArray(data.weekly_off_days) ? data.weekly_off_days : [0],
+    };
+  } catch {
+    return {};
+  }
+}
+
+export async function listOrgPayrollDirectory(
+  db: any,
+  organizationId: string
+): Promise<{
+  employees: DirectoryPayrollEmployee[];
+  migrationPending: boolean;
+}> {
+  const { data: empRows, error: empErr } = await db
+    .from("employees")
+    .select(
+      "id, full_name, email, joined_on, status, departments:department_id(name), job_titles:job_title_id(title)"
+    )
+    .eq("organization_id", organizationId)
+    .eq("status", "active")
+    .order("full_name", { ascending: true });
+
+  if (empErr) {
+    throw new Error(empErr.message || "Failed to load organization employees.");
+  }
+
+  let profileRows: any[] = [];
+  let migrationPending = false;
+  try {
+    const profRes = await db
+      .from("payroll_profiles")
+      .select("*")
+      .eq("organization_id", organizationId);
+    if (profRes.error) {
+      if (isMissingPayrollTableError(profRes.error)) {
+        migrationPending = true;
+      }
+    } else if (Array.isArray(profRes.data)) {
+      profileRows = profRes.data;
+    }
+  } catch {
+    migrationPending = true;
+  }
+
+  const profileByEmpId = new Map<string, any>();
+  for (const p of profileRows) {
+    profileByEmpId.set(p.employee_id, p);
+  }
+
+  const employees: DirectoryPayrollEmployee[] = (empRows || []).map((e: any) => {
+    const prof = profileByEmpId.get(e.id);
+    const paymentMethod: PaymentMethodType = isSupportedPaymentMethod(prof?.payment_method)
+      ? prof.payment_method
+      : "upi";
+    const netBankingRail: NetBankingRailType = isSupportedNetBankingRail(prof?.net_banking_rail)
+      ? prof.net_banking_rail
+      : "IMPS";
+    const rawUpi = String(prof?.upi_id || "");
+    const rawMaskedAcct = String(prof?.masked_account || "");
+    const payoutLinkEmail = String(prof?.payout_link_email || e.email || "");
+    const payoutLinkPhone = String(prof?.payout_link_phone || "");
+    const payoutLinkContactMasked =
+      prof?.payout_link_contact_masked ||
+      maskPayoutLinkContact({ email: payoutLinkEmail, phone: payoutLinkPhone });
+
+    return {
+      employeeId: e.id,
+      fullName: e.full_name || e.email || "Employee",
+      email: e.email || "",
+      department: e.departments?.name || "General",
+      designation: e.job_titles?.title || "Team Member",
+      joinedOn: e.joined_on || "2026-01-01",
+      status: e.status || "active",
+      profile: {
+        id: prof?.id || null,
+        monthlySalary: Number(prof?.monthly_salary || 0),
+        paymentMethod,
+        netBankingRail,
+        upiId: rawUpi,
+        upiIdMasked: prof?.upi_id_masked || (rawUpi ? maskUpiId(rawUpi) : ""),
+        bankName: String(prof?.bank_name || ""),
+        accountHolder: String(prof?.account_holder || e.full_name || ""),
+        maskedAccount: rawMaskedAcct ? maskBankAccount(rawMaskedAcct) : "",
+        ifsc: String(prof?.ifsc_code || ""),
+        payoutLinkEmail,
+        payoutLinkPhone,
+        payoutLinkContactMasked,
+        updatedAt: prof?.updated_at ? String(prof.updated_at).slice(0, 10) : "Not configured",
+      },
+    };
+  });
+
+  return { employees, migrationPending };
+}
+
+export async function loadEmployeePayrollInput(params: {
+  db: any;
+  organizationId: string;
+  employeeId: string;
+  monthKey: string;
+}): Promise<{
+  input: PayrollCalculationInput;
+  paymentMethod: PaymentMethodType | null;
+  maskedPaymentDestination: string | null;
+}> {
+  const { db, organizationId, employeeId, monthKey } = params;
+
+  const { data: empRow, error: empErr } = await db
+    .from("employees")
+    .select("id, full_name, email, joined_on, status, timezone")
+    .eq("id", employeeId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+
+  if (empErr || !empRow) {
+    throw new Error("Target employee not found in this organization.");
+  }
+
+  const employee: PayrollEmployeeInput = {
+    id: empRow.id,
+    full_name: empRow.full_name,
+    email: empRow.email,
+    joined_on: empRow.joined_on,
+    status: empRow.status,
+    timezone: empRow.timezone,
+  };
+
+  const policy = await loadActivePayrollPolicy(db, organizationId);
+
+  // Determine exact calendar window for DB range queries
+  const tempCal = resolvePayrollMonthCalendar({
+    monthKey,
+    employee,
+    holidays: [],
+    policy,
+  });
+
+  // Load salary profile
+  let salaryProfile: PayrollSalaryProfileInput | null = null;
+  let paymentMethod: PaymentMethodType | null = null;
+  let maskedPaymentDestination: string | null = null;
+
+  try {
+    const { data: profRow } = await db
+      .from("payroll_profiles")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .eq("employee_id", employeeId)
+      .maybeSingle();
+
+    if (profRow) {
+      salaryProfile = {
+        id: profRow.id,
+        employee_id: profRow.employee_id,
+        monthly_salary: Number(profRow.monthly_salary || 0),
+        earnings: Array.isArray(profRow.earnings_components)
+          ? profRow.earnings_components
+          : [],
+        fixed_deductions: Array.isArray(profRow.fixed_deductions)
+          ? profRow.fixed_deductions
+          : [],
+        effective_from: profRow.effective_from,
+        effective_to: profRow.effective_to,
+      };
+      paymentMethod = isSupportedPaymentMethod(profRow.payment_method)
+        ? profRow.payment_method
+        : "upi";
+      const rail: NetBankingRailType = isSupportedNetBankingRail(profRow.net_banking_rail)
+        ? profRow.net_banking_rail
+        : "IMPS";
+      if (paymentMethod === "upi") {
+        maskedPaymentDestination = profRow.upi_id_masked || (profRow.upi_id ? maskUpiId(profRow.upi_id) : null);
+      } else if (paymentMethod === "payout_link") {
+        const contactMasked =
+          profRow.payout_link_contact_masked ||
+          maskPayoutLinkContact({
+            email: profRow.payout_link_email || empRow.email,
+            phone: profRow.payout_link_phone,
+          });
+        maskedPaymentDestination = `Automated Payout Link (${contactMasked})`;
+      } else {
+        maskedPaymentDestination = `Net Banking · ${rail} (${profRow.bank_name || "Bank"} • ${maskBankAccount(profRow.masked_account || profRow.account_number_last4 || "")})`;
+      }
+    }
+  } catch {}
+
+  // Load attendance days for the month
+  const { data: attRows } = await db
+    .from("attendance_days")
+    .select("work_date, status, total_minutes, locked")
+    .eq("organization_id", organizationId)
+    .eq("employee_id", employeeId)
+    .gte("work_date", tempCal.monthStart)
+    .lte("work_date", tempCal.monthEnd);
+
+  const attendanceDays: PayrollAttendanceDayInput[] = (attRows || []).map((a: any) => ({
+    id: `${employeeId}:${a.work_date}`,
+    work_date: a.work_date,
+    status: a.status,
+    total_minutes: Number(a.total_minutes || 0),
+    locked: Boolean(a.locked),
+  }));
+
+  // Load regularization requests overlapping month
+  const { data: regRows } = await db
+    .from("regularization_requests")
+    .select("id, work_date, status, requested_in, requested_out")
+    .eq("organization_id", organizationId)
+    .eq("employee_id", employeeId)
+    .gte("work_date", tempCal.monthStart)
+    .lte("work_date", tempCal.monthEnd);
+
+  const regularizations: PayrollRegularizationInput[] = (regRows || []).map((r: any) => ({
+    id: r.id,
+    work_date: r.work_date,
+    status: r.status,
+    resolved_status: "present",
+  }));
+
+  // Load leave requests overlapping month
+  const { data: leaveReqRows } = await db
+    .from("leave_requests")
+    .select(
+      "id, start_date, end_date, day_part, total_days, status, leave_types:leave_type_id(code, is_paid)"
+    )
+    .eq("organization_id", organizationId)
+    .eq("employee_id", employeeId)
+    .lte("start_date", tempCal.monthEnd)
+    .gte("end_date", tempCal.monthStart);
+
+  const leaveRequests: PayrollLeaveRequestInput[] = (leaveReqRows || []).map((lr: any) => ({
+    id: lr.id,
+    leave_type_code: lr.leave_types?.code || "LEAVE",
+    is_paid: lr.leave_types?.is_paid ?? true,
+    start_date: lr.start_date,
+    end_date: lr.end_date,
+    day_part: lr.day_part || "full",
+    total_days: Number(lr.total_days || 0),
+    status: lr.status,
+  }));
+
+  // Load authoritative leave balances (active period covering month)
+  const { data: balRows } = await db
+    .from("leave_balances")
+    .select(
+      "id, allocated, used, carried_forward, adjusted, period_start, period_end, leave_types:leave_type_id(code)"
+    )
+    .eq("organization_id", organizationId)
+    .eq("employee_id", employeeId)
+    .lte("period_start", tempCal.monthEnd)
+    .gte("period_end", tempCal.monthStart);
+
+  // Compute approved leave days in this month per category so we derive prior_used_before_month
+  // cleanly without double-counting current-month approved leaves already stored in leave_balances.used.
+  const currentMonthApprovedByCat = new Map<string, number>();
+  for (const lr of leaveRequests) {
+    if (String(lr.status).toLowerCase() !== "approved") continue;
+    const cat = normalizeLeaveCategoryCode(lr.leave_type_code);
+    currentMonthApprovedByCat.set(
+      cat,
+      (currentMonthApprovedByCat.get(cat) || 0) + (lr.total_days || 0)
+    );
+  }
+
+  const leaveBalances: PayrollLeaveBalanceInput[] = (balRows || []).map((b: any) => {
+    const code = normalizeLeaveCategoryCode(b.leave_types?.code);
+    const totalUsed = Number(b.used || 0);
+    const inMonthApproved = currentMonthApprovedByCat.get(code) || 0;
+    return {
+      id: b.id,
+      leave_type_code: code,
+      allocated: Number(b.allocated || 0),
+      used: totalUsed,
+      carried_forward: Number(b.carried_forward || 0),
+      adjusted: Number(b.adjusted || 0),
+      prior_used_before_month: Math.max(0, totalUsed - inMonthApproved),
+    };
+  });
+
+  // Load holidays + company days off
+  const [{ data: holRows }, { data: dayOffRows }] = await Promise.all([
+    db
+      .from("holidays")
+      .select("id, date, name, is_active")
+      .eq("organization_id", organizationId)
+      .eq("is_active", true)
+      .gte("date", tempCal.monthStart)
+      .lte("date", tempCal.monthEnd),
+    db
+      .from("company_days_off")
+      .select("id, date, title")
+      .eq("organization_id", organizationId)
+      .gte("date", tempCal.monthStart)
+      .lte("date", tempCal.monthEnd),
+  ]);
+
+  const holidays: PayrollHolidayInput[] = [
+    ...(holRows || []).map((h: any) => ({
+      id: h.id,
+      date: h.date,
+      name: h.name,
+      is_active: h.is_active !== false,
+      is_paid: true,
+    })),
+    ...(dayOffRows || []).map((d: any) => ({
+      id: d.id,
+      date: d.date,
+      name: d.title,
+      is_active: true,
+      is_paid: true,
+    })),
+  ];
+
+  return {
+    input: {
+      monthKey,
+      employee,
+      salaryProfile,
+      attendanceDays,
+      regularizations,
+      leaveRequests,
+      leaveBalances,
+      holidays,
+      policy,
+    },
+    paymentMethod,
+    maskedPaymentDestination,
+  };
+}
+
+export function enrichPayrollExceptions(
+  exceptions: PayrollException[],
+  monthKey: string,
+  employeeId: string
+): PayrollActionableException[] {
+  return exceptions.map((exc) => {
+    if (exc.code === "MISSING_SALARY_PROFILE") {
+      return {
+        ...exc,
+        sourceHref: `/payroll?tab=profiles&employee_id=${encodeURIComponent(employeeId)}`,
+        sourceLabel: "Configure Salary Profile",
+      };
+    }
+    if (exc.code === "PENDING_LEAVE" || exc.code === "CONFLICTING_LEAVE") {
+      return {
+        ...exc,
+        sourceHref: `/hr/leave?employee_id=${encodeURIComponent(employeeId)}`,
+        sourceLabel: "Review Leave Request",
+      };
+    }
+    if (exc.code === "MISSING_ATTENDANCE" || exc.code === "CONFLICTING_ATTENDANCE") {
+      const dateParam = exc.date ? `&date=${encodeURIComponent(exc.date)}` : "";
+      return {
+        ...exc,
+        sourceHref: `/attendance?employee_id=${encodeURIComponent(employeeId)}${dateParam}`,
+        sourceLabel: "Fix Attendance Record",
+      };
+    }
+    return {
+      ...exc,
+      sourceHref: `/payroll?month=${encodeURIComponent(monthKey)}`,
+      sourceLabel: "Review Payroll Policy",
+    };
+  });
+}
