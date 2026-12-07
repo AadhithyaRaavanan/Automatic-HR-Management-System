@@ -209,7 +209,7 @@ function PayrollWorkspace() {
             <p className="text-xs text-text-secondary mt-0.5 leading-relaxed">
               {isAdminOrHr
                 ? "Select an employee to review monthly salary, days worked, and calculate current payroll."
-                : "Review your published monthly payslips, masked payout destination, and payment alerts."}
+                : "Review your published monthly payslips, earnings breakdown, and payment alerts."}
             </p>
           </div>
         </div>

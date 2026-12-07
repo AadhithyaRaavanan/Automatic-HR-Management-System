@@ -3,25 +3,20 @@
 import * as React from "react";
 import {
   Bell,
-  Building2,
   CalendarCheck,
   CheckCircle2,
   Clock,
   Download,
   FileText,
-  Link2,
   Lock,
-  Smartphone,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Modal } from "@/components/ui/modal";
 import {
-  PaymentMethodType,
   PayrollRunStatus,
   formatInr,
   formatMonthKeyLabel,
-  formatPaymentMethodLabel,
   formatPayrollDate,
   formatPayrollDateLong,
 } from "@/features/payroll/mock-data";
@@ -41,7 +36,7 @@ interface SanitizedPublishedPayslip {
   gross_pay: number;
   total_deductions: number;
   net_pay: number;
-  payment_method: PaymentMethodType | null;
+  payment_method: string | null;
   masked_payment_destination: string;
   payout_reference: string | null;
   paid_at: string | null;
@@ -216,7 +211,6 @@ export function MyPayslipsView() {
             const payoutDateShort = formatPayrollDate(payoutIso);
             const payoutDateLong = formatPayrollDateLong(payoutIso);
             const isPaid = currentPayslip.status === "PAID";
-            const methodLabel = formatPaymentMethodLabel(currentPayslip.payment_method);
 
             return (
               <>
@@ -246,17 +240,15 @@ export function MyPayslipsView() {
                       </p>
                       <p className="text-sm sm:text-base font-extrabold text-text-primary mt-0.5 tabular-nums">
                         {isPaid
-                          ? `Paid ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort} via ${methodLabel}${
+                          ? `Paid ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort}${
                               currentPayslip.payout_reference
                                 ? ` (Ref: ${currentPayslip.payout_reference})`
                                 : ""
                             }`
-                          : `You will receive ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort} via ${methodLabel}`}
+                          : `You will receive ${formatInr(currentPayslip.net_pay)} on ${payoutDateShort}`}
                       </p>
                       <p className="text-xs text-text-secondary mt-0.5">
-                        {isPaid
-                          ? `Settled on ${payoutDateLong} · Paid via ${methodLabel}`
-                          : `Scheduled for ${payoutDateLong} · Paid via ${methodLabel}`}
+                        {isPaid ? `Settled on ${payoutDateLong}` : `Scheduled for ${payoutDateLong}`}
                       </p>
                     </div>
                   </div>
@@ -322,7 +314,7 @@ export function MyPayslipsView() {
             );
           })()}
 
-          {/* Breakdown + Masked Applied Payment Method */}
+          {/* Breakdown + Payout Receipt */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div className="lg:col-span-7 rounded-2xl bg-card border border-border-light shadow-sm p-5 space-y-4">
               <div className="flex items-center gap-2 border-b border-border-light pb-3">
@@ -423,13 +415,6 @@ export function MyPayslipsView() {
                     -{formatInr(currentPayslip.total_deductions)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between py-2 border-b border-border-light/60">
-                  <span className="text-text-secondary">Payment Method</span>
-                  <span className="font-bold text-text-primary">
-                    {currentPayslip.status === "PAID" ? "Paid via" : "Scheduled via"}{" "}
-                    {formatPaymentMethodLabel(currentPayslip.payment_method)}
-                  </span>
-                </div>
                 <div className="flex items-center justify-between pt-2">
                   <span className="text-sm font-extrabold text-text-primary">Net Payable</span>
                   <span className="text-base font-extrabold text-brand-purple tabular-nums">
@@ -439,46 +424,21 @@ export function MyPayslipsView() {
               </div>
             </div>
 
-            {/* Payment Method & Payout Receipt Details */}
+            {/* Payout Receipt Details */}
             <div className="lg:col-span-5 rounded-2xl bg-card border border-border-light shadow-sm p-5 space-y-4">
               <div className="flex items-center gap-2 border-b border-border-light pb-3">
-                {currentPayslip.payment_method === "net_banking" ? (
-                  <Building2 className="w-4 h-4 text-blue-600" />
-                ) : currentPayslip.payment_method === "payout_link" ? (
-                  <Link2 className="w-4 h-4 text-brand-purple" />
-                ) : (
-                  <Smartphone className="w-4 h-4 text-emerald-600" />
-                )}
+                <FileText className="w-4 h-4 text-brand-purple" />
                 <h3 className="text-sm font-extrabold text-text-primary">
-                  Payment Method &amp; Receipt
+                  Payout Receipt
                 </h3>
               </div>
 
               <div className="p-4 rounded-xl bg-card-subtle/80 border border-border-light space-y-2.5 text-xs">
-                <span
-                  className={cn(
-                    "inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border",
-                    currentPayslip.payment_method === "net_banking"
-                      ? "bg-blue-50 text-blue-700 border-blue-200"
-                      : currentPayslip.payment_method === "payout_link"
-                      ? "bg-violet-50 text-brand-purple border-brand-purple/25"
-                      : "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  )}
-                >
-                  {formatPaymentMethodLabel(currentPayslip.payment_method)}
-                </span>
                 <div>
-                  <p className="text-[11px] text-text-secondary">Payout Mode</p>
-                  <p className="text-sm font-extrabold text-text-primary mt-0.5">
-                    {currentPayslip.status === "PAID" ? "Paid via" : "Scheduled via"}{" "}
-                    {formatPaymentMethodLabel(currentPayslip.payment_method)}
-                  </p>
-                </div>
-                <div className="pt-1 border-t border-border-light/70">
                   <p className="text-[11px] text-text-secondary">
                     {currentPayslip.status === "PAID" ? "Confirmed Paid Date" : "Expected Payout Date"}
                   </p>
-                  <p className="font-bold text-text-primary tabular-nums">
+                  <p className="font-bold text-text-primary tabular-nums mt-0.5">
                     {formatPayrollDateLong(
                       currentPayslip.status === "PAID" && currentPayslip.paid_at
                         ? currentPayslip.paid_at.slice(0, 10)

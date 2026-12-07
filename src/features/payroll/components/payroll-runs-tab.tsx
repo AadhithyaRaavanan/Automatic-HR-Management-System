@@ -26,7 +26,6 @@ import {
   PayrollRunStatus,
   formatInr,
   formatMonthKeyLabel,
-  formatPaymentMethodLabel,
   formatPayrollDate,
   formatPayrollDateLong,
 } from "@/features/payroll/mock-data";
@@ -415,11 +414,6 @@ export function PayrollRunsTab({
     }
   };
 
-  const paymentMethodLabel = formatPaymentMethodLabel(
-    run?.payment_method || employee.profile.paymentMethod
-  );
-  const paymentSummaryLabel = paymentMethodLabel;
-
   const payoutScheduleDate =
     currentStatus === "PAID" && run?.paid_at
       ? run.paid_at.slice(0, 10)
@@ -454,7 +448,7 @@ export function PayrollRunsTab({
             </div>
             <p className="text-xs text-text-secondary mt-0.5 tabular-nums">
               Base {formatInr(employee.profile.monthlySalary)}/mo ·{" "}
-              {activeCalc ? `${formatInr(activeCalc.dailyRate)}/day` : "—"} · {paymentSummaryLabel}
+              {activeCalc ? `${formatInr(activeCalc.dailyRate)}/day` : "—"}
             </p>
           </div>
 
@@ -679,8 +673,8 @@ export function PayrollRunsTab({
                 </p>
                 <p className="text-[11px] text-text-secondary">
                   {currentStatus === "PAID"
-                    ? `Confirmed settlement on ${payoutDateLong} via ${paymentSummaryLabel}${run?.payout_reference ? ` (Ref: ${run.payout_reference})` : ""}`
-                    : `Expected settlement on ${payoutDateLong} via ${paymentSummaryLabel}`}
+                    ? `Confirmed settlement on ${payoutDateLong}${run?.payout_reference ? ` (Ref: ${run.payout_reference})` : ""}`
+                    : `Expected settlement on ${payoutDateLong}`}
                 </p>
               </div>
             </div>
@@ -928,8 +922,8 @@ export function PayrollRunsTab({
               </p>
               <p className="text-xs text-text-secondary leading-relaxed break-words">
                 {currentStatus === "PAID"
-                  ? `${formatInr(activeCalc.netPay)} paid via ${paymentSummaryLabel} on ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).${run?.payout_reference ? ` Ref: ${run.payout_reference}.` : ""}`
-                  : `${formatInr(activeCalc.netPay)} scheduled via ${paymentSummaryLabel} on ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).`}
+                  ? `${formatInr(activeCalc.netPay)} paid on ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).${run?.payout_reference ? ` Ref: ${run.payout_reference}.` : ""}`
+                  : `${formatInr(activeCalc.netPay)} scheduled for ${payoutDateShort} (Gross ${formatInr(activeCalc.grossPay)}, Deductions -${formatInr(activeCalc.totalDeductions)}).`}
               </p>
             </div>
           </div>
@@ -954,7 +948,7 @@ export function PayrollRunsTab({
                 Subject: Payslip &amp; Earnings Summary — {monthLabel}
               </p>
               <pre className="text-[11px] text-text-secondary whitespace-pre-wrap break-words font-sans leading-relaxed">
-                {`Hi ${employee.fullName.split(" ")[0]},\n\nHere is your earnings summary for ${monthLabel}:\n• Days Worked: ${activeCalc.actualWorkedDays}d (${activeCalc.payableWorkingDays}d payable)\n• Gross Pay Earned: ${formatInr(activeCalc.grossPay)}\n• Total Deductions: -${formatInr(activeCalc.totalDeductions)}\n• Net Payable: ${formatInr(activeCalc.netPay)}\n• Payment Method: ${currentStatus === "PAID" ? "Paid via" : "Paid/Scheduled via"} ${paymentSummaryLabel}\n• ${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${payoutDateLong}`}
+                {`Hi ${employee.fullName.split(" ")[0]},\n\nHere is your earnings summary for ${monthLabel}:\n• Days Worked: ${activeCalc.actualWorkedDays}d (${activeCalc.payableWorkingDays}d payable)\n• Gross Pay Earned: ${formatInr(activeCalc.grossPay)}\n• Total Deductions: -${formatInr(activeCalc.totalDeductions)}\n• Net Payable: ${formatInr(activeCalc.netPay)}\n• ${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${payoutDateLong}`}
               </pre>
             </div>
           </div>

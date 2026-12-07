@@ -3,7 +3,7 @@
 import * as React from "react";
 import { Check, ChevronDown, Search, UserCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatInr, formatPaymentMethodLabel } from "@/features/payroll/mock-data";
+import { formatInr } from "@/features/payroll/mock-data";
 import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
 
 interface EmployeeSelectorHeaderProps {
@@ -49,8 +49,7 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
         e.fullName.toLowerCase().includes(q) ||
         e.designation.toLowerCase().includes(q) ||
         e.employeeId.toLowerCase().includes(q) ||
-        e.department.toLowerCase().includes(q) ||
-        e.profile.upiIdMasked.toLowerCase().includes(q)
+        e.department.toLowerCase().includes(q)
     );
   }, [employees, query]);
 
@@ -73,9 +72,6 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
       </div>
     );
   }
-
-  const badgeLabel = formatPaymentMethodLabel(selected.profile.paymentMethod);
-  const maskedSummary = `Payout via ${badgeLabel}`;
 
   return (
     <div
@@ -108,18 +104,6 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
             <div className="flex items-center gap-2">
               <span className="text-xs font-extrabold text-text-primary truncate">
                 {selected.fullName}
-              </span>
-              <span
-                className={cn(
-                  "px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0",
-                  selected.profile.paymentMethod === "upi"
-                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                    : selected.profile.paymentMethod === "payout_link"
-                    ? "bg-violet-50 text-brand-purple border border-brand-purple/25"
-                    : "bg-blue-50 text-blue-700 border border-blue-200"
-                )}
-              >
-                {badgeLabel}
               </span>
             </div>
             <p className="text-[11px] text-text-secondary truncate mt-0.5 tabular-nums">
@@ -163,7 +147,6 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
             ) : (
               filtered.map((emp) => {
                 const isSelected = emp.employeeId === selected.employeeId;
-                const empBadge = formatPaymentMethodLabel(emp.profile.paymentMethod);
                 const empMasked =
                   emp.profile.monthlySalary > 0
                     ? `${formatInr(emp.profile.monthlySalary)}/mo`
@@ -191,18 +174,6 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
                         <span className="text-xs font-bold text-text-primary truncate">
                           {emp.fullName}
                         </span>
-                        <span
-                          className={cn(
-                            "px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0",
-                            emp.profile.paymentMethod === "upi"
-                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                              : emp.profile.paymentMethod === "payout_link"
-                              ? "bg-violet-50 text-brand-purple border border-brand-purple/25"
-                              : "bg-blue-50 text-blue-700 border border-blue-200"
-                          )}
-                        >
-                          {empBadge}
-                        </span>
                       </div>
                       <p className="text-[11px] text-text-secondary truncate">
                         {emp.designation} · {emp.department} · {empMasked}
@@ -215,7 +186,7 @@ export const EmployeeSelectorHeader = React.memo(function EmployeeSelectorHeader
             )}
           </div>
           <p className="text-[10px] text-text-secondary px-1">
-            Showing {filtered.length} active employee(s) · {maskedSummary}
+            Showing {filtered.length} active employee(s)
           </p>
         </div>
       )}
