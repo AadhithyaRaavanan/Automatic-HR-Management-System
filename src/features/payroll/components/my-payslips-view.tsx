@@ -24,6 +24,7 @@ import {
 } from "@/features/payroll/mock-data";
 import { downloadPayslipPdf } from "@/features/payroll/payslip-pdf";
 import { PayrollPeriodSelector } from "@/features/payroll/components/payroll-period-selector";
+import { PaymentProviderBadge } from "@/features/payroll/components/payment-provider-badge";
 
 interface SanitizedPublishedPayslip {
   id: string;
@@ -167,6 +168,7 @@ export function MyPayslipsView() {
                   runVersion: currentPayslip.run_version,
                   status: currentPayslip.status,
                   paymentMethod: currentPayslip.payment_method,
+                  maskedPaymentDestination: currentPayslip.masked_payment_destination,
                   payoutReference: verifiedProviderRef,
                   payoutDateIso:
                     currentPayslip.status === "PAID" && currentPayslip.paid_at
@@ -491,6 +493,17 @@ export function MyPayslipsView() {
 
               <div className="p-4 rounded-xl bg-card-subtle/80 border border-border-light space-y-2.5 text-xs">
                 <div>
+                  <p className="text-[11px] text-text-secondary mb-1.5">
+                    Payment Method
+                  </p>
+                  <PaymentProviderBadge
+                    paymentMethod={currentPayslip.payment_method}
+                    maskedDestination={currentPayslip.masked_payment_destination}
+                    payoutReference={verifiedProviderRef}
+                    status={currentPayslip.status}
+                  />
+                </div>
+                <div className="pt-2 border-t border-border-light/70">
                   <p className="text-[11px] text-text-secondary">
                     {currentPayslip.status === "PAID" ? "Confirmed Paid Date" : "Expected Payout Date"}
                   </p>

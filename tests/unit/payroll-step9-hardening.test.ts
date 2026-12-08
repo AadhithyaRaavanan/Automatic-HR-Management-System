@@ -140,13 +140,16 @@ import {
 import {
   computePayrollInputFingerprint,
   createPayrollRevision,
+  detectStalePayrollInputs,
   transitionPayrollRunStatus,
   upsertPayrollDraftSnapshot,
 } from "@/features/payroll/persistence";
 import {
   computePostPaymentRevisionDelta,
   getPayrollScheduleDisplay,
+  resolvePaymentProviderDisplay,
 } from "@/features/payroll/mock-data";
+import { buildPayslipPdfBytes } from "@/features/payroll/payslip-pdf";
 import {
   initiatePayrollPayout,
   reconcilePayrollPayout,
@@ -884,11 +887,15 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
       expect(initialDraft.data.net_pay).toBe(14250);
     }
 
-    // Step B: Salary profile updated to ₹35,000 -> Recalculate Draft -> ₹1,750 LOP -> ₹33,250 net pay
+    // Step B: Salary profile updated to ₹35,000 -> stale check flags mismatch -> Recalculate Draft -> ₹1,750 LOP -> ₹33,250 net pay
     const updatedInput = {
       ...initialInput,
       salaryProfile: { id: "prof-1", employee_id: "emp-recalc", monthly_salary: 35000 },
     };
+    const updatedFp = computePayrollInputFingerprint(updatedInput);
+    if (initialDraft.ok) {
+      expect(detectStalePayrollInputs(initialDraft.data, updatedFp).isStale).toBe(true);
+    }
     const updatedCalc = calculateEmployeePayroll(updatedInput);
     expect(updatedCalc.grossPay).toBe(35000);
     expect(updatedCalc.lopAmount).toBe(1750);
@@ -899,7 +906,7 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
       organizationId: "org-1",
       actorId: "admin-1",
       calculation: updatedCalc,
-      inputFingerprint: computePayrollInputFingerprint(updatedInput),
+      inputFingerprint: updatedFp,
     });
     expect(recalculatedDraft.ok).toBe(true);
     if (recalculatedDraft.ok) {
@@ -907,6 +914,78 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
       expect(recalculatedDraft.data.total_deductions).toBe(1750);
       expect(recalculatedDraft.data.net_pay).toBe(33250);
       expect(recalculatedDraft.data.calculation_breakdown.monthlySalary).toBe(35000);
+      expect(detectStalePayrollInputs(recalculatedDraft.data, updatedFp).isStale).toBe(false);
     }
+  });
+
+  it("6. Payslip receipt & PDF metadata resolves UPI app (Google Pay / Paytm / PhonePe) and Net Banking bank name with masked account fallback", () => {
+    const gpay = resolvePaymentProviderDisplay({
+      paymentMethod: "upi",
+      maskedDestination: "sh***@okicici",
+      status: "PAID",
+    });
+    expect(gpay.providerName).toBe("Google Pay");
+    expect(gpay.providerCode).toBe("GPay");
+    expect(gpay.methodLabel).toBe("Google Pay (UPI)");
+    expect(gpay.displayDestination).toBe("sh***@okicici");
+    expect(gpay.summaryText).toBe("Paid via Google Pay (UPI)");
+
+    const paytm = resolvePaymentProviderDisplay({
+      paymentMethod: "upi",
+      maskedDestination: "ra***@paytm",
+      status: "PAID",
+    });
+    expect(paytm.providerName).toBe("Paytm");
+    expect(paytm.methodLabel).toBe("Paytm (UPI)");
+
+    const genericUpi = resolvePaymentProviderDisplay({
+      paymentMethod: "upi",
+      maskedDestination: "UPI",
+      status: "PAID",
+    });
+    expect(genericUpi.providerName).toBeNull();
+    expect(genericUpi.methodLabel).toBe("UPI");
+    expect(genericUpi.displayDestination).toBeNull();
+    expect(genericUpi.summaryText).toBe("Paid via UPI");
+
+    const hdfc = resolvePaymentProviderDisplay({
+      paymentMethod: "net_banking",
+      maskedDestination: "NetBanking (HDFC Bank • ****4821)",
+      status: "PAID",
+    });
+    expect(hdfc.providerName).toBe("HDFC Bank");
+    expect(hdfc.providerCode).toBe("HDFC");
+    expect(hdfc.methodLabel).toBe("HDFC Bank (Net Banking)");
+    expect(hdfc.displayDestination).toContain("****4821");
+
+    const genericBank = resolvePaymentProviderDisplay({
+      paymentMethod: "net_banking",
+      maskedDestination: "Bank on file",
+      status: "PAID",
+    });
+    expect(genericBank.providerName).toBeNull();
+    expect(genericBank.methodLabel).toBe("NetBanking");
+
+    const pdfBytes = buildPayslipPdfBytes({
+      employeeName: "KPI Tasks Test Employee",
+      payrollMonth: "2026-11",
+      runVersion: 1,
+      status: "PAID",
+      paymentMethod: "upi",
+      maskedPaymentDestination: "sh***@okicici",
+      payoutReference: "432100009999",
+      payoutDateIso: "2026-12-05",
+      actualWorkedDays: 24,
+      paidLeaveDays: 1,
+      unpaidDays: 0,
+      payableWorkingDays: 30,
+      grossPay: 35000,
+      totalDeductions: 0,
+      netPay: 35000,
+    });
+    const pdfText = new TextDecoder().decode(pdfBytes);
+    expect(pdfText).toContain("Google Pay \\(UPI\\)");
+    expect(pdfText).toContain("sh***@okicici");
+    expect(pdfText).toContain("432100009999");
   });
 });

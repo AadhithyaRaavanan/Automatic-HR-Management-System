@@ -1,9 +1,9 @@
 import {
   PaymentMethodType,
   formatMonthKeyLabel,
-  formatPaymentMethodLabel,
   formatPayrollDate,
   getVerifiedProviderReference,
+  resolvePaymentProviderDisplay,
 } from "@/features/payroll/mock-data";
 
 export interface PayslipPdfInput {
@@ -12,6 +12,7 @@ export interface PayslipPdfInput {
   runVersion: number;
   status: string;
   paymentMethod?: PaymentMethodType | string | null;
+  maskedPaymentDestination?: string | null;
   payoutReference?: string | null;
   payoutDateIso?: string | null;
   actualWorkedDays: number;
@@ -48,20 +49,27 @@ interface PdfLine {
 
 export function buildPayslipPdfBytes(input: PayslipPdfInput): Uint8Array {
   const monthLabel = formatMonthKeyLabel(input.payrollMonth);
-  const methodLabel = formatPaymentMethodLabel(input.paymentMethod);
   const payoutDateText = formatPayrollDate(input.payoutDateIso);
   const isPaid = input.status === "PAID";
-  const paidAction = isPaid ? `Paid via ${methodLabel}` : `Processing via ${methodLabel}`;
   const verifiedRef = getVerifiedProviderReference({
     status: input.status,
     payoutReference: input.payoutReference,
   });
+  const providerDisplay = resolvePaymentProviderDisplay({
+    paymentMethod: input.paymentMethod,
+    maskedDestination: input.maskedPaymentDestination,
+    payoutReference: verifiedRef || input.payoutReference,
+    status: input.status,
+  });
+  const paidAction = providerDisplay.displayDestination
+    ? `${providerDisplay.summaryText} (${providerDisplay.displayDestination})`
+    : providerDisplay.summaryText;
 
   const lines: PdfLine[] = [
     { text: "ZEN XEA - MONTHLY PAYSLIP RECEIPT", bold: true, size: 16, gapAfter: 8 },
     { text: `Pay Period: ${monthLabel}   |   Revision: v${input.runVersion}   |   Status: ${input.status}`, size: 10, gapAfter: 14 },
     { text: `Employee Name: ${input.employeeName}`, bold: true, size: 11, gapAfter: 6 },
-    { text: `Payment Method: ${paidAction}`, bold: true, size: 11, gapAfter: 6 },
+    { text: `Payment Method: [${providerDisplay.providerCode}] ${paidAction}`, bold: true, size: 11, gapAfter: 6 },
     { text: `${isPaid ? "Confirmed Paid Date" : "Expected Payout Date"}: ${payoutDateText}   |   Provider Txn ID: ${verifiedRef || "Awaiting verification"}`, size: 10, gapAfter: 16 },
     { text: "ATTENDANCE & PAYABLE DAYS", bold: true, size: 12, gapAfter: 8 },
     { text: `Days Worked: ${input.actualWorkedDays}d   |   Approved Paid Leave: ${input.paidLeaveDays}d   |   Unpaid Days: ${input.unpaidDays}d`, size: 10, gapAfter: 6 },

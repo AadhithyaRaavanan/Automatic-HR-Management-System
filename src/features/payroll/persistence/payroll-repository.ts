@@ -136,6 +136,12 @@ export function computePayrollInputFingerprint(input: PayrollCalculationInput): 
           fixed_deductions: input.salaryProfile.fixed_deductions ?? [],
         }
       : null,
+    salarySegments: (input.salarySegments || []).map((s) => ({
+      id: s.id,
+      monthly_salary: s.monthly_salary,
+      effective_from: s.effective_from ?? null,
+      effective_to: s.effective_to ?? null,
+    })),
     attendanceDays: [...input.attendanceDays].sort((a, b) =>
       a.work_date.localeCompare(b.work_date)
     ),

@@ -43,6 +43,182 @@ export function formatPaymentMethodLabel(method?: PaymentMethodType | string | n
   if (normalized === "payout_link") return "Automated Payout Link";
   return "NetBanking";
 }
+
+export interface PaymentProviderDisplay {
+  method: string;
+  providerName: string | null;
+  providerCode: string;
+  methodLabel: string;
+  displayDestination: string | null;
+  summaryText: string;
+  badgeClassName: string;
+  accentHex: string;
+}
+
+const KNOWN_BANK_PATTERNS: Array<{
+  pattern: RegExp;
+  name: string;
+  code: string;
+  badgeClassName: string;
+  accentHex: string;
+}> = [
+  {
+    pattern: /\bhdfc\b/i,
+    name: "HDFC Bank",
+    code: "HDFC",
+    badgeClassName: "bg-blue-50 text-blue-800 border-blue-200",
+    accentHex: "#004C8F",
+  },
+  {
+    pattern: /\bicici\b/i,
+    name: "ICICI Bank",
+    code: "ICICI",
+    badgeClassName: "bg-orange-50 text-orange-800 border-orange-200",
+    accentHex: "#B02A30",
+  },
+  {
+    pattern: /\b(sbi|state bank)\b/i,
+    name: "SBI",
+    code: "SBI",
+    badgeClassName: "bg-sky-50 text-sky-800 border-sky-200",
+    accentHex: "#1D4ED8",
+  },
+  {
+    pattern: /\baxis\b/i,
+    name: "Axis Bank",
+    code: "AXIS",
+    badgeClassName: "bg-rose-50 text-rose-800 border-rose-200",
+    accentHex: "#97144D",
+  },
+  {
+    pattern: /\bkotak\b/i,
+    name: "Kotak Bank",
+    code: "KOTAK",
+    badgeClassName: "bg-red-50 text-red-800 border-red-200",
+    accentHex: "#ED1C24",
+  },
+  {
+    pattern: /\bidfc\b/i,
+    name: "IDFC First Bank",
+    code: "IDFC",
+    badgeClassName: "bg-rose-50 text-rose-800 border-rose-200",
+    accentHex: "#9C1D26",
+  },
+];
+
+export function resolvePaymentProviderDisplay(params: {
+  paymentMethod?: PaymentMethodType | string | null;
+  maskedDestination?: string | null;
+  payoutReference?: string | null;
+  status?: string | null;
+}): PaymentProviderDisplay {
+  const rawMethod = String(params.paymentMethod || "").trim().toLowerCase();
+  const rawDest = String(params.maskedDestination || "").trim();
+  const rawRef = String(params.payoutReference || "").trim();
+  const combined = `${rawDest} ${rawRef}`.trim();
+  const isPaid = String(params.status || "").toUpperCase() === "PAID";
+  const verb = isPaid ? "Paid" : "Processing";
+
+  const genericDests = new Set(["", "upi", "netbanking", "net banking", "bank on file", "masked", "automated payout link"]);
+  const displayDestination = genericDests.has(rawDest.toLowerCase()) ? null : rawDest;
+
+  if (rawMethod === "upi" || (!rawMethod && /@/.test(rawDest))) {
+    const lower = combined.toLowerCase();
+    let providerName: string | null = null;
+    let providerCode = "UPI";
+    let badgeClassName = "bg-indigo-50 text-indigo-700 border-indigo-200";
+    let accentHex = "#4F46E5";
+
+    if (/@ok(icici|sbi|hdfcbank|axis)\b|google\s*pay|\bgpay\b/.test(lower)) {
+      providerName = "Google Pay";
+      providerCode = "GPay";
+      badgeClassName = "bg-blue-50 text-blue-700 border-blue-200";
+      accentHex = "#1A73E8";
+    } else if (/@(paytm|ptyes|ptaxis|pthdfc|ptsbi)\b|\bpaytm\b/.test(lower)) {
+      providerName = "Paytm";
+      providerCode = "PTM";
+      badgeClassName = "bg-sky-50 text-sky-700 border-sky-200";
+      accentHex = "#00BAF2";
+    } else if (/@(ybl|ibl|axl)\b|\bphonepe\b/.test(lower)) {
+      providerName = "PhonePe";
+      providerCode = "Pe";
+      badgeClassName = "bg-purple-50 text-purple-700 border-purple-200";
+      accentHex = "#5F259F";
+    } else if (/@(amazonpay|apl)\b|amazon\s*pay/.test(lower)) {
+      providerName = "Amazon Pay";
+      providerCode = "APay";
+      badgeClassName = "bg-amber-50 text-amber-800 border-amber-200";
+      accentHex = "#D97706";
+    } else if (/@upi\b|\bbhim\b/.test(lower)) {
+      providerName = "BHIM UPI";
+      providerCode = "BHIM";
+      badgeClassName = "bg-orange-50 text-orange-700 border-orange-200";
+      accentHex = "#EA580C";
+    }
+
+    const methodLabel = providerName ? `${providerName} (UPI)` : "UPI";
+    return {
+      method: "upi",
+      providerName,
+      providerCode,
+      methodLabel,
+      displayDestination,
+      summaryText: `${verb} via ${methodLabel}`,
+      badgeClassName,
+      accentHex,
+    };
+  }
+
+  if (rawMethod === "payout_link") {
+    return {
+      method: "payout_link",
+      providerName: "Payout Link",
+      providerCode: "LINK",
+      methodLabel: "Automated Payout Link",
+      displayDestination,
+      summaryText: `${verb} via Automated Payout Link`,
+      badgeClassName: "bg-teal-50 text-teal-700 border-teal-200",
+      accentHex: "#0D9488",
+    };
+  }
+
+  // Net Banking / Bank Transfer
+  for (const bank of KNOWN_BANK_PATTERNS) {
+    if (bank.pattern.test(combined)) {
+      const methodLabel = `${bank.name} (Net Banking)`;
+      return {
+        method: "net_banking",
+        providerName: bank.name,
+        providerCode: bank.code,
+        methodLabel,
+        displayDestination,
+        summaryText: `${verb} via ${methodLabel}`,
+        badgeClassName: bank.badgeClassName,
+        accentHex: bank.accentHex,
+      };
+    }
+  }
+
+  // Extract custom bank name from "NetBanking (<Bank Name> • ****1234)" if not generic "Bank"
+  const parenMatch = rawDest.match(/NetBanking\s*\(([^•)]+)/i);
+  const extractedBank = parenMatch?.[1]?.trim();
+  const isGenericBank = !extractedBank || /^bank$/i.test(extractedBank);
+  const customBankName = !isGenericBank ? extractedBank : null;
+  const methodLabel = customBankName ? `${customBankName} (Net Banking)` : "NetBanking";
+
+  return {
+    method: "net_banking",
+    providerName: customBankName,
+    providerCode: customBankName
+      ? customBankName.replace(/[^a-zA-Z]/g, "").slice(0, 4).toUpperCase() || "BANK"
+      : "BANK",
+    methodLabel,
+    displayDestination,
+    summaryText: `${verb} via ${methodLabel}`,
+    badgeClassName: "bg-slate-100 text-slate-800 border-slate-200",
+    accentHex: "#334155",
+  };
+}
 export type LeaveCategoryCode = "CL" | "SL" | "EL";
 
 export type PayrollRunStatus =

@@ -33,6 +33,7 @@ import {
   getVerifiedProviderReference,
   groupPayrollExceptionsForDisplay,
   isPayslipPublishedToEmployee,
+  resolvePaymentProviderDisplay,
   splitPayrollLopAndDeductions,
 } from "@/features/payroll/mock-data";
 import { PayrollPeriodSelector } from "@/features/payroll/components/payroll-period-selector";
@@ -232,21 +233,32 @@ export function PayrollRunsTab({
     };
   }, [fetchRunState]);
 
-  const activeCalc: PayrollCalculationResult | null = React.useMemo(() => {
-    if (run && !isStale && run.calculation_breakdown) {
-      return run.calculation_breakdown;
-    }
-    return liveCalc;
-  }, [run, isStale, liveCalc]);
-
   const currentStatus: PayrollRunStatus =
     run?.status ||
-    (activeCalc?.hasBlockingExceptions ? "NEEDS_REVIEW" : "DRAFT");
+    (liveCalc?.hasBlockingExceptions ? "NEEDS_REVIEW" : "DRAFT");
 
   const isImmutable =
     currentStatus === "APPROVED" ||
     currentStatus === "PAYOUT_PENDING" ||
     currentStatus === "PAID";
+
+  const hasSnapshotSalaryMismatch =
+    !isImmutable &&
+    Boolean(
+      run?.calculation_breakdown &&
+        liveCalc &&
+        Math.round(Number(run.calculation_breakdown.monthlySalary || 0)) !==
+          Math.round(Number(liveCalc.monthlySalary || 0))
+    );
+
+  const effectiveStale = isStale || hasSnapshotSalaryMismatch;
+
+  const activeCalc: PayrollCalculationResult | null = React.useMemo(() => {
+    if (run && !effectiveStale && run.calculation_breakdown) {
+      return run.calculation_breakdown;
+    }
+    return liveCalc;
+  }, [run, effectiveStale, liveCalc]);
 
   const handleCalculateSingle = async () => {
     setBusyAction("calculate");
@@ -700,7 +712,7 @@ export function PayrollRunsTab({
               <button
                 type="button"
                 onClick={handleApprove}
-                disabled={busyAction !== null || isStale || Boolean(run.has_blocking_exceptions)}
+                disabled={busyAction !== null || effectiveStale || Boolean(run.has_blocking_exceptions)}
                 className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -934,7 +946,7 @@ export function PayrollRunsTab({
         )}
 
         {/* Updated Records Notice */}
-        {isStale && run && (
+        {effectiveStale && run && (
           <div className="p-3.5 rounded-xl bg-orange-50 border border-orange-200 flex flex-wrap items-center justify-between gap-2 text-xs text-orange-900">
             <span>
               <strong>Updated Records Available:</strong> Attendance, leave, or salary changed
@@ -1229,7 +1241,18 @@ export function PayrollRunsTab({
                 Subject: Payslip Published — {monthLabel}
               </p>
               <pre className="text-[11px] text-text-secondary whitespace-pre-wrap break-words font-sans leading-relaxed">
-                {`Hi ${employee.fullName.split(" ")[0]},\n\nYour payslip is published, view it in the app.\n• Pay Period: ${monthLabel}\n• ${
+                {`Hi ${employee.fullName.split(" ")[0]},\n\nYour payslip is published, view it in the app.\n• Pay Period: ${monthLabel}\n• Payment Method: ${
+                  resolvePaymentProviderDisplay({
+                    paymentMethod: run?.payment_method || employee.profile.paymentMethod,
+                    maskedDestination:
+                      maskedDest ||
+                      run?.masked_payment_destination ||
+                      employee.profile.upiIdMasked ||
+                      employee.profile.bankName,
+                    payoutReference: verifiedProviderRef,
+                    status: currentStatus,
+                  }).methodLabel
+                }\n• ${
                   scheduleDisplay.showPayoutDate
                     ? `${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${scheduleDisplay.dateLong}`
                     : `Status: ${scheduleDisplay.shortStatusLabel}`

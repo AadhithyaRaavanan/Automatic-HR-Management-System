@@ -225,7 +225,10 @@ export async function GET(request: NextRequest) {
       maskedPaymentDestination: loaded.maskedPaymentDestination,
     });
   } catch (err: any) {
-    if (isLocalDevDemoPayrollAllowed()) {
+    if (
+      isLocalDevDemoPayrollAllowed() &&
+      (isDemoEmployeeId(employeeId) || isMissingPayrollTableError(err))
+    ) {
       const demoState = getOrComputeDevDemoRunState({
         organizationId: auth.context.organizationId,
         employeeId,

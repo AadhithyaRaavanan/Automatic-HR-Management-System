@@ -153,7 +153,8 @@ export async function listOrgPayrollDirectory(
       db
         .from("payroll_profiles")
         .select("*")
-        .eq("organization_id", organizationId),
+        .eq("organization_id", organizationId)
+        .order("updated_at", { ascending: true }),
       (empRows || []).length > 0
         ? Promise.resolve(
             db

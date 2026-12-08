@@ -3,9 +3,9 @@ import "server-only";
 import { notify } from "@/features/notifications/notify";
 import { getHrUsers } from "@/features/notifications/recipients";
 import {
-  formatPaymentMethodLabel,
   formatPayrollDate,
   getVerifiedProviderReference,
+  resolvePaymentProviderDisplay,
 } from "@/features/payroll/mock-data";
 import type { PersistedPayrollRunRow } from "@/features/payroll/persistence";
 
@@ -27,8 +27,13 @@ export async function notifyPayrollTransition(
 ): Promise<{ sent: boolean; dedupeKey: string }> {
   const { organizationId, run, actorId, reason } = params;
   const dedupeKey = `payroll-transition:${run.id}:${run.status}`;
-  const methodLabel = formatPaymentMethodLabel(run.payment_method);
-  const maskedDest = run.masked_payment_destination || methodLabel;
+  const providerDisplay = resolvePaymentProviderDisplay({
+    paymentMethod: run.payment_method,
+    maskedDestination: run.masked_payment_destination,
+    payoutReference: run.payout_reference,
+    status: run.status,
+  });
+  const maskedDest = run.masked_payment_destination || providerDisplay.methodLabel;
 
   if (run.status === "NEEDS_REVIEW") {
     const hrIds =
@@ -87,7 +92,7 @@ export async function notifyPayrollTransition(
       type: "payroll_payout",
       typeGroup: "requests",
       title: `Payout Confirmed — ${run.payroll_month}`,
-      body: `Your payslip is published, view it in the app (${run.payroll_month}${settledOn}${verifiedRef ? ` · Ref: ${verifiedRef}` : ""}).`,
+      body: `Your payslip is published, view it in the app (${run.payroll_month} · ${providerDisplay.summaryText}${settledOn}${verifiedRef ? ` · Ref: ${verifiedRef}` : ""}).`,
       link: "/payroll",
       entityType: "payroll_run",
       entityId: run.id,
