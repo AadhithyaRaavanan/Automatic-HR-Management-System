@@ -8,6 +8,7 @@ import {
   calculateSessionDuration,
 } from "@/lib/date/timezone";
 import { recordCheckInLateArrival } from "@/features/attendance/late-arrival";
+import { resolveAttendanceDayStatus } from "@/features/attendance/attendance-status";
 
 describe("Phase 2: Attendance Engine & Timezone Logic Suite", () => {
   describe("1. Authoritative Timezone Work Date Calculation", () => {
@@ -167,6 +168,44 @@ describe("Phase 2: Attendance Engine & Timezone Logic Suite", () => {
       const dayUpdate = db.updates.find((u) => u.table === "attendance_days");
       expect(dayUpdate?.payload).toEqual({ is_late: true });
       expect(isLateArrival("2026-12-08T03:50:00Z", "Asia/Kolkata", 9, 0, 15)).toBe(true);
+    });
+  });
+
+  describe("6. Open-Session & Full-Day Threshold Status Resolution", () => {
+    it("does not mark an active open session at 05h 36m (336m) as half_day", () => {
+      const status = resolveAttendanceDayStatus({
+        totalMinutes: 336,
+        targetMinutes: 480,
+        halfDayMinutes: 240,
+        graceMinutes: 15,
+        hasOpenSession: true,
+        hasAnySession: true,
+      });
+      expect(status).toBe("unrecorded");
+    });
+
+    it("marks completed 07h 49m (469m) on an 8h (480m) shift with 15m grace as present, and 05h 00m (300m) as half_day", () => {
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 469,
+          targetMinutes: 480,
+          halfDayMinutes: 240,
+          graceMinutes: 15,
+          hasOpenSession: false,
+          hasAnySession: true,
+        })
+      ).toBe("present");
+
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 300,
+          targetMinutes: 480,
+          halfDayMinutes: 240,
+          graceMinutes: 15,
+          hasOpenSession: false,
+          hasAnySession: true,
+        })
+      ).toBe("half_day");
     });
   });
 });

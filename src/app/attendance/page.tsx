@@ -54,6 +54,7 @@ interface CalendarDayRow {
   totalMinutes: number;
   isLate: boolean;
   locked: boolean;
+  hasOpenSession: boolean;
   holidayName?: string;
   holidayLocalName?: string | null;
   holidayRegion?: string;
@@ -435,6 +436,7 @@ function AttendanceCalendarContent() {
         totalMinutes,
         targetMinutes,
         halfDayMinutes,
+        graceMinutes: rawCalendarPayload.policy?.graceMinutes,
         hasOpenSession: hasOpenOnDay,
         hasAnySession: daySessions.length > 0,
         existingStatus: dbDay?.status || null,
@@ -472,6 +474,7 @@ function AttendanceCalendarContent() {
         totalMinutes,
         isLate: computedIsLate,
         locked: Boolean(dbDay?.locked),
+        hasOpenSession: hasOpenOnDay,
         holidayName: dbHoliday?.name,
         holidayLocalName: dbHoliday?.local_name,
         holidayRegion: dbHoliday?.region,
@@ -1072,6 +1075,20 @@ function AttendanceCalendarContent() {
                             Weekend
                           </span>
                         </div>
+                      ) : day.hasOpenSession && day.status !== "present" ? (
+                        <>
+                          {day.totalMinutes > 0 && (
+                            <span className="text-[10px] font-mono font-semibold text-[#4D4D4D]">
+                              {formatDurationMinutes(day.totalMinutes)}
+                            </span>
+                          )}
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[#B7FF00] border border-black/20" />
+                            <span className="text-[10px] font-medium text-black truncate">
+                              Checked In
+                            </span>
+                          </div>
+                        </>
                       ) : day.status === "present" || day.status === "half_day" || day.status === "leave" ? (
                         <>
                           {day.totalMinutes > 0 && (
@@ -1134,7 +1151,15 @@ function AttendanceCalendarContent() {
         {/* Right: Detailed Day Breakdown Card */}
         <BentoCard
           title={selectedDay ? `Details for ${selectedDay.dateKey}` : "Day Details"}
-          action={selectedDay && selectedDay.status !== "unrecorded" ? <StatusPill status={selectedDay.status} /> : null}
+          action={
+            selectedDay ? (
+              selectedDay.hasOpenSession && selectedDay.status !== "present" ? (
+                <StatusPill status="active" label="Checked In" />
+              ) : selectedDay.status !== "unrecorded" ? (
+                <StatusPill status={selectedDay.status} />
+              ) : null
+            ) : null
+          }
           className="lg:col-span-4 p-6 flex flex-col justify-between"
         >
           {selectedDay ? (

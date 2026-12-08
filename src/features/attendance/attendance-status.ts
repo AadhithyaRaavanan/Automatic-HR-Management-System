@@ -1,5 +1,6 @@
 export const DEFAULT_TARGET_MINUTES = 480;
 export const DEFAULT_HALF_DAY_MINUTES = 240;
+export const DEFAULT_PRESENT_GRACE_MINUTES = 15;
 
 export type ResolvedAttendanceStatus =
   | "present"
@@ -14,6 +15,7 @@ export interface ResolveAttendanceDayStatusParams {
   totalMinutes: number;
   targetMinutes?: number | null;
   halfDayMinutes?: number | null;
+  graceMinutes?: number | null;
   hasOpenSession?: boolean;
   hasAnySession?: boolean;
   existingStatus?: string | null;
@@ -23,10 +25,10 @@ export interface ResolveAttendanceDayStatusParams {
 
 /**
  * Resolves attendance day status from logged minutes and configured shift/policy thresholds:
- * - Present: totalMinutes >= targetMinutes (default 480m / 8h)
- * - Half Day: halfDayMinutes <= totalMinutes < targetMinutes (default 240m / 4h)
+ * - Present: totalMinutes >= max(halfDay + 1, targetMinutes - graceMinutes) (default 465m / 7h45m on an 8h shift)
+ * - Unrecorded: active open session that has not yet reached the present threshold (never prematurely marked half_day)
+ * - Half Day: completed sessions with halfDayMinutes <= totalMinutes < presentThreshold (default 240m / 4h)
  * - Absent: completed sessions with totalMinutes < halfDayMinutes
- * - Unrecorded: active open session that has not yet reached halfDayMinutes
  */
 export function resolveAttendanceDayStatus(
   params: ResolveAttendanceDayStatusParams
@@ -39,6 +41,11 @@ export function resolveAttendanceDayStatus(
     params.halfDayMinutes && params.halfDayMinutes > 0
       ? params.halfDayMinutes
       : DEFAULT_HALF_DAY_MINUTES;
+  const grace =
+    params.graceMinutes !== undefined && params.graceMinutes !== null
+      ? Math.max(0, Number(params.graceMinutes) || 0)
+      : DEFAULT_PRESENT_GRACE_MINUTES;
+  const presentThreshold = Math.max(halfDay + 1, target - grace);
   const mins = Math.max(0, Number(params.totalMinutes) || 0);
 
   if (params.isHoliday || params.existingStatus === "holiday") {
@@ -51,16 +58,16 @@ export function resolveAttendanceDayStatus(
     return "weekend";
   }
 
-  if (mins >= target) {
+  if (mins >= presentThreshold) {
     return "present";
+  }
+  if (params.hasOpenSession) {
+    return "unrecorded";
   }
   if (mins >= halfDay) {
     return "half_day";
   }
 
-  if (params.hasOpenSession) {
-    return "unrecorded";
-  }
   if (params.isWeekend || params.existingStatus === "weekend") {
     return "weekend";
   }
