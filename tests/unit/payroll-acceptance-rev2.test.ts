@@ -155,6 +155,7 @@ describe("Phase 6 Payroll Automation Acceptance Tests (Section 11 & Section 13)"
 
     const decResult = calculateEmployeePayroll({
       monthKey: "2026-12",
+      asOfDate: "2026-12-31",
       employee: EMP,
       salaryProfile: { id: "p-dec", employee_id: "emp-1", monthly_salary: 30000 },
       attendanceDays: [

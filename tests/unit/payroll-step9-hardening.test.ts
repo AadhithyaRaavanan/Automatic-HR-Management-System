@@ -988,4 +988,200 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     expect(pdfText).toContain("sh***@okicici");
     expect(pdfText).toContain("432100009999");
   });
+
+  it("7. Open-period cutoff excludes future dates from MISSING_ATTENDANCE & LOP while preserving past-date and closed-month checks", () => {
+    const emp = { id: "emp-open", full_name: "Open Period Employee", joined_on: "2026-01-01" };
+    const balances = [
+      { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+      { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+      { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+    ];
+
+    // 7a. In-progress month (Dec 2026 as of 2026-12-08): Dec 1-8 present (except Dec 6 Sunday)
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: emp,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    expect(decCal.isOpenPeriod).toBe(true);
+    expect(decCal.isFuturePeriod).toBe(false);
+    expect(decCal.evaluationWindowEnd).toBe("2026-12-08");
+
+    const decElapsedAttendance = decCal.scheduledWorkingDates
+      .filter((d) => d <= "2026-12-08")
+      .map((d, idx) => ({
+        id: `dec-${idx}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      }));
+
+    const openCalc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: emp,
+      salaryProfile: { id: "prof-open", employee_id: "emp-open", monthly_salary: 35000 },
+      attendanceDays: decElapsedAttendance,
+      leaveRequests: [],
+      leaveBalances: balances,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    expect(openCalc.exceptions.filter((e) => e.code === "MISSING_ATTENDANCE")).toHaveLength(0);
+    expect(openCalc.unpaidDays).toBe(0);
+    expect(openCalc.lopAmount).toBe(0);
+    expect(openCalc.hasBlockingExceptions).toBe(false);
+
+    // 7b. Elapsed working day (2026-12-07) missing DOES still raise MISSING_ATTENDANCE
+    const openMissingPast = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: emp,
+      salaryProfile: { id: "prof-open", employee_id: "emp-open", monthly_salary: 35000 },
+      attendanceDays: decElapsedAttendance.filter((a) => a.work_date !== "2026-12-07"),
+      leaveRequests: [],
+      leaveBalances: balances,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const pastMissingDates = openMissingPast.exceptions
+      .filter((e) => e.code === "MISSING_ATTENDANCE")
+      .map((e) => e.date);
+    expect(pastMissingDates).toEqual(["2026-12-07"]);
+
+    // 7c. Future month (Jan 2027 as of 2026-12-08): 0 days evaluated, no missing attendance
+    const futureCalc = calculateEmployeePayroll({
+      monthKey: "2027-01",
+      employee: emp,
+      salaryProfile: { id: "prof-open", employee_id: "emp-open", monthly_salary: 35000 },
+      attendanceDays: [],
+      leaveRequests: [],
+      leaveBalances: balances,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    expect(futureCalc.calendar.isFuturePeriod).toBe(true);
+    expect(futureCalc.calendar.evaluationWindowEnd).toBeNull();
+    expect(futureCalc.exceptions.filter((e) => e.code === "MISSING_ATTENDANCE")).toHaveLength(0);
+    expect(futureCalc.unpaidDays).toBe(0);
+
+    // 7d. Closed past month (Nov 2026 as of 2026-12-08): full month evaluated
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: emp,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    expect(novCal.isOpenPeriod).toBe(false);
+    expect(novCal.isFuturePeriod).toBe(false);
+    expect(novCal.evaluationWindowEnd).toBe("2026-11-30");
+    const novCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: emp,
+      salaryProfile: { id: "prof-open", employee_id: "emp-open", monthly_salary: 35000 },
+      attendanceDays: novCal.scheduledWorkingDates
+        .filter((d) => d !== "2026-11-30")
+        .map((d, i) => ({ id: `nov-${i}`, work_date: d, status: "present", total_minutes: 480 })),
+      leaveRequests: [],
+      leaveBalances: balances,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    expect(
+      novCalc.exceptions.filter((e) => e.code === "MISSING_ATTENDANCE").map((e) => e.date)
+    ).toEqual(["2026-11-30"]);
+  });
+
+  it("8. Open-period Recalculate clamps worked/payable days strictly to asOfDate (2026-12-08), puts unlogged elapsed days in unresolvedDays, and updates stale draft", async () => {
+    const db = getAdminClient() as any;
+    const emp = { id: "emp-open-recalc", full_name: "Open Recalc Employee", joined_on: "2026-01-01" };
+    const balances = [
+      { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+      { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+      { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+    ];
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: emp,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const elapsedWorking = decCal.scheduledWorkingDates.filter((d) => d <= "2026-12-08");
+    const futureWorking = decCal.scheduledWorkingDates.filter((d) => d > "2026-12-08");
+    expect(elapsedWorking.length).toBeGreaterThan(0);
+    expect(futureWorking.length).toBeGreaterThan(0);
+
+    // Seed a stale full-month draft (e.g., 27 worked days at ₹15,000)
+    const staleFullMonthCalc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: emp,
+      salaryProfile: { id: "prof-or", employee_id: "emp-open-recalc", monthly_salary: 15000 },
+      attendanceDays: decCal.scheduledWorkingDates.map((d, i) => ({
+        id: `full-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: balances,
+      holidays: [],
+      asOfDate: "2026-12-31",
+    });
+    const staleDraft = await upsertPayrollDraftSnapshot({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: staleFullMonthCalc,
+      inputFingerprint: "fp-stale-dec",
+    });
+    expect(staleDraft.ok).toBe(true);
+
+    // Recalculate as of 2026-12-08 with updated ₹35,000 salary, 1 unlogged elapsed day, and even future attendance rows present
+    const loggedElapsedMinusOne = elapsedWorking.slice(0, -1);
+    const recalcInput = {
+      monthKey: "2026-12",
+      employee: emp,
+      salaryProfile: { id: "prof-or", employee_id: "emp-open-recalc", monthly_salary: 35000 },
+      attendanceDays: [
+        ...loggedElapsedMinusOne.map((d, i) => ({
+          id: `el-${i}`,
+          work_date: d,
+          status: "present",
+          total_minutes: 480,
+        })),
+        // Even if future dates have rows, reconciler must ignore > asOfDate
+        ...futureWorking.map((d, i) => ({
+          id: `fut-${i}`,
+          work_date: d,
+          status: "present",
+          total_minutes: 480,
+        })),
+      ],
+      leaveRequests: [],
+      leaveBalances: balances,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    };
+
+    const recalc = calculateEmployeePayroll(recalcInput);
+    expect(recalc.actualWorkedDays).toBe(loggedElapsedMinusOne.length);
+    expect(recalc.payableWorkingDays).toBeLessThanOrEqual(elapsedWorking.length);
+    expect(recalc.unresolvedDays).toBe(1);
+    expect(recalc.unpaidDays).toBe(0);
+    expect(recalc.grossPay).toBe(35000);
+
+    const updatedDraft = await upsertPayrollDraftSnapshot({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: recalc,
+      inputFingerprint: computePayrollInputFingerprint(recalcInput),
+    });
+    expect(updatedDraft.ok).toBe(true);
+    if (updatedDraft.ok) {
+      expect(updatedDraft.data.actual_worked_days).toBe(loggedElapsedMinusOne.length);
+      expect(updatedDraft.data.gross_pay).toBe(35000);
+      expect(updatedDraft.data.net_pay).toBe(35000);
+      expect(updatedDraft.data.unpaid_days).toBe(0);
+    }
+  });
 });

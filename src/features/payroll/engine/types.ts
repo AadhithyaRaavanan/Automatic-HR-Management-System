@@ -123,6 +123,11 @@ export interface PayrollCalendarSummary {
   eligibleWorkingDates: string[];
   eligibleWorkingDays: number;
   holidaySourceIds: string[];
+  todayInOrgTz: string;
+  asOfDate: string;
+  evaluationWindowEnd: string | null;
+  isOpenPeriod: boolean;
+  isFuturePeriod: boolean;
 }
 
 export interface PayrollDayReconciliation {
@@ -134,6 +139,7 @@ export interface PayrollDayReconciliation {
   workedFraction: number;
   paidLeaveFraction: number;
   unpaidFraction: number;
+  unresolvedFraction?: number;
   payableFraction: number;
   leaveBreakdown: {
     cl: number;
@@ -191,6 +197,8 @@ export interface PayrollCalculationInput {
   leaveBalances: PayrollLeaveBalanceInput[];
   holidays: PayrollHolidayInput[];
   policy?: Partial<PayrollPolicyConfig>;
+  /** Optional YYYY-MM-DD cutoff override for deterministic evaluation/testing. Defaults to today in org timezone. */
+  asOfDate?: string;
 }
 
 export interface PayrollCalculationResult {
@@ -208,6 +216,7 @@ export interface PayrollCalculationResult {
   weeklyOffWorkedDays: number;
   paidLeaveDays: number;
   unpaidDays: number;
+  unresolvedDays?: number;
   payableWorkingDays: number;
   divisorDays: number;
   monthlySalary?: number;

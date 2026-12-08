@@ -71,6 +71,7 @@ export function calculateEmployeePayroll(
     employee: input.employee,
     holidays: input.holidays,
     policy,
+    asOfDate: input.asOfDate,
   });
 
   if (calendar.scheduledWorkingDays === 0) {
@@ -257,6 +258,7 @@ export function calculateEmployeePayroll(
     weeklyOffWorkedDays: reconciled.weeklyOffWorkedDays,
     paidLeaveDays: reconciled.paidLeaveDays,
     unpaidDays: reconciled.unpaidDays,
+    unresolvedDays: reconciled.unresolvedDays,
     payableWorkingDays: Number(payableWorkingDays.toFixed(4)),
     divisorDays,
     monthlySalary,

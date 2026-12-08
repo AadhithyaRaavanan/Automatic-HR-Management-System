@@ -67,6 +67,19 @@ export function parseMonthKey(monthKey: string): { year: number; month: number }
   return { year, month };
 }
 
+export function getTodayIsoInTimezone(
+  timezone: string = DEFAULT_PAYROLL_POLICY.timezone,
+  referenceDate: Date = new Date()
+): string {
+  const safeTz = isValidTimezone(timezone) ? timezone : DEFAULT_PAYROLL_POLICY.timezone;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: safeTz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(referenceDate);
+}
+
 /**
  * Resolves calendar dates, Sundays/weekly-offs, declared paid holidays,
  * unique paid non-working union (Sunday + Holiday overlap counted once),
@@ -77,6 +90,7 @@ export function resolvePayrollMonthCalendar(params: {
   employee: PayrollEmployeeInput;
   holidays: PayrollHolidayInput[];
   policy?: Partial<PayrollPolicyConfig>;
+  asOfDate?: string;
 }): PayrollCalendarSummary {
   const parsed = parseMonthKey(params.monthKey);
   if (!parsed) {
@@ -159,6 +173,18 @@ export function resolvePayrollMonthCalendar(params: {
     (d) => !uniqueNonWorkingSet.has(d)
   );
 
+  const todayInOrgTz =
+    params.asOfDate && ISO_DATE_REGEX.test(params.asOfDate)
+      ? params.asOfDate
+      : getTodayIsoInTimezone(safeTimezone);
+  const isFuturePeriod = monthStart > todayInOrgTz;
+  const isOpenPeriod = !isFuturePeriod && monthEnd >= todayInOrgTz;
+  const evaluationWindowEnd = isFuturePeriod
+    ? null
+    : isOpenPeriod
+    ? todayInOrgTz
+    : monthEnd;
+
   return {
     monthKey: params.monthKey,
     timezone: safeTimezone,
@@ -179,6 +205,11 @@ export function resolvePayrollMonthCalendar(params: {
     eligibleWorkingDates,
     eligibleWorkingDays: eligibleWorkingDates.length,
     holidaySourceIds,
+    todayInOrgTz,
+    asOfDate: todayInOrgTz,
+    evaluationWindowEnd,
+    isOpenPeriod,
+    isFuturePeriod,
   };
 }
 

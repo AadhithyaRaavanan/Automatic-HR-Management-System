@@ -22,6 +22,7 @@ export interface ReconcileAttendanceAndLeavesOutput {
   weeklyOffWorkedDays: number;
   paidLeaveDays: number;
   unpaidDays: number;
+  unresolvedDays: number;
   sourceIds: {
     leaveRequestIds: string[];
     leaveBalanceIds: string[];
@@ -150,6 +151,33 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
 
     // Paid non-working days (Sundays / declared paid holidays, counted once)
     if (!eligibleWorkingSet.has(date)) {
+      const isOffAfterCutoff = !calendar.evaluationWindowEnd || date > calendar.evaluationWindowEnd;
+      if (isOffAfterCutoff) {
+        dailyReconciliations.push({
+          date,
+          isScheduledWorkingDay: false,
+          isPaidNonWorkingDay: true,
+          isEligibleDay: true,
+          attendanceStatus: holidayDateSet.has(date) ? "holiday" : "weekend",
+          workedFraction: 0,
+          paidLeaveFraction: 0,
+          unpaidFraction: 0,
+          unresolvedFraction: 0,
+          payableFraction: 0,
+          leaveBreakdown: { cl: 0, sl: 0, el: 0, lop: 0 },
+          sourceIds: {
+            attendanceId: undefined,
+            regularizationIds: [],
+            leaveRequestIds: [],
+            holidayIds: [],
+          },
+          notes: [
+            `Future non-working day (${date}) after ${calendar.asOfDate}; excluded from open-period evaluation.`,
+          ],
+        });
+        continue;
+      }
+
       const attOnOffDay = (attendanceByDate.get(date) || [])[0];
       const regRows = approvedRegByDate.get(date) || [];
       const regIds = regRows.map((r) => r.id);
@@ -228,6 +256,33 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
     }
 
     // Eligible scheduled working day
+    const isAfterCutoff = !calendar.evaluationWindowEnd || date > calendar.evaluationWindowEnd;
+    if (isAfterCutoff) {
+      dailyReconciliations.push({
+        date,
+        isScheduledWorkingDay: true,
+        isPaidNonWorkingDay: false,
+        isEligibleDay: true,
+        attendanceStatus: "unrecorded",
+        workedFraction: 0,
+        paidLeaveFraction: 0,
+        unpaidFraction: 0,
+        unresolvedFraction: 0,
+        payableFraction: 0,
+        leaveBreakdown: { cl: 0, sl: 0, el: 0, lop: 0 },
+        sourceIds: {
+          attendanceId: undefined,
+          regularizationIds: [],
+          leaveRequestIds: [],
+          holidayIds: [],
+        },
+        notes: [
+          `Future scheduled working day (${date}) after ${calendar.asOfDate}; excluded from open-period evaluation.`,
+        ],
+      });
+      continue;
+    }
+
     const notes: string[] = [];
     const attRows = attendanceByDate.get(date) || [];
     const regRows = approvedRegByDate.get(date) || [];
@@ -364,8 +419,10 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
       remainingDayCapacity = Math.max(0, remainingDayCapacity - reqFrac);
     }
 
+    const isUnresolvedMissing = attendanceStatus === "unrecorded" && approvedLeaves.length === 0;
+
     // Check missing attendance when day isn't covered by approved leave
-    if (attendanceStatus === "unrecorded" && approvedLeaves.length === 0) {
+    if (isUnresolvedMissing) {
       exceptions.push({
         code: "MISSING_ATTENDANCE",
         severity: "blocking",
@@ -375,8 +432,13 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
       });
     }
 
-    // Remaining uncovered day capacity (e.g. half-day without paid leave, or absent) is unpaid
-    const uncoveredRemainder = Math.max(0, 1 - rawWorked - paidLeaveFraction - unpaidLeaveFraction);
+    // Separate unlogged/missing days (Unresolved) from confirmed Unpaid/LOP days.
+    const unresolvedFraction = isUnresolvedMissing
+      ? Number(Math.max(0, 1 - rawWorked - paidLeaveFraction - unpaidLeaveFraction).toFixed(4))
+      : 0;
+    const uncoveredRemainder = isUnresolvedMissing
+      ? 0
+      : Math.max(0, 1 - rawWorked - paidLeaveFraction - unpaidLeaveFraction);
     const unpaidFraction = Number((unpaidLeaveFraction + uncoveredRemainder).toFixed(4));
     const workedFraction = Number(rawWorked.toFixed(4));
     const roundedPaidLeave = Number(paidLeaveFraction.toFixed(4));
@@ -393,6 +455,7 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
       workedFraction,
       paidLeaveFraction: roundedPaidLeave,
       unpaidFraction,
+      unresolvedFraction,
       payableFraction,
       leaveBreakdown,
       sourceIds: {
@@ -409,12 +472,14 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
   let weeklyOffWorkedDays = 0;
   let paidLeaveDays = 0;
   let unpaidDays = 0;
+  let unresolvedDays = 0;
 
   for (const day of dailyReconciliations) {
     if (day.isEligibleDay && day.isScheduledWorkingDay) {
       actualWorkedDays += day.workedFraction;
       paidLeaveDays += day.paidLeaveFraction;
       unpaidDays += day.unpaidFraction;
+      unresolvedDays += day.unresolvedFraction || 0;
     } else if (day.isEligibleDay && day.attendanceStatus === "weekly_off_worked") {
       weeklyOffWorkedDays += 1;
     }
@@ -428,6 +493,7 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
     weeklyOffWorkedDays: Number(weeklyOffWorkedDays.toFixed(4)),
     paidLeaveDays: Number(paidLeaveDays.toFixed(4)),
     unpaidDays: Number(unpaidDays.toFixed(4)),
+    unresolvedDays: Number(unresolvedDays.toFixed(4)),
     sourceIds: {
       leaveRequestIds: Array.from(usedLeaveIds),
       leaveBalanceIds: Array.from(usedBalanceIds),

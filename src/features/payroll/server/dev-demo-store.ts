@@ -285,8 +285,12 @@ export function buildDevDemoCalculationInput(params: {
   let unpaidRemaining = seed.unpaidDaysCount;
   let paidLeaveRemaining = seed.paidLeaveDaysCount;
 
-  for (let idx = 0; idx < cal.eligibleWorkingDates.length; idx++) {
-    const date = cal.eligibleWorkingDates[idx];
+  const evalDates = cal.evaluationWindowEnd
+    ? cal.eligibleWorkingDates.filter((d) => d <= cal.evaluationWindowEnd!)
+    : [];
+
+  for (let idx = 0; idx < evalDates.length; idx++) {
+    const date = evalDates[idx];
     if (paidLeaveRemaining >= 1) {
       leaveRequests.push({
         id: `demo-lr-${seed.employeeId.slice(-4)}-${idx}`,

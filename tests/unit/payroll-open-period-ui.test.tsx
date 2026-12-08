@@ -1,0 +1,479 @@
+import * as React from "react";
+import { describe, it, expect, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...props }: any) =>
+    React.createElement("a", { href, ...props }, children),
+}));
+
+import { PayrollRunsTab } from "@/features/payroll/components/payroll-runs-tab";
+import { calculateEmployeePayroll, resolvePayrollMonthCalendar } from "@/features/payroll/engine";
+import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
+
+describe("PayrollRunsTab open-period preview UI", () => {
+  it("renders 'Preview — Month not closed' badge and banner when viewing an in-progress month", () => {
+    const employee: DirectoryPayrollEmployee = {
+      employeeId: "emp-open-ui",
+      fullName: "Aadhithya Raavanan",
+      email: "aadhithya@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-01-01",
+      status: "active",
+      profile: {
+        id: "prof-1",
+        monthlySalary: 35000,
+        paymentMethod: "upi",
+        netBankingRail: "IMPS",
+        upiId: "aa***@okicici",
+        upiIdMasked: "aa***@okicici",
+        bankName: "",
+        accountHolder: "Aadhithya Raavanan",
+        maskedAccount: "",
+        ifsc: "",
+        payoutLinkEmail: "",
+        payoutLinkPhone: "",
+        payoutLinkContactMasked: "",
+        updatedAt: "2026-12-08",
+      },
+    };
+
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: { id: "emp-open-ui", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const liveCalc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: { id: "emp-open-ui", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      salaryProfile: { id: "prof-1", employee_id: "emp-open-ui", monthly_salary: 35000 },
+      attendanceDays: decCal.scheduledWorkingDates
+        .filter((d) => d <= "2026-12-08")
+        .map((d, idx) => ({ id: `att-${idx}`, work_date: d, status: "present", total_minutes: 480 })),
+      leaveRequests: [],
+      leaveBalances: [
+        { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+        { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+        { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+      ],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-12",
+        initialLiveCalculation: liveCalc,
+        initialRun: {
+          id: "run-dec-draft",
+          organization_id: "org-1",
+          employee_id: "emp-open-ui",
+          payroll_month: "2026-12",
+          run_version: 1,
+          status: "DRAFT",
+          policy_version: liveCalc.policyVersion,
+          input_fingerprint: "fp-dec",
+          calculation_breakdown: liveCalc,
+          source_snapshot: {},
+          exceptions: [],
+          has_blocking_exceptions: false,
+          actual_worked_days: liveCalc.actualWorkedDays,
+          paid_leave_days: liveCalc.paidLeaveDays,
+          unpaid_days: liveCalc.unpaidDays,
+          payable_working_days: liveCalc.payableWorkingDays,
+          gross_pay: liveCalc.grossPay,
+          total_deductions: liveCalc.totalDeductions,
+          net_pay: liveCalc.netPay,
+          payment_method: "upi",
+          masked_payment_destination: "aa***@okicici",
+          payout_idempotency_key: null,
+          payout_reference: null,
+          approved_by: null,
+          approved_at: null,
+          paid_at: null,
+          supersedes_run_id: null,
+          revision_reason: null,
+          created_by: "admin-1",
+        },
+      })
+    );
+
+    expect(html).toContain("Period Calculation — Aadhithya Raavanan");
+    expect(html).toContain("Preview — Month not closed");
+    expect(html).toContain("08 Dec 2026");
+    expect(html).toContain("Provisional preview");
+    expect(html).toContain("disabled");
+  });
+
+  it("omits 'Preview — Month not closed' and enables Approve for a clean closed past period (Nov 2026 on 2026-12-08)", () => {
+    const employee: DirectoryPayrollEmployee = {
+      employeeId: "emp-closed-ui",
+      fullName: "Aadhithya Raavanan",
+      email: "aadhithya@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-01-01",
+      status: "active",
+      profile: {
+        id: "prof-1",
+        monthlySalary: 35000,
+        paymentMethod: "upi",
+        netBankingRail: "IMPS",
+        upiId: "aa***@okicici",
+        upiIdMasked: "aa***@okicici",
+        bankName: "",
+        accountHolder: "Aadhithya Raavanan",
+        maskedAccount: "",
+        ifsc: "",
+        payoutLinkEmail: "",
+        payoutLinkPhone: "",
+        payoutLinkContactMasked: "",
+        updatedAt: "2026-12-08",
+      },
+    };
+
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-closed-ui", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const liveCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-closed-ui", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      salaryProfile: { id: "prof-1", employee_id: "emp-closed-ui", monthly_salary: 35000 },
+      attendanceDays: novCal.scheduledWorkingDates.map((d, idx) => ({
+        id: `att-${idx}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [
+        { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+        { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+        { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+      ],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: liveCalc,
+        initialRun: {
+          id: "run-nov-draft",
+          organization_id: "org-1",
+          employee_id: "emp-closed-ui",
+          payroll_month: "2026-11",
+          run_version: 1,
+          status: "DRAFT",
+          policy_version: liveCalc.policyVersion,
+          input_fingerprint: "fp-nov",
+          calculation_breakdown: liveCalc,
+          source_snapshot: {},
+          exceptions: [],
+          has_blocking_exceptions: false,
+          actual_worked_days: liveCalc.actualWorkedDays,
+          paid_leave_days: liveCalc.paidLeaveDays,
+          unpaid_days: liveCalc.unpaidDays,
+          payable_working_days: liveCalc.payableWorkingDays,
+          gross_pay: liveCalc.grossPay,
+          total_deductions: liveCalc.totalDeductions,
+          net_pay: liveCalc.netPay,
+          payment_method: "upi",
+          masked_payment_destination: "aa***@okicici",
+          payout_idempotency_key: null,
+          payout_reference: null,
+          approved_by: null,
+          approved_at: null,
+          paid_at: null,
+          supersedes_run_id: null,
+          revision_reason: null,
+          created_by: "admin-1",
+        },
+      })
+    );
+
+    expect(html).not.toContain("Preview — Month not closed");
+    expect(html).toContain(">Approve<");
+    expect(html).not.toContain("Approval is locked while month is open");
+  });
+
+  it("hides 'Payslip Published' and 'Payment Method: NetBanking' on Blocked/Unpublished runs and shows them only when published", () => {
+    const employee: DirectoryPayrollEmployee = {
+      employeeId: "emp-email-preview",
+      fullName: "Aadhithya Raavanan",
+      email: "aadhithya@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-01-01",
+      status: "active",
+      profile: {
+        id: "prof-1",
+        monthlySalary: 35000,
+        paymentMethod: "net_banking",
+        netBankingRail: "IMPS",
+        upiId: "",
+        upiIdMasked: "",
+        bankName: "",
+        accountHolder: "Aadhithya Raavanan",
+        maskedAccount: "",
+        ifsc: "",
+        payoutLinkEmail: "",
+        payoutLinkPhone: "",
+        payoutLinkContactMasked: "",
+        updatedAt: "2026-12-08",
+      },
+    };
+
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-email-preview", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const liveCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-email-preview", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      salaryProfile: { id: "prof-1", employee_id: "emp-email-preview", monthly_salary: 35000 },
+      attendanceDays: novCal.scheduledWorkingDates.map((d, idx) => ({
+        id: `att-${idx}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [
+        { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+        { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+        { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+      ],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    // Blocked / Unpublished (NEEDS_REVIEW)
+    const blockedHtml = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: liveCalc,
+        initialRun: {
+          id: "run-blocked",
+          organization_id: "org-1",
+          employee_id: "emp-email-preview",
+          payroll_month: "2026-11",
+          run_version: 1,
+          status: "NEEDS_REVIEW",
+          policy_version: liveCalc.policyVersion,
+          input_fingerprint: "fp-nov",
+          calculation_breakdown: liveCalc,
+          source_snapshot: {},
+          exceptions: [],
+          has_blocking_exceptions: true,
+          actual_worked_days: liveCalc.actualWorkedDays,
+          paid_leave_days: liveCalc.paidLeaveDays,
+          unpaid_days: liveCalc.unpaidDays,
+          payable_working_days: liveCalc.payableWorkingDays,
+          gross_pay: liveCalc.grossPay,
+          total_deductions: liveCalc.totalDeductions,
+          net_pay: liveCalc.netPay,
+          payment_method: "net_banking",
+          masked_payment_destination: "Bank on file",
+          payout_idempotency_key: null,
+          payout_reference: null,
+          approved_by: null,
+          approved_at: null,
+          paid_at: null,
+          supersedes_run_id: null,
+          revision_reason: null,
+          created_by: "admin-1",
+        },
+      })
+    );
+    expect(blockedHtml).toContain("No email notification will be sent until published.");
+    expect(blockedHtml).not.toContain("Payslip Published");
+    expect(blockedHtml).not.toContain("Payment Method: NetBanking");
+
+    // Published (PAYOUT_PENDING)
+    const publishedHtml = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: liveCalc,
+        initialRun: {
+          id: "run-published",
+          organization_id: "org-1",
+          employee_id: "emp-email-preview",
+          payroll_month: "2026-11",
+          run_version: 1,
+          status: "PAYOUT_PENDING",
+          policy_version: liveCalc.policyVersion,
+          input_fingerprint: "fp-nov",
+          calculation_breakdown: liveCalc,
+          source_snapshot: {},
+          exceptions: [],
+          has_blocking_exceptions: false,
+          actual_worked_days: liveCalc.actualWorkedDays,
+          paid_leave_days: liveCalc.paidLeaveDays,
+          unpaid_days: liveCalc.unpaidDays,
+          payable_working_days: liveCalc.payableWorkingDays,
+          gross_pay: liveCalc.grossPay,
+          total_deductions: liveCalc.totalDeductions,
+          net_pay: liveCalc.netPay,
+          payment_method: "net_banking",
+          masked_payment_destination: "Bank on file",
+          payout_idempotency_key: "idem-1",
+          payout_reference: null,
+          approved_by: "admin-1",
+          approved_at: "2026-12-01T10:00:00Z",
+          paid_at: null,
+          supersedes_run_id: null,
+          revision_reason: null,
+          created_by: "admin-1",
+        },
+      })
+    );
+    expect(publishedHtml).toContain("Subject: Payslip Published — November 2026");
+    expect(publishedHtml).toContain("Your payslip is published, view it in the app.");
+    expect(publishedHtml).not.toContain("Payment Method: NetBanking");
+  });
+
+  it("separates Unresolved (missing) days from confirmed Unpaid (LOP) days and displays Eligible Days for full-month and mid-month join", () => {
+    const baseEmp: DirectoryPayrollEmployee = {
+      employeeId: "emp-days",
+      fullName: "Aadhithya Raavanan",
+      email: "aadhithya@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-01-01",
+      status: "active",
+      profile: {
+        id: "prof-1",
+        monthlySalary: 35000,
+        paymentMethod: "upi",
+        netBankingRail: "IMPS",
+        upiId: "aa***@okicici",
+        upiIdMasked: "aa***@okicici",
+        bankName: "",
+        accountHolder: "Aadhithya Raavanan",
+        maskedAccount: "",
+        ifsc: "",
+        payoutLinkEmail: "",
+        payoutLinkPhone: "",
+        payoutLinkContactMasked: "",
+        updatedAt: "2026-12-08",
+      },
+    };
+
+    // Full month (Dec 2026 as of 2026-12-08): 4 present, 2 missing (unresolved), 0 confirmed absent
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: { id: "emp-days", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const elapsedWorking = decCal.scheduledWorkingDates.filter((d) => d <= "2026-12-08");
+    const presentDays = elapsedWorking.slice(0, 4).map((d, idx) => ({
+      id: `p-${idx}`,
+      work_date: d,
+      status: "present",
+      total_minutes: 480,
+    }));
+    const missingCount = elapsedWorking.length - 4;
+
+    const unresolvedCalc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: { id: "emp-days", full_name: "Aadhithya Raavanan", joined_on: "2026-01-01" },
+      salaryProfile: { id: "prof-1", employee_id: "emp-days", monthly_salary: 35000 },
+      attendanceDays: presentDays,
+      leaveRequests: [],
+      leaveBalances: [
+        { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+        { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+        { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+      ],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    expect(unresolvedCalc.unresolvedDays).toBe(missingCount);
+    expect(unresolvedCalc.unpaidDays).toBe(0);
+    expect(unresolvedCalc.lopAmount).toBe(0);
+
+    const fullHtml = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee: baseEmp,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-12",
+        initialLiveCalculation: unresolvedCalc,
+      })
+    );
+    expect(fullHtml).toContain("Eligible Days");
+    expect(fullHtml).toContain(`${decCal.eligibleWorkingDays}d`);
+    expect(fullHtml).toContain("Unresolved / Unpaid");
+    expect(fullHtml).toContain(`Unresolved: ${missingCount}d · Unpaid LOP: 0d`);
+
+    // Mid-month join (Nov 2026, joined 2026-11-16)
+    const midJoinEmp = { ...baseEmp, joinedOn: "2026-11-16" };
+    const novMidCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-days", full_name: "Aadhithya Raavanan", joined_on: "2026-11-16" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const midJoinCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-days", full_name: "Aadhithya Raavanan", joined_on: "2026-11-16" },
+      salaryProfile: { id: "prof-1", employee_id: "emp-days", monthly_salary: 35000 },
+      attendanceDays: novMidCal.eligibleWorkingDates.map((d, idx) => ({
+        id: `mj-${idx}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [
+        { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+        { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+        { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+      ],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const midJoinHtml = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee: midJoinEmp,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: midJoinCalc,
+      })
+    );
+    expect(midJoinHtml).toContain("Mid-month join:");
+    expect(midJoinHtml).toContain("2026-11-16");
+    expect(midJoinHtml).toContain(`Eligible Days: ${novMidCal.eligibleWorkingDays}d`);
+  });
+});

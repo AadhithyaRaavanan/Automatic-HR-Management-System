@@ -492,8 +492,18 @@ export async function loadEmployeePayrollInput(params: {
     }
   }
 
-  const attRows = attRes?.data;
-  const attendanceDays: PayrollAttendanceDayInput[] = (attRows || []).map((a: any) => ({
+  const evalCal = resolvePayrollMonthCalendar({
+    monthKey,
+    employee,
+    holidays: [],
+    policy,
+  });
+  const cutoffEnd = evalCal.evaluationWindowEnd;
+
+  const attRows = (attRes?.data || []).filter(
+    (a: any) => Boolean(cutoffEnd) && String(a.work_date || "") <= cutoffEnd!
+  );
+  const attendanceDays: PayrollAttendanceDayInput[] = attRows.map((a: any) => ({
     id: `${employeeId}:${a.work_date}`,
     work_date: a.work_date,
     status: a.status,
@@ -501,8 +511,10 @@ export async function loadEmployeePayrollInput(params: {
     locked: Boolean(a.locked),
   }));
 
-  const regRows = regRes?.data;
-  const regularizations: PayrollRegularizationInput[] = (regRows || []).map((r: any) => ({
+  const regRows = (regRes?.data || []).filter(
+    (r: any) => Boolean(cutoffEnd) && String(r.work_date || "") <= cutoffEnd!
+  );
+  const regularizations: PayrollRegularizationInput[] = regRows.map((r: any) => ({
     id: r.id,
     work_date: r.work_date,
     status: r.status,
