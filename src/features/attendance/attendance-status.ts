@@ -61,11 +61,11 @@ export function resolveAttendanceDayStatus(
   if (params.hasOpenSession) {
     return "unrecorded";
   }
-  if (params.hasAnySession || mins > 0) {
-    return "absent";
-  }
   if (params.isWeekend || params.existingStatus === "weekend") {
     return "weekend";
+  }
+  if (params.hasAnySession || mins > 0) {
+    return "absent";
   }
   if (params.existingStatus === "absent") {
     return "absent";

@@ -151,6 +151,21 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
     // Paid non-working days (Sundays / declared paid holidays, counted once)
     if (!eligibleWorkingSet.has(date)) {
       const attOnOffDay = (attendanceByDate.get(date) || [])[0];
+      const regRows = approvedRegByDate.get(date) || [];
+      const regIds = regRows.map((r) => r.id);
+      regIds.forEach((id) => usedRegIds.add(id));
+      const latestApprovedReg = regRows[regRows.length - 1];
+
+      const regStatus = latestApprovedReg
+        ? latestApprovedReg.resolved_status ||
+          resolveAttendanceDayStatus({
+            totalMinutes: latestApprovedReg.requested_minutes ?? 480,
+            hasAnySession: true,
+            isHoliday: holidayDateSet.has(date),
+            isWeekend: !holidayDateSet.has(date),
+          })
+        : null;
+
       const offStatus = attOnOffDay
         ? resolveAttendanceDayStatus({
             totalMinutes: attOnOffDay.total_minutes ?? 0,
@@ -160,11 +175,17 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
             isWeekend: !holidayDateSet.has(date),
           })
         : null;
-      const workedOnWeeklyOff =
-        attOnOffDay &&
-        (attOnOffDay.status === "present" ||
-          attOnOffDay.status === "half_day" ||
-          (attOnOffDay.total_minutes ?? 0) >= 240);
+
+      const workedOnWeeklyOff = Boolean(
+        (attOnOffDay &&
+          (attOnOffDay.status === "present" ||
+            attOnOffDay.status === "half_day" ||
+            (attOnOffDay.total_minutes ?? 0) >= 240)) ||
+          (latestApprovedReg &&
+            (regStatus === "present" ||
+              regStatus === "half_day" ||
+              (latestApprovedReg.requested_minutes ?? 480) >= 240))
+      );
 
       const notes = [
         holidayDateSet.has(date)
@@ -172,6 +193,9 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
           : "Weekly off Sunday (non-deductible)",
       ];
       if (workedOnWeeklyOff) {
+        if (latestApprovedReg) {
+          notes.push(`Resolved via approved regularization (${latestApprovedReg.id})`);
+        }
         notes.push(
           `Attendance logged on non-working day (${date}); excluded from ordinary scheduled working days and flagged for weekly-off/overtime review.`
         );
@@ -194,7 +218,7 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
         leaveBreakdown: { cl: 0, sl: 0, el: 0, lop: 0 },
         sourceIds: {
           attendanceId: attOnOffDay?.id,
-          regularizationIds: [],
+          regularizationIds: regIds,
           leaveRequestIds: [],
           holidayIds: [],
         },

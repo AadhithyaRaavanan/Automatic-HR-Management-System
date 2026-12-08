@@ -172,8 +172,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const requestedInIso = `${workDate}T${requestedInTime}:00Z`;
-    const requestedOutIso = `${workDate}T${requestedOutTime}:00Z`;
+    const requestedInIso = `${workDate}T${requestedInTime}:00+05:30`;
+    const requestedOutIso = `${workDate}T${requestedOutTime}:00+05:30`;
     const trimmedDocName = documentName ? String(documentName).trim() : null;
     const trimmedDocUrl = documentUrl ? String(documentUrl).trim() : null;
 

@@ -112,8 +112,8 @@ export function useSubmitRegularization() {
       } = await supabase.auth.getSession();
       const user = session?.user ?? (await supabase.auth.getUser()).data.user;
 
-      const requestedInIso = `${formData.workDate}T${formData.requestedInTime}:00Z`;
-      const requestedOutIso = `${formData.workDate}T${formData.requestedOutTime}:00Z`;
+      const requestedInIso = `${formData.workDate}T${formData.requestedInTime}:00+05:30`;
+      const requestedOutIso = `${formData.workDate}T${formData.requestedOutTime}:00+05:30`;
 
       let resolvedDocName = formData.documentName?.trim() || null;
       let resolvedDocUrl = formData.documentUrl?.trim() || null;

@@ -70,7 +70,12 @@ export const regularizationFormSchema = z
       .min(10, "Valid date (YYYY-MM-DD) is required")
       .refine(
         (val) => {
-          const today = new Date().toISOString().split("T")[0];
+          const today = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Kolkata",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(new Date());
           return val <= today;
         },
         { message: "Regularization cannot be requested for a future date" }

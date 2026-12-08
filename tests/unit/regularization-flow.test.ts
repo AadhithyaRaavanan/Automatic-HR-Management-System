@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { regularizationFormSchema } from "@/features/requests/types";
+import { resolveAttendanceDayStatus } from "@/features/attendance/attendance-status";
 
 describe("Phase 3: Regularization & Approval Workflows Suite", () => {
   describe("1. Zod Form Schema Validation", () => {
@@ -93,6 +94,45 @@ describe("Phase 3: Regularization & Approval Workflows Suite", () => {
       expect(auditRecord.old_data.status).toBe("absent");
       expect(auditRecord.new_data.status).toBe("present");
       expect(auditRecord.new_data.total_minutes).toBe(480);
+    });
+  });
+
+  describe("4. Sunday Regularization Validation & Day Status", () => {
+    it("allows Sunday workDate and evening hours in regularizationFormSchema", () => {
+      const sundayReq = {
+        workDate: "2026-12-06", // Sunday
+        requestedInTime: "19:00",
+        requestedOutTime: "22:00",
+        reason: "Worked Sunday evening deployment window.",
+      };
+      const result = regularizationFormSchema.safeParse(sundayReq);
+      expect(result.success).toBe(true);
+    });
+
+    it("resolves Sunday status to present/half_day when regularized >= 240m and weekend (not absent) when < 240m", () => {
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 480,
+          hasAnySession: true,
+          isWeekend: true,
+        })
+      ).toBe("present");
+
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 240,
+          hasAnySession: true,
+          isWeekend: true,
+        })
+      ).toBe("half_day");
+
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 120,
+          hasAnySession: true,
+          isWeekend: true,
+        })
+      ).toBe("weekend");
     });
   });
 });

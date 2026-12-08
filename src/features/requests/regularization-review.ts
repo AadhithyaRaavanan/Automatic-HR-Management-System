@@ -298,12 +298,17 @@ export async function executeDirectRegularizationReview(
             ]);
 
       const fullTarget = Number(empRecord?.work_target_minutes || 480);
+      const isSunday =
+        /^\d{4}-\d{2}-\d{2}$/.test(String(regReq.work_date || "")) &&
+        new Date(`${regReq.work_date}T00:00:00Z`).getUTCDay() === 0;
       const dayStatus =
         computedMinutes >= fullTarget - 15
           ? "present"
           : computedMinutes >= 240
             ? "half_day"
-            : "absent";
+            : isSunday
+              ? "weekend"
+              : "absent";
 
       totalMinutes = computedMinutes;
 

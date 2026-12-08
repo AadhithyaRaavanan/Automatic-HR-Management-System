@@ -792,4 +792,51 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
       expect(dupVerify.code).toBe("DUPLICATE_UTR");
     }
   });
+
+  it("4. Sunday approved regularization reconciles as weekly_off_worked in payroll without inflating LOP or scheduled working days", () => {
+    const emp = { id: "emp-sun", full_name: "Sunday Worker", joined_on: "2026-01-01" };
+    const cal = resolvePayrollMonthCalendar({ monthKey: "2026-11", employee: emp, holidays: [] });
+    const sundayDate = cal.sundayDates[0]; // e.g. 2026-11-01 (Sunday)
+    expect(sundayDate).toBeTruthy();
+
+    const fullWorkingAttendance = cal.scheduledWorkingDates.map((d, i) => ({
+      id: `w-${i}`,
+      work_date: d,
+      status: "present",
+      total_minutes: 480,
+    }));
+
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: emp,
+      salaryProfile: { id: "prof-sun", employee_id: "emp-sun", monthly_salary: 35000 },
+      attendanceDays: fullWorkingAttendance, // no attendance_days row on Sunday yet
+      regularizations: [
+        {
+          id: "reg-sun-1",
+          work_date: sundayDate,
+          status: "approved",
+          requested_minutes: 480,
+        },
+      ],
+      leaveRequests: [],
+      leaveBalances: [
+        { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+        { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+        { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+      ],
+      holidays: [],
+    });
+
+    const sundayRec = calc.dailyReconciliations.find((d) => d.date === sundayDate);
+    expect(sundayRec).toBeTruthy();
+    expect(sundayRec?.isScheduledWorkingDay).toBe(false);
+    expect(sundayRec?.isPaidNonWorkingDay).toBe(true);
+    expect(sundayRec?.attendanceStatus).toBe("weekly_off_worked");
+    expect(sundayRec?.sourceIds.regularizationIds).toEqual(["reg-sun-1"]);
+    expect(calc.sourceIds.regularizationIds).toContain("reg-sun-1");
+    expect(calc.weeklyOffWorkedDays).toBe(1);
+    expect(calc.unpaidDays).toBe(0);
+    expect(calc.netPay).toBe(35000);
+  });
 });
