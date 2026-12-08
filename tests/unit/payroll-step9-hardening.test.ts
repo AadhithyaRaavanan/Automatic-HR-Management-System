@@ -839,4 +839,74 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     expect(calc.unpaidDays).toBe(0);
     expect(calc.netPay).toBe(35000);
   });
+
+  it("5. Recalculating a Draft after salary profile update (₹15,000 -> ₹35,000) updates gross, LOP, and net pay instead of keeping stale ₹14,250", async () => {
+    const db = getAdminClient() as any;
+    const emp = { id: "emp-recalc", full_name: "KPI Tasks Test Employee", joined_on: "2026-01-01" };
+    const cal = resolvePayrollMonthCalendar({ monthKey: "2026-11", employee: emp, holidays: [] });
+    // 1.5 unpaid days (1 absent, 1 half_day, rest present)
+    const attDays = cal.scheduledWorkingDates.map((d, idx) => ({
+      id: `a-${idx}`,
+      work_date: d,
+      status: idx === 0 ? "absent" : idx === 1 ? "half_day" : "present",
+      total_minutes: idx === 0 ? 0 : idx === 1 ? 240 : 480,
+    }));
+    const balances = [
+      { id: "b1", leave_type_code: "CL", allocated: 6, used: 0 },
+      { id: "b2", leave_type_code: "SL", allocated: 6, used: 0 },
+      { id: "b3", leave_type_code: "EL", allocated: 12, used: 0 },
+    ];
+
+    // Step A: Initial Draft at ₹15,000 -> 1.5d LOP = ₹750 -> ₹14,250 net pay
+    const initialInput = {
+      monthKey: "2026-11",
+      employee: emp,
+      salaryProfile: { id: "prof-1", employee_id: "emp-recalc", monthly_salary: 15000 },
+      attendanceDays: attDays,
+      leaveRequests: [],
+      leaveBalances: balances,
+      holidays: [],
+    };
+    const initialCalc = calculateEmployeePayroll(initialInput);
+    expect(initialCalc.grossPay).toBe(15000);
+    expect(initialCalc.lopAmount).toBe(750);
+    expect(initialCalc.netPay).toBe(14250);
+
+    const initialDraft = await upsertPayrollDraftSnapshot({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: initialCalc,
+      inputFingerprint: computePayrollInputFingerprint(initialInput),
+    });
+    expect(initialDraft.ok).toBe(true);
+    if (initialDraft.ok) {
+      expect(initialDraft.data.net_pay).toBe(14250);
+    }
+
+    // Step B: Salary profile updated to ₹35,000 -> Recalculate Draft -> ₹1,750 LOP -> ₹33,250 net pay
+    const updatedInput = {
+      ...initialInput,
+      salaryProfile: { id: "prof-1", employee_id: "emp-recalc", monthly_salary: 35000 },
+    };
+    const updatedCalc = calculateEmployeePayroll(updatedInput);
+    expect(updatedCalc.grossPay).toBe(35000);
+    expect(updatedCalc.lopAmount).toBe(1750);
+    expect(updatedCalc.netPay).toBe(33250);
+
+    const recalculatedDraft = await upsertPayrollDraftSnapshot({
+      db,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: updatedCalc,
+      inputFingerprint: computePayrollInputFingerprint(updatedInput),
+    });
+    expect(recalculatedDraft.ok).toBe(true);
+    if (recalculatedDraft.ok) {
+      expect(recalculatedDraft.data.gross_pay).toBe(35000);
+      expect(recalculatedDraft.data.total_deductions).toBe(1750);
+      expect(recalculatedDraft.data.net_pay).toBe(33250);
+      expect(recalculatedDraft.data.calculation_breakdown.monthlySalary).toBe(35000);
+    }
+  });
 });

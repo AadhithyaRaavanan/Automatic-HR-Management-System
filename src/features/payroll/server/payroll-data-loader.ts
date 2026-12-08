@@ -327,6 +327,8 @@ export async function loadEmployeePayrollInput(params: {
         .select("*")
         .eq("organization_id", organizationId)
         .eq("employee_id", employeeId)
+        .order("updated_at", { ascending: false })
+        .limit(1)
         .maybeSingle()
     ),
     Promise.resolve()

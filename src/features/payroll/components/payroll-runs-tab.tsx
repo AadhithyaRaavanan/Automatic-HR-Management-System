@@ -271,11 +271,17 @@ export function PayrollRunsTab({
         toast.error(data?.error || "Failed to calculate payroll draft.");
         return;
       }
-      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      const cachePrefix = `${employee.employeeId}:${selectedMonthKey}:`;
+      for (const k of Array.from(runCacheRef.current.keys())) {
+        if (k.startsWith(cachePrefix)) {
+          runCacheRef.current.delete(k);
+        }
+      }
+      const cacheKey = `${cachePrefix}${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
       applySnapshotToState(cacheKey, {
         run: data.run || null,
         isStale: false,
-        liveCalculation: data.liveCalculation || liveCalc,
+        liveCalculation: data.liveCalculation || data.run?.calculation_breakdown || liveCalc,
         revisionSummary: data.revisionSummary ?? revisionSummary,
         revisions: Array.isArray(data.revisions) ? data.revisions : revisions,
         exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
