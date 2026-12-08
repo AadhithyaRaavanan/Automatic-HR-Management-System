@@ -386,16 +386,17 @@ export async function recordCheckInLateArrival(params: {
       new_data: evaluation,
     });
 
-    // Best-effort flag sync on attendance_days without breaking missing-column schemas
-    if (evaluation.minutes_late > 0) {
-      try {
-        await db
-          .from("attendance_days")
-          .update({ is_late: true })
-          .eq("employee_id", employeeId)
-          .eq("work_date", localDate);
-      } catch {}
-    }
+    // Best-effort flag sync on attendance_days without breaking missing-column schemas.
+    // Only mark is_late=true when the check-in actually exceeded the grace policy (immediate_exception or hr_review).
+    const isActuallyLate =
+      evaluation.result === "immediate_exception" || evaluation.result === "hr_review";
+    try {
+      await db
+        .from("attendance_days")
+        .update({ is_late: isActuallyLate })
+        .eq("employee_id", employeeId)
+        .eq("work_date", localDate);
+    } catch {}
 
     return evaluation;
   } catch {

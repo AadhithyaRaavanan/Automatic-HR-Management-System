@@ -269,7 +269,7 @@ export async function GET(request: NextRequest) {
       })(),
       adminClient
         .from("attendance_policies")
-        .select("half_day_minutes")
+        .select("half_day_minutes, grace_minutes, shift_start_time")
         .eq("organization_id", orgId)
         .eq("is_active", true)
         .order("created_at", { ascending: false })
@@ -503,6 +503,8 @@ export async function GET(request: NextRequest) {
       policy: {
         targetMinutes: Number((targetEmpRes.data as any)?.work_target_minutes) || 480,
         halfDayMinutes: Number((policyRes.data as any)?.half_day_minutes) || 240,
+        graceMinutes: Number((policyRes.data as any)?.grace_minutes ?? 15),
+        shiftStartTime: (policyRes.data as any)?.shift_start_time || "09:00:00",
         maxBreakMinutes,
       },
     });

@@ -557,9 +557,9 @@ export function PayrollRunsTab({
   }, [activeCalc]);
 
   const effectiveMonthlySalary =
-    employee.profile.monthlySalary > 0
-      ? employee.profile.monthlySalary
-      : snapshotMonthlySalary;
+    snapshotMonthlySalary > 0
+      ? snapshotMonthlySalary
+      : employee.profile.monthlySalary;
 
   const effectiveDivisorDays = activeCalc?.divisorDays || 30;
   const effectiveDailyRate =

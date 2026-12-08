@@ -16,7 +16,7 @@ import {
 } from "@/features/attendance/session-intervals";
 import { parseNoteBreaks, ParsedBreakItem } from "@/features/attendance/break-note";
 import { createClient } from "@/lib/supabase/client";
-import { formatDurationMinutes, formatTimeInTimezone, getEmployeeWorkDate, parseUtcTimestampMs } from "@/lib/date/timezone";
+import { formatDurationMinutes, formatTimeInTimezone, getEmployeeWorkDate, isLateArrival, parseUtcTimestampMs } from "@/lib/date/timezone";
 import { getTamilMonthInfo, resolveTamilHolidayName } from "@/lib/date/holidays-tn";
 import {
   DEFAULT_HALF_DAY_MINUTES,
@@ -119,7 +119,7 @@ function AttendanceCalendarContent() {
     nextHoliday?: { date: string; name: string };
     birthdays: any[];
     callerRole?: string;
-    policy?: { targetMinutes?: number; halfDayMinutes?: number; maxBreakMinutes?: number };
+    policy?: { targetMinutes?: number; halfDayMinutes?: number; graceMinutes?: number; shiftStartTime?: string; maxBreakMinutes?: number };
   }>({ days: [], sessions: [], liveSessions: [], holidays: [], birthdays: [] });
   const hasSyncedServerMonthRef = React.useRef(false);
   const requestSeqRef = React.useRef(0);
@@ -152,7 +152,7 @@ function AttendanceCalendarContent() {
     let nextHoliday: { date: string; name: string } | undefined;
     let birthdayList: any[] = [];
     let callerRoleInfo: string | undefined = undefined;
-    let policyInfo: { targetMinutes?: number; halfDayMinutes?: number; maxBreakMinutes?: number } | undefined = undefined;
+    let policyInfo: { targetMinutes?: number; halfDayMinutes?: number; graceMinutes?: number; shiftStartTime?: string; maxBreakMinutes?: number } | undefined = undefined;
 
     try {
       const qParams = new URLSearchParams({
@@ -442,12 +442,35 @@ function AttendanceCalendarContent() {
         isWeekend: isSunday,
       }) as AttendanceDayStatus | "unrecorded";
 
+      const isNonWorkOrNoSession =
+        dayStatus === "leave" ||
+        dayStatus === "holiday" ||
+        dayStatus === "weekend" ||
+        daySessions.length === 0;
+      let computedIsLate = false;
+      if (!isNonWorkOrNoSession) {
+        const effectiveShiftStart =
+          shiftStart || rawCalendarPayload.policy?.shiftStartTime || "09:00:00";
+        const [startHStr, startMStr] = String(effectiveShiftStart).split(":");
+        const startH = Number(startHStr) || 9;
+        const startM = Number(startMStr) || 0;
+        const graceMins =
+          typeof rawCalendarPayload.policy?.graceMinutes === "number"
+            ? rawCalendarPayload.policy.graceMinutes
+            : 15;
+        const earliestSession = daySessions[0];
+        const sessionIsLate = earliestSession?.checkIn
+          ? isLateArrival(earliestSession.checkIn, effectiveTz, startH, startM, graceMins)
+          : false;
+        computedIsLate = dbDay ? Boolean(dbDay.is_late) && sessionIsLate : sessionIsLate;
+      }
+
       built.push({
         dateKey,
         dayNumber: i,
         status: dayStatus,
         totalMinutes,
-        isLate: Boolean(dbDay?.is_late),
+        isLate: computedIsLate,
         locked: Boolean(dbDay?.locked),
         holidayName: dbHoliday?.name,
         holidayLocalName: dbHoliday?.local_name,
@@ -1167,12 +1190,24 @@ function AttendanceCalendarContent() {
                   <div
                     className={cn(
                       "text-xs font-semibold mt-1",
-                      selectedDay.isLate
+                      selectedDay.sessions.length === 0 ||
+                        selectedDay.status === "leave" ||
+                        selectedDay.status === "holiday" ||
+                        selectedDay.status === "weekend"
+                        ? "text-[#808080]"
+                        : selectedDay.isLate
                         ? "text-amber-600"
                         : "text-black"
                     )}
                   >
-                    {selectedDay.isLate ? "Late Arrival" : "On Time"}
+                    {selectedDay.sessions.length === 0 ||
+                    selectedDay.status === "leave" ||
+                    selectedDay.status === "holiday" ||
+                    selectedDay.status === "weekend"
+                      ? "—"
+                      : selectedDay.isLate
+                      ? "Late Arrival"
+                      : "On Time"}
                   </div>
                 </div>
               </div>

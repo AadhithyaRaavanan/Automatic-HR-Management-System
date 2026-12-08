@@ -7,6 +7,7 @@ import {
   isLateArrival,
   calculateSessionDuration,
 } from "@/lib/date/timezone";
+import { recordCheckInLateArrival } from "@/features/attendance/late-arrival";
 
 describe("Phase 2: Attendance Engine & Timezone Logic Suite", () => {
   describe("1. Authoritative Timezone Work Date Calculation", () => {
@@ -87,6 +88,85 @@ describe("Phase 2: Attendance Engine & Timezone Logic Suite", () => {
 
     it("formats 135 minutes as '02h 15m'", () => {
       expect(formatDurationMinutes(135)).toBe("02h 15m");
+    });
+  });
+
+  describe("5. Grace-Period & Post-Leave Punctuality Sync", () => {
+    function createAttendanceMockDb() {
+      const updates: Array<{ table: string; payload: any }> = [];
+      const from = (table: string) => {
+        let pendingUpdate: any = null;
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          order: () => chain,
+          limit: () => chain,
+          insert: async () => ({ data: null, error: null }),
+          update: (payload: any) => {
+            pendingUpdate = payload;
+            return chain;
+          },
+          then: (resolve: any) => {
+            if (pendingUpdate) {
+              updates.push({ table, payload: pendingUpdate });
+              return resolve({ data: null, error: null });
+            }
+            return resolve({ data: [], error: null });
+          },
+        };
+        return chain;
+      };
+      return { from, updates };
+    }
+
+    it("does NOT set attendance_days.is_late=true for 09:03:26 AM IST check-in within 15m grace period", async () => {
+      const db = createAttendanceMockDb();
+      // 09:03:26 AM IST = 03:33:26 UTC
+      const ev = await recordCheckInLateArrival({
+        db,
+        employeeId: "emp-1",
+        organizationId: "org-1",
+        sessionId: "sess-1",
+        checkInAt: new Date("2026-12-08T03:33:26Z"),
+        shiftStartTime: "09:00:00",
+        shiftEndTime: "17:00:00",
+        timezone: "Asia/Kolkata",
+        config: {
+          lateGraceThresholdMinutes: 15,
+          lateMonthlyGraceAllowance: 3,
+          lateAutoLeaveDeductionEnabled: false,
+        },
+      });
+
+      expect(ev?.result).toBe("grace_used");
+      const dayUpdate = db.updates.find((u) => u.table === "attendance_days");
+      expect(dayUpdate?.payload).toEqual({ is_late: false });
+      expect(isLateArrival("2026-12-08T03:33:26Z", "Asia/Kolkata", 9, 0, 15)).toBe(false);
+    });
+
+    it("sets attendance_days.is_late=true only when check-in exceeds grace period (e.g. 09:20:00 AM IST)", async () => {
+      const db = createAttendanceMockDb();
+      // 09:20:00 AM IST = 03:50:00 UTC
+      const ev = await recordCheckInLateArrival({
+        db,
+        employeeId: "emp-1",
+        organizationId: "org-1",
+        sessionId: "sess-2",
+        checkInAt: new Date("2026-12-08T03:50:00Z"),
+        shiftStartTime: "09:00:00",
+        shiftEndTime: "17:00:00",
+        timezone: "Asia/Kolkata",
+        config: {
+          lateGraceThresholdMinutes: 15,
+          lateMonthlyGraceAllowance: 3,
+          lateAutoLeaveDeductionEnabled: false,
+        },
+      });
+
+      expect(ev?.result).toBe("immediate_exception");
+      const dayUpdate = db.updates.find((u) => u.table === "attendance_days");
+      expect(dayUpdate?.payload).toEqual({ is_late: true });
+      expect(isLateArrival("2026-12-08T03:50:00Z", "Asia/Kolkata", 9, 0, 15)).toBe(true);
     });
   });
 });
