@@ -363,6 +363,7 @@ function PayrollWorkspace() {
                   employee={selectedEmployee}
                   organizationId={organizationId}
                   policy={activePolicy}
+                  userRole={userRole}
                   onProfileSaved={handleProfileSaved}
                 />
               ) : (

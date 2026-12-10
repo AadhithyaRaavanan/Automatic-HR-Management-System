@@ -476,4 +476,56 @@ describe("PayrollRunsTab open-period preview UI", () => {
     expect(midJoinHtml).toContain("2026-11-16");
     expect(midJoinHtml).toContain(`Eligible Days: ${novMidCal.eligibleWorkingDays}d`);
   });
+
+  it("5. Shows daily salary rate and 24d divisor to admin/HR users, and hides them from non-admin employee views", () => {
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-role", full_name: "Role Test", joined_on: "2026-01-01" },
+      holidays: [],
+    });
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-role", full_name: "Role Test", joined_on: "2026-01-01" },
+      salaryProfile: { id: "prof-role", employee_id: "emp-role", monthly_salary: 15000 },
+      attendanceDays: novCal.scheduledWorkingDates.map((d, i) => ({
+        id: `r-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      regularizations: [],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+    });
+
+    const empProps = {
+      employee: {
+        employeeId: "emp-role",
+        fullName: "Role Test",
+        email: "role@example.com",
+        department: "Engineering",
+        designation: "Engineer",
+        joinedOn: "2026-01-01",
+        profile: { monthlySalary: 15000, updatedAt: "2026-11-01", paymentMethod: "upi" },
+      } as any,
+      organizationId: "org-1",
+      currentUserId: "emp-role",
+      initialMonthKey: "2026-11",
+      initialLiveCalculation: calc,
+    };
+
+    const adminHtml = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, { ...empProps, userRole: "admin" })
+    );
+    expect(adminHtml).toContain("/day");
+    expect(adminHtml).toContain("24d divisor");
+
+    const employeeHtml = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, { ...empProps, userRole: "employee" })
+    );
+    expect(employeeHtml).not.toContain("/day");
+    expect(employeeHtml).not.toContain("24d divisor");
+    expect(employeeHtml).toContain("15,000");
+  });
 });

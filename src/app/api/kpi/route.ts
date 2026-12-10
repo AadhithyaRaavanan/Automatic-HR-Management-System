@@ -11,6 +11,11 @@ import {
 import { computeKpi, KpiComputeResult } from "@/features/kpi/compute";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getKolkataPresetDates, pad2 } from "@/features/kpi/date-helper";
+import {
+  EXCEL_FIXTURE_EMPLOYEES,
+  findExcelFixtureEmployee,
+  isKpiLocalFallbackEnabled,
+} from "@/features/kpi/excel-attendance-fixture";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -65,13 +70,42 @@ export async function GET(request: NextRequest) {
     targetEmp = empSelectRes.data;
   }
 
-  const effectiveOrgId = targetEmp?.organization_id || caller.organizationId || undefined;
-  const effectiveEmpType = employeeType || targetEmp?.employment_category || "full_time";
+  const canUseLocalFallback = isKpiLocalFallbackEnabled(request);
+  const fixtureTargetEmp =
+    !targetEmp && canUseLocalFallback
+      ? findExcelFixtureEmployee({
+          employeeId: targetEmployeeId,
+          email: targetEmployeeId === caller.userId ? caller.email : undefined,
+        })
+      : null;
+  const resolvedTargetEmp = targetEmp || (fixtureTargetEmp
+    ? {
+        id: targetEmployeeId,
+        full_name: fixtureTargetEmp.full_name,
+        email: fixtureTargetEmp.email,
+        department_id: null,
+        job_title_id: null,
+        status: "active",
+        employment_category: fixtureTargetEmp.employment_category,
+        organization_id: caller.organizationId || null,
+      }
+    : null);
+
+  const effectiveOrgId = resolvedTargetEmp?.organization_id || caller.organizationId || undefined;
+  const effectiveEmpType = employeeType || resolvedTargetEmp?.employment_category || "full_time";
 
   // Compute current and previous period KPI
   const [currentKpi, previousKpi] = await Promise.all([
-    computeKpi(targetEmployeeId, from, to, effectiveEmpType, effectiveOrgId),
-    computeKpi(targetEmployeeId, prevFrom, prevTo, effectiveEmpType, effectiveOrgId),
+    computeKpi(targetEmployeeId, from, to, effectiveEmpType, effectiveOrgId, {
+      allowLocalFallback: canUseLocalFallback,
+      employeeNameHint: resolvedTargetEmp?.full_name,
+      employeeEmailHint: resolvedTargetEmp?.email,
+    }),
+    computeKpi(targetEmployeeId, prevFrom, prevTo, effectiveEmpType, effectiveOrgId, {
+      allowLocalFallback: canUseLocalFallback,
+      employeeNameHint: resolvedTargetEmp?.full_name,
+      employeeEmailHint: resolvedTargetEmp?.email,
+    }),
   ]);
 
   // If manager/HR/admin: calculate scoped employees and team average
@@ -99,7 +133,7 @@ export async function GET(request: NextRequest) {
       empQuery = empQuery.eq("department_id", deptFilter);
     }
 
-    const { data: empList } = await empQuery.order("full_name");
+    const { data: empList, error: empListErr } = await empQuery.order("full_name");
     const roleMap = new Map<string, string>();
     if (caller.organizationId) {
       try {
@@ -112,7 +146,18 @@ export async function GET(request: NextRequest) {
         }
       } catch {}
     }
-    scopedEmployees = (empList || []).map((e: any) => ({
+    const rawEmpList =
+      (empListErr || !empList || empList.length === 0) && canUseLocalFallback
+        ? EXCEL_FIXTURE_EMPLOYEES.map((fe) => ({
+            id: fe.id,
+            full_name: fe.full_name,
+            email: fe.email,
+            department_id: null,
+            manager_id: null,
+            employment_category: fe.employment_category,
+          }))
+        : empList || [];
+    scopedEmployees = rawEmpList.map((e: any) => ({
       ...e,
       role: roleMap.get(e.id) || normalizeKpiRole(e.role),
     }));
@@ -121,7 +166,13 @@ export async function GET(request: NextRequest) {
     const samplePeers = scopedEmployees.slice(0, 10);
     if (samplePeers.length > 0) {
       const peerKpis = await Promise.all(
-        samplePeers.map((p: any) => computeKpi(p.id, from, to, p.employment_category || undefined, caller.organizationId))
+        samplePeers.map((p: any) =>
+          computeKpi(p.id, from, to, p.employment_category || undefined, caller.organizationId, {
+            allowLocalFallback: canUseLocalFallback,
+            employeeNameHint: p.full_name,
+            employeeEmailHint: p.email,
+          })
+        )
       );
       const validScores = peerKpis.map((k) => k.overallScore).filter((s): s is number => s != null);
       const validOnTime = peerKpis.map((k) => k.metrics.on_time_check_in_rate.value).filter((s): s is number => s != null);

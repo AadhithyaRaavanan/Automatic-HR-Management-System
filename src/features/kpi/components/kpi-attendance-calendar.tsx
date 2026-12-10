@@ -35,9 +35,12 @@ export function KpiAttendanceCalendar({
   const presentCount = days.filter(
     (d) => d.status === "present" || d.status === "late" || d.status === "partial_leave" || d.status === "live"
   ).length;
+  const halfDayCount = days.filter((d) => d.status === "half_day").length;
   const missingCount = actionableMissingDates.length;
   const pendingCount = pendingCorrectionDates.length;
-  const offCount = days.filter((d) => d.status === "leave" || d.status === "holiday").length;
+  const offCount = days.filter(
+    (d) => d.status === "leave" || d.status === "holiday" || d.status === "weekend"
+  ).length;
 
   // Pad leading empty grid slots for Sun=0..Sat=6 alignment based on the first calendar day
   const firstWeekday = days.length > 0 ? days[0].weekday : 0;
@@ -91,10 +94,16 @@ export function KpiAttendanceCalendar({
               ))}
 
               {days.map((d) => {
+                if (d.status === "not_employed") {
+                  return <div key={d.date} aria-hidden="true" className="h-8 rounded-lg" />;
+                }
+
                 const dayNum = parseInt(d.date.slice(-2), 10);
                 const cellStyle =
                   d.status === "present" || d.status === "partial_leave"
                     ? "bg-[#E9FFAC] border-[#B7FF00] text-black font-bold"
+                    : d.status === "half_day"
+                    ? "bg-[#FEF9C3] border-[#FACC15] text-amber-950 font-bold"
                     : d.status === "live"
                     ? "bg-[#B7FF00] border-black text-black font-black ring-2 ring-black/15"
                     : d.status === "late"
@@ -105,10 +114,8 @@ export function KpiAttendanceCalendar({
                     ? "bg-sky-50 border-sky-300 border-dashed text-sky-900 font-bold"
                     : d.status === "absent"
                     ? "bg-rose-50 border-[#FF007A]/50 text-[#FF007A] font-bold"
-                    : d.status === "holiday" || d.status === "leave"
+                    : d.status === "holiday" || d.status === "leave" || d.status === "weekend"
                     ? "bg-card-subtle border-border-medium text-text-secondary font-semibold"
-                    : d.status === "not_employed"
-                    ? "bg-transparent border-transparent text-text-tertiary/35"
                     : "bg-card-subtle/40 border-transparent text-text-tertiary";
 
                 const tooltip = `${d.date} · ${d.label}${
@@ -165,6 +172,13 @@ export function KpiAttendanceCalendar({
             <span>Present ({presentCount})</span>
           </span>
 
+          {halfDayCount > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-[#FEF9C3] border border-[#FACC15]" aria-hidden="true" />
+              <span>Half Day ({halfDayCount})</span>
+            </span>
+          )}
+
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 rounded bg-amber-50/70 border border-amber-400" aria-hidden="true" />
             <span>Missing ({missingCount})</span>
@@ -180,7 +194,7 @@ export function KpiAttendanceCalendar({
           {offCount > 0 && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-3 rounded bg-card-subtle border border-border-medium" aria-hidden="true" />
-              <span>Off/Leave ({offCount})</span>
+              <span>Weekly off / Holiday / Leave ({offCount})</span>
             </span>
           )}
         </div>

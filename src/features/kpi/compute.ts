@@ -10,6 +10,12 @@ import { getKolkataToday } from "@/features/kpi/date-helper";
 import { getEmployeeWorkDate } from "@/lib/date/timezone";
 import { isKpiMissingTableError, resolveKpiAdminClient } from "@/features/kpi/goals-store";
 import { listFallbackAdjustmentsFromAuditLogs } from "@/features/kpi/adjustments-store";
+import {
+  EXCEL_FIXTURE_HOLIDAYS,
+  findExcelFixtureEmployee,
+  getExcelFixtureAttendanceForRange,
+  isKpiLocalFallbackEnabled,
+} from "@/features/kpi/excel-attendance-fixture";
 
 export interface KpiMetricItem {
   key: string;
@@ -25,6 +31,7 @@ export interface KpiMetricItem {
   adjusted?: boolean;
   adjustmentReason?: string;
   originalValue?: number | null;
+  anomalyFlags?: string[];
 }
 
 export interface KpiCalendarDay {
@@ -32,6 +39,7 @@ export interface KpiCalendarDay {
   weekday: number; // 0 (Sun) .. 6 (Sat)
   status:
     | "present"
+    | "half_day"
     | "late"
     | "live"
     | "missing"
@@ -61,6 +69,11 @@ export interface KpiHoursBreakdown {
   targetMinutes: number;
   dailyTargetMinutes: number;
   hasLiveSession: boolean;
+  hasAbnormalHours?: boolean;
+  hasUnclosedSessions?: boolean;
+  excessiveHoursDates?: string[];
+  unclosedSessionDates?: string[];
+  anomalyFlags?: string[];
 }
 
 export interface KpiMetricDetailData {
@@ -571,9 +584,16 @@ export async function computeKpi(
   from: string,
   to: string,
   explicitEmployeeType?: string,
-  organizationId?: string
+  organizationId?: string,
+  options?: {
+    allowLocalFallback?: boolean;
+    employeeNameHint?: string | null;
+    employeeEmailHint?: string | null;
+  }
 ): Promise<KpiComputeResult> {
   const sourceErrors: string[] = [];
+  const canUseLocalFallback =
+    options?.allowLocalFallback ?? isKpiLocalFallbackEnabled();
 
   // Fetch target employee profile with optional columns fallback
   let empProfile: any = null;
@@ -581,7 +601,7 @@ export async function computeKpi(
     const empRes = await (supabaseAdmin as any)
       .from("employees")
       .select(
-        "id, organization_id, department_id, primary_location_id, work_mode, employment_category, work_target_minutes, timezone, shift_start_time, shift_end_time, joined_on, status, updated_at"
+        "id, full_name, email, organization_id, department_id, primary_location_id, work_mode, employment_category, work_target_minutes, timezone, shift_start_time, shift_end_time, joined_on, status, updated_at"
       )
       .eq("id", employeeId)
       .maybeSingle();
@@ -589,7 +609,7 @@ export async function computeKpi(
     if (empRes.error && isMissingSchemaError(empRes.error)) {
       const fb = await (supabaseAdmin as any)
         .from("employees")
-        .select("id, organization_id, department_id, joined_on, status")
+        .select("id, full_name, email, organization_id, department_id, status")
         .eq("id", employeeId)
         .maybeSingle();
       empProfile = fb.data || null;
@@ -600,6 +620,30 @@ export async function computeKpi(
     }
   } catch {
     sourceErrors.push("employees");
+  }
+
+  const fixtureEmp = canUseLocalFallback
+    ? findExcelFixtureEmployee({
+        employeeId,
+        fullName: empProfile?.full_name || options?.employeeNameHint,
+        email: empProfile?.email || options?.employeeEmailHint,
+      })
+    : null;
+
+  if (canUseLocalFallback && fixtureEmp && !empProfile) {
+    empProfile = {
+      id: employeeId,
+      full_name: fixtureEmp.full_name,
+      email: fixtureEmp.email,
+      organization_id: organizationId || null,
+      employment_category: fixtureEmp.employment_category,
+      work_target_minutes: fixtureEmp.work_target_minutes,
+      timezone: fixtureEmp.timezone,
+      joined_on: fixtureEmp.joinDate,
+      status: fixtureEmp.status,
+    };
+    const empErrIdx = sourceErrors.indexOf("employees");
+    if (empErrIdx !== -1) sourceErrors.splice(empErrIdx, 1);
   }
 
   const effectiveOrgId = organizationId || empProfile?.organization_id || undefined;
@@ -655,10 +699,19 @@ export async function computeKpi(
     effectiveWorkMode === "office"
       ? locTimezone || empProfile?.timezone || orgTimezone || "Asia/Kolkata"
       : empProfile?.timezone || orgTimezone || "Asia/Kolkata";
-  const effectiveWeeklyOffs: number[] =
+  const rawWeeklyOffs: number[] =
     (locWeeklyOffs && locWeeklyOffs.length > 0 ? locWeeklyOffs : null) ??
     (policyWeeklyOffs && policyWeeklyOffs.length > 0 ? policyWeeklyOffs : null) ??
-    [0, 6];
+    (canUseLocalFallback && fixtureEmp ? [0] : [0, 6]);
+  const normalizedWeeklyOffs = rawWeeklyOffs
+    .map((d) => Number(d))
+    .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6);
+  const effectiveWeeklyOffs: number[] =
+    normalizedWeeklyOffs.length > 0
+      ? normalizedWeeklyOffs
+      : canUseLocalFallback && fixtureEmp
+      ? [0]
+      : [0, 6];
   const effectiveShiftStart = empProfile?.shift_start_time || policyShiftStart || "09:00:00";
   const effectiveShiftEnd = empProfile?.shift_end_time || policyShiftEnd || "17:00:00";
   const normType = (
@@ -688,6 +741,8 @@ export async function computeKpi(
     tasksRes,
     adjustmentsRes,
     configVersionRes,
+    earliestDayRes,
+    earliestSessionRes,
   ] = await Promise.all([
     (supabaseAdmin as any)
       .from("attendance_days")
@@ -724,6 +779,25 @@ export async function computeKpi(
       .gte("period_end", from)
       .order("created_at", { ascending: false }),
     configQuery.maybeSingle(),
+    Promise.resolve(
+      (supabaseAdmin as any)
+        .from("attendance_days")
+        .select("work_date, status, total_minutes")
+        .eq("employee_id", employeeId)
+        .in("status", ["present", "half_day", "late"])
+        .order("work_date", { ascending: true })
+        .limit(1)
+        .maybeSingle()
+    ).catch(() => ({ data: null })),
+    Promise.resolve(
+      (supabaseAdmin as any)
+        .from("attendance_sessions")
+        .select("work_date, check_in_at")
+        .eq("employee_id", employeeId)
+        .order("work_date", { ascending: true })
+        .limit(1)
+        .maybeSingle()
+    ).catch(() => ({ data: null })),
   ]);
 
   let attendanceSessionsRes = rawAttendanceSessionsRes;
@@ -743,6 +817,67 @@ export async function computeKpi(
   if (leaveRes?.error) sourceErrors.push("leave_requests");
   if (holidayRes?.error) sourceErrors.push("holidays");
   if (tasksRes?.error) sourceErrors.push("tasks");
+
+  let fallbackApplied = false;
+  let fallbackAttendanceDays: any[] | null = null;
+  let fallbackAttendanceSessions: any[] | null = null;
+  let fallbackHolidays: Map<string, string> | null = null;
+
+  if (canUseLocalFallback) {
+    const hasMissingSource =
+      sourceErrors.includes("attendance_days") ||
+      sourceErrors.includes("attendance_sessions") ||
+      sourceErrors.includes("regularization_requests") ||
+      sourceErrors.includes("holidays") ||
+      sourceErrors.includes("tasks");
+
+    if (fixtureEmp) {
+      const fixtureData = getExcelFixtureAttendanceForRange(fixtureEmp.id, employeeId, from, to);
+      const overlapsFixtureWindow = from <= "2026-12-07" && to >= "2026-10-01";
+      const hasEmptyAttendanceInFixtureWindow =
+        overlapsFixtureWindow &&
+        (attendanceDaysRes?.data?.length ?? 0) === 0 &&
+        (attendanceSessionsRes?.data?.length ?? 0) === 0 &&
+        fixtureData.attendanceDays.length > 0;
+
+      if (hasMissingSource || hasEmptyAttendanceInFixtureWindow) {
+        fallbackApplied = true;
+        if (sourceErrors.includes("attendance_days") || (attendanceDaysRes?.data?.length ?? 0) === 0) {
+          fallbackAttendanceDays = fixtureData.attendanceDays;
+        }
+        if (sourceErrors.includes("attendance_sessions") || (attendanceSessionsRes?.data?.length ?? 0) === 0) {
+          fallbackAttendanceSessions = fixtureData.attendanceSessions;
+        }
+        if (sourceErrors.includes("holidays") || holidayRes.map.size === 0) {
+          fallbackHolidays = new Map(fixtureData.holidays.map((h) => [h.date, h.name]));
+        }
+      }
+    } else if (hasMissingSource) {
+      fallbackApplied = true;
+      if (sourceErrors.includes("attendance_days")) fallbackAttendanceDays = [];
+      if (sourceErrors.includes("attendance_sessions")) fallbackAttendanceSessions = [];
+      if (sourceErrors.includes("holidays")) {
+        fallbackHolidays = new Map(
+          EXCEL_FIXTURE_HOLIDAYS.filter((h) => h.date >= from && h.date <= to).map((h) => [h.date, h.name])
+        );
+      }
+    }
+
+    if (fallbackApplied) {
+      const cleared = new Set([
+        "attendance_days",
+        "attendance_sessions",
+        "regularization_requests",
+        "holidays",
+        "tasks",
+      ]);
+      for (let i = sourceErrors.length - 1; i >= 0; i--) {
+        if (cleared.has(sourceErrors[i])) {
+          sourceErrors.splice(i, 1);
+        }
+      }
+    }
+  }
 
   // Fetch `task_events` gracefully to reconstruct historical reassignments/reopenings/closures
   let rawTasksList: any[] = tasksRes?.data || [];
@@ -808,11 +943,51 @@ export async function computeKpi(
     activeEmployeeTypes[KPI_CONFIG.defaultType] ||
     KPI_CONFIG.employeeTypes[KPI_CONFIG.defaultType];
 
-  const joinedOn: string | null = empProfile?.joined_on
-    ? String(empProfile.joined_on).slice(0, 10)
+  const rawJoinedOn =
+    empProfile?.joined_on ||
+    empProfile?.hire_date ||
+    empProfile?.join_date ||
+    (fixtureEmp ? fixtureEmp.joinDate : null);
+  const profileJoinedOn: string | null = rawJoinedOn
+    ? String(rawJoinedOn).slice(0, 10)
     : null;
 
-  const attendanceDays: any[] = (attendanceDaysRes?.data || []).filter((d: any) => {
+  const effectiveAttendanceDaysRaw = fallbackAttendanceDays ?? attendanceDaysRes?.data ?? [];
+  const effectiveAttendanceSessionsRaw =
+    fallbackAttendanceSessions ?? attendanceSessionsRes?.data ?? [];
+
+  // Resolve earliest real attendance date so an outdated/late joined_on never masks active workdays
+  const candidateStartDates: string[] = [];
+  if (earliestDayRes?.data?.work_date) {
+    candidateStartDates.push(String(earliestDayRes.data.work_date).slice(0, 10));
+  }
+  if (earliestSessionRes?.data?.work_date && earliestSessionRes?.data?.check_in_at) {
+    candidateStartDates.push(String(earliestSessionRes.data.work_date).slice(0, 10));
+  }
+  for (const d of effectiveAttendanceDaysRaw) {
+    if (
+      d?.work_date &&
+      (d.status === "present" ||
+        d.status === "half_day" ||
+        d.status === "late" ||
+        (d.total_minutes || 0) > 0)
+    ) {
+      candidateStartDates.push(String(d.work_date).slice(0, 10));
+    }
+  }
+  for (const s of effectiveAttendanceSessionsRaw) {
+    if (s?.work_date && s?.check_in_at) {
+      candidateStartDates.push(String(s.work_date).slice(0, 10));
+    }
+  }
+  const earliestRealAttendanceDate =
+    candidateStartDates.length > 0 ? candidateStartDates.sort()[0] : null;
+  const joinedOn: string | null =
+    profileJoinedOn && earliestRealAttendanceDate && earliestRealAttendanceDate < profileJoinedOn
+      ? earliestRealAttendanceDate
+      : profileJoinedOn;
+
+  const attendanceDays: any[] = effectiveAttendanceDaysRaw.filter((d: any) => {
     if (!d?.work_date) return false;
     // Ignore spurious persisted 'absent' rows created prior to the employee's joined_on date
     if (joinedOn && d.work_date < joinedOn && d.status === "absent" && (d.total_minutes || 0) === 0) {
@@ -820,10 +995,10 @@ export async function computeKpi(
     }
     return true;
   });
-  const attendanceSessions: any[] = attendanceSessionsRes?.data || [];
-  const regularizations: any[] = regularizationsRes?.data || [];
+  const attendanceSessions: any[] = effectiveAttendanceSessionsRaw;
+  const regularizations: any[] = fallbackApplied ? [] : regularizationsRes?.data || [];
   const leaveDaysMap = leaveRes.map;
-  const holidayMap = holidayRes.map;
+  const holidayMap = fallbackHolidays ?? holidayRes.map;
   let adjustments: any[] = adjustmentsRes?.data || [];
   if (adjustmentsRes?.error && isKpiMissingTableError(adjustmentsRes.error)) {
     const fallbackAdj = await listFallbackAdjustmentsFromAuditLogs(resolveKpiAdminClient(), {
@@ -1062,11 +1237,20 @@ export async function computeKpi(
   const earlyCheckOutCount = earlyCheckOutRows.length;
   const autoClosedRows = attendanceSessions.filter(
     (s: any) =>
+      s.source === "auto" ||
       s.source === "auto_checkout" ||
       s.source === "auto_logout" ||
       (s.work_date && s.work_date < todayIso && s.check_in_at && !s.check_out_at)
   );
   const autoClosedCount = autoClosedRows.length;
+  const unclosedSessionDates = Array.from(
+    new Set(
+      autoClosedRows
+        .map((s: any) => s.work_date)
+        .filter((d: any): d is string => Boolean(d))
+    )
+  ).sort();
+  const hasUnclosedSessions = unclosedSessionDates.length > 0;
   const regularizationCount = regularizations.length;
   const hasAnyAttendancePresence = attendedScheduledWeight > 0 || attendanceDays.length > 0 || attendanceSessions.length > 0;
 
@@ -1082,6 +1266,40 @@ export async function computeKpi(
   const holidayCreditMinutes = Math.round(holidayCreditWeekdays * dailyTargetMinutes);
   const effectiveMinutes = workedMinutes + leaveCreditMinutes + holidayCreditMinutes;
   const targetMinutes = Math.round(totalCalendarWeekdays * dailyTargetMinutes);
+
+  // Inspect for abnormally high daily/period hours (e.g. >10.8h/day on an 8h shift, or >125% of period target)
+  const dailyAnomalyThresholdMinutes = Math.round(dailyTargetMinutes * 1.35);
+  const excessiveHoursDates: string[] = [];
+  for (const [dateStr, rec] of Array.from(dayRecordMap.entries())) {
+    const mins = (rec?.total_minutes || 0) + (dateStr === todayIso ? liveWorkedMinutes : 0);
+    if (mins > dailyAnomalyThresholdMinutes) {
+      excessiveHoursDates.push(dateStr);
+    }
+  }
+  excessiveHoursDates.sort();
+
+  const avgDailyWorkedMinutes =
+    attendedScheduledWeight > 0 ? workedMinutes / attendedScheduledWeight : 0;
+  const hasAbnormalHours =
+    excessiveHoursDates.length > 0 ||
+    (attendedScheduledWeight > 0 && avgDailyWorkedMinutes > dailyAnomalyThresholdMinutes) ||
+    (targetMinutes > 0 && effectiveMinutes > targetMinutes * 1.25);
+
+  const anomalyFlags: string[] = [];
+  if (hasAbnormalHours) {
+    const avgDailyHrsStr =
+      attendedScheduledWeight > 0
+        ? ` (~${(avgDailyWorkedMinutes / 60).toFixed(1)}h/day)`
+        : "";
+    anomalyFlags.push(
+      `Abnormally high worked hours (${(workedMinutes / 60).toFixed(1)}h across ${fmtCount(attendedScheduledWeight || excessiveHoursDates.length)} day(s)${avgDailyHrsStr}) — verify check-out punches`
+    );
+  }
+  if (hasUnclosedSessions) {
+    anomalyFlags.push(
+      `${unclosedSessionDates.length} unclosed/auto-closed shift(s) missing manual check-out (${unclosedSessionDates.join(", ")})`
+    );
+  }
 
   const hoursTargetRate = targetConfig.hoursTargetRate ?? 100;
   let hoursRate: number | null = null;
@@ -1170,7 +1388,7 @@ export async function computeKpi(
         date: dateStr,
         weekday,
         status: "weekend",
-        label: "Weekend",
+        label: "Weekly Off",
         workedMinutes: 0,
         leaveFraction: 0,
       });
@@ -1227,11 +1445,24 @@ export async function computeKpi(
           isLiveSession: true,
         });
       } else if (isPresent || hasOpenLive) {
+        const isHalfDay = rec?.status === "half_day" && leaveFraction === 0;
         calendarDays.push({
           date: dateStr,
           weekday,
-          status: rec?.is_late ? "late" : leaveFraction > 0 ? "partial_leave" : "present",
-          label: rec?.is_late ? "Late Check-In" : leaveFraction > 0 ? "Half-Day Worked + Leave" : "Present",
+          status: rec?.is_late
+            ? "late"
+            : leaveFraction > 0
+            ? "partial_leave"
+            : isHalfDay
+            ? "half_day"
+            : "present",
+          label: rec?.is_late
+            ? "Late Check-In"
+            : leaveFraction > 0
+            ? "Half-Day Worked + Leave"
+            : isHalfDay
+            ? "Half Day"
+            : "Present",
           workedMinutes: dayMinutes,
           leaveFraction,
           isLiveSession: hasOpenLive,
@@ -1358,9 +1589,14 @@ export async function computeKpi(
       value: hoursRate,
       target: hoursTargetRate,
       unit: "%",
-      status: evaluateMetricStatus("worked_hours_vs_target", hoursRate, hoursTargetRate),
+      status:
+        hoursRate != null && (hasAbnormalHours || hasUnclosedSessions)
+          ? "at_risk"
+          : evaluateMetricStatus("worked_hours_vs_target", hoursRate, hoursTargetRate),
       displayValue: hoursDisplay,
       breakdown: `${(workedMinutes / 60).toFixed(1)}h worked${leaveCreditMinutes > 0 ? ` + ${(leaveCreditMinutes / 60).toFixed(1)}h leave` : ""}${holidayCreditMinutes > 0 ? ` + ${(holidayCreditMinutes / 60).toFixed(1)}h holiday` : ""}`,
+      details: anomalyFlags.length > 0 ? `Needs review: ${anomalyFlags.join(" · ")}` : undefined,
+      anomalyFlags: anomalyFlags.length > 0 ? anomalyFlags : undefined,
     }),
     tasks_completed_vs_assigned: applyAdj("tasks_completed_vs_assigned", {
       key: "tasks_completed_vs_assigned",
@@ -1425,13 +1661,20 @@ export async function computeKpi(
     }
   }
 
+  const hasTaskMetric =
+    typeof metricsRaw.tasks_completed_vs_assigned.value === "number" ||
+    typeof metricsRaw.task_on_time_rate.value === "number";
+  const hasAttendanceOrHoursMetric =
+    typeof metricsRaw.on_time_check_in_rate.value === "number" ||
+    typeof metricsRaw.days_worked_vs_expected.value === "number" ||
+    typeof metricsRaw.worked_hours_vs_target.value === "number";
+
   const overallScore =
     sourceErrors.length === 0 &&
-    (attendedScheduledWeight > 0 || periodTasks.length > 0 || dataPointsCount >= 2) &&
-    dataPointsCount >= 2 &&
+    hasTaskMetric &&
+    hasAttendanceOrHoursMetric &&
+    dataPointsCount >= 3 &&
     totalWeight > 0
-      ? Math.round(weightedSum / totalWeight)
-      : sourceErrors.length === 0 && dataPointsCount === 1 && totalWeight > 0 && attendedScheduledWeight > 0
       ? Math.round(weightedSum / totalWeight)
       : null;
 
@@ -1548,6 +1791,7 @@ export async function computeKpi(
       metric: "worked_hours_vs_target",
       explanation: `Combines ${(finalizedWorkedMinutes / 60).toFixed(1)}h finalized + ${(liveWorkedMinutes / 60).toFixed(1)}h live shift worked hours with ${(leaveCreditMinutes / 60).toFixed(1)}h approved leave credits and ${(holidayCreditMinutes / 60).toFixed(1)}h holiday credits against your ${(dailyTargetMinutes / 60).toFixed(1)}h/day policy target.`,
       formula: `(${(workedMinutes / 60).toFixed(1)}h worked + ${(leaveCreditMinutes / 60).toFixed(1)}h leave + ${(holidayCreditMinutes / 60).toFixed(1)}h holiday) = ${(effectiveMinutes / 60).toFixed(1)}h / ${(targetMinutes / 60).toFixed(1)}h target`,
+      limitationNote: anomalyFlags.length > 0 ? `Needs review: ${anomalyFlags.join(" · ")}` : null,
       adjustment: makeAdjMeta("worked_hours_vs_target"),
       rows: hoursDetailRows,
     },
@@ -1672,6 +1916,11 @@ export async function computeKpi(
       targetMinutes,
       dailyTargetMinutes,
       hasLiveSession: todayHasOpenSession,
+      hasAbnormalHours,
+      hasUnclosedSessions,
+      excessiveHoursDates,
+      unclosedSessionDates,
+      anomalyFlags,
     },
     calendarDays,
     actionableMissingDates,

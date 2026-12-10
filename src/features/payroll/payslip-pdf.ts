@@ -73,7 +73,7 @@ export function buildPayslipPdfBytes(input: PayslipPdfInput): Uint8Array {
     { text: `${isPaid ? "Confirmed Paid Date" : "Expected Payout Date"}: ${payoutDateText}   |   Provider Txn ID: ${verifiedRef || "Awaiting verification"}`, size: 10, gapAfter: 16 },
     { text: "ATTENDANCE & PAYABLE DAYS", bold: true, size: 12, gapAfter: 8 },
     { text: `Days Worked: ${input.actualWorkedDays}d   |   Approved Paid Leave: ${input.paidLeaveDays}d   |   Unpaid Days: ${input.unpaidDays}d`, size: 10, gapAfter: 6 },
-    { text: `Payable Working Days: ${input.payableWorkingDays}d / ${input.divisorDays || 30}d`, size: 10, gapAfter: 16 },
+    { text: `Payable Working Days: ${input.payableWorkingDays}d / ${input.divisorDays || 24}d`, size: 10, gapAfter: 16 },
     { text: "EARNINGS BREAKDOWN", bold: true, size: 12, gapAfter: 8 },
     { text: `Gross Pay Earned: ${formatPdfCurrency(input.grossPay)}`, size: 11, gapAfter: 6 },
     ...(typeof input.lopAmount === "number" || input.unpaidDays > 0

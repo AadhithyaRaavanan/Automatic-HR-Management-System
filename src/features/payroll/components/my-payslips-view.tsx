@@ -294,7 +294,7 @@ export function MyPayslipsView() {
                     </p>
                     <p className="text-[11px] text-text-secondary mt-0.5 tabular-nums">
                       {currentPayslip.payable_working_days}/
-                      {currentPayslip.calculation_breakdown?.divisorDays || 30} payable days
+                      {currentPayslip.calculation_breakdown?.divisorDays || 24} payable days
                     </p>
                   </div>
 

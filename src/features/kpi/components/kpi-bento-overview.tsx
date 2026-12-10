@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   Download,
   TrendingUp,
+  AlertTriangle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +26,9 @@ interface HoursBreakdown {
   workedMinutes?: number;
   effectiveMinutes?: number;
   targetMinutes?: number;
+  hasAbnormalHours?: boolean;
+  hasUnclosedSessions?: boolean;
+  anomalyFlags?: string[];
 }
 
 interface KpiBentoOverviewProps {
@@ -120,6 +124,8 @@ export function KpiBentoOverview({
   const trendText =
     previousPeriodComparable && trend != null
       ? `${trend >= 0 ? "+" : ""}${Math.round(trend)}% vs ${previousPeriodLabel}`
+      : overallScore == null
+      ? "Insufficient data"
       : `Target ${overallTarget}%`;
 
   // Use real multi-period history from /api/kpi/history, keeping the latest period synced with live kpiData
@@ -423,6 +429,16 @@ export function KpiBentoOverview({
               </div>
             </div>
           </div>
+          {hoursBreakdown?.anomalyFlags && hoursBreakdown.anomalyFlags.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onOpenMetric("worked_hours_vs_target", "Worked Hours vs Target")}
+              className="w-full text-left px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-[11px] font-medium flex items-start gap-2 hover:bg-amber-100/70 transition-colors cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{hoursBreakdown.anomalyFlags[0]}</span>
+            </button>
+          )}
         </div>
       </div>
 

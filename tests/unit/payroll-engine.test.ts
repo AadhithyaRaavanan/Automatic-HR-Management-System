@@ -130,10 +130,11 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     expect(result.paidLeaveDays).toBe(0.5);
     expect(result.unpaidDays).toBe(0.5);
     expect(result.payableWorkingDays).toBe(24.5);
-    // Daily rate = 15000 / 30 = 500; 0.5 unpaid = 250 deduction -> netPay = 14750
-    expect(result.dailyRate).toBe(500);
-    expect(result.totalDeductions).toBe(250);
-    expect(result.netPay).toBe(14750);
+    // Daily rate = 15000 / 24 = 625; 24.5 payable days * 625 = 15313
+    expect(result.divisorDays).toBe(24);
+    expect(result.dailyRate).toBe(625);
+    expect(result.totalDeductions).toBe(0);
+    expect(result.netPay).toBe(15313);
     expect(result.hasBlockingExceptions).toBe(false);
 
     // Recalculating again yields identical balances (no double-consumption)
@@ -147,7 +148,7 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       leaveBalances,
       holidays: [],
     });
-    expect(recalc.netPay).toBe(14750);
+    expect(recalc.netPay).toBe(15313);
     expect(recalc.quotas.find((q) => q.code === "EL")?.redeemedInMonth).toBe(0.5);
     expect(recalc.quotas.find((q) => q.code === "EL")?.remainingAfterMonth).toBe(9.5);
   });
@@ -199,9 +200,49 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     expect(elQ.remainingAfterMonth).toBe(0);
     expect(result.paidLeaveDays).toBe(2);
     expect(result.unpaidDays).toBe(1);
-    expect(result.netPay).toBe(14500);
+    expect(result.dailyRate).toBe(625);
+    expect(result.netPay).toBe(15000);
     // Input balances remained untouched
     expect(balances[0].used).toBe(5);
+  });
+
+  it("uses 24-day divisor (dailyRate = 15000 / 24 = 625) and scales payable salary by workedDaysInMonth", () => {
+    const cal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: BASE_EMP,
+      holidays: [],
+    });
+
+    for (const workedCount of [12, 20, 24]) {
+      const workedDates = cal.scheduledWorkingDates.slice(0, workedCount);
+      const absentDates = cal.scheduledWorkingDates.slice(workedCount);
+      const attendanceDays: PayrollAttendanceDayInput[] = [
+        ...makePresentAttendance(workedDates),
+        ...absentDates.map((d, i) => ({
+          id: `abs-${workedCount}-${i}`,
+          work_date: d,
+          status: "absent",
+          total_minutes: 0,
+        })),
+      ];
+      const res = calculateEmployeePayroll({
+        monthKey: "2026-11",
+        employee: BASE_EMP,
+        salaryProfile: { id: "p-24", employee_id: "emp-1", monthly_salary: 15000 },
+        attendanceDays,
+        regularizations: [],
+        leaveRequests: [],
+        leaveBalances: [],
+        holidays: [],
+      });
+
+      expect(res.divisorMode).toBe("24_days");
+      expect(res.divisorDays).toBe(24);
+      expect(res.dailyRate).toBe(625);
+      expect(res.actualWorkedDays).toBe(workedCount);
+      expect(res.grossPay).toBe(625 * workedCount);
+      expect(res.netPay).toBe(625 * workedCount);
+    }
   });
 
   it("prorates mid-month joiner window and surfaces explicit exceptions with source IDs and dates", () => {

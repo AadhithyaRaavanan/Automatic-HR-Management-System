@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { computeKpi } from "@/features/kpi/compute";
+import { isKpiLocalFallbackEnabled } from "@/features/kpi/excel-attendance-fixture";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +41,7 @@ export async function GET(request: NextRequest) {
   try {
     const { data: empMeta } = await (supabaseAdmin as any)
       .from("employees")
-      .select("id, organization_id, employment_category")
+      .select("id, full_name, email, organization_id, employment_category")
       .eq("id", employeeId)
       .maybeSingle();
 
@@ -49,7 +50,12 @@ export async function GET(request: NextRequest) {
       from,
       to,
       explicitEmployeeType || empMeta?.employment_category || undefined,
-      empMeta?.organization_id || caller.organizationId
+      empMeta?.organization_id || caller.organizationId,
+      {
+        allowLocalFallback: isKpiLocalFallbackEnabled(request),
+        employeeNameHint: empMeta?.full_name,
+        employeeEmailHint: empMeta?.email,
+      }
     );
 
     const detail = kpi.metricDetails[metric];

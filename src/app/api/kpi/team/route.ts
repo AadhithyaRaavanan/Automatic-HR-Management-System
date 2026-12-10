@@ -12,6 +12,10 @@ import {
   listFallbackGoalsFromAuditLogs,
   resolveKpiAdminClient,
 } from "@/features/kpi/goals-store";
+import {
+  EXCEL_FIXTURE_EMPLOYEES,
+  isKpiLocalFallbackEnabled,
+} from "@/features/kpi/excel-attendance-fixture";
 
 export const dynamic = "force-dynamic";
 
@@ -99,11 +103,22 @@ export async function GET(request: NextRequest) {
       employees = fallback.data;
       empErr = fallback.error;
     }
-    if (empErr) {
+    const canUseLocalFallback = isKpiLocalFallbackEnabled(request);
+    if (empErr && !canUseLocalFallback) {
       return NextResponse.json({ error: empErr.message }, { status: 500 });
     }
 
-    const empList = employees || [];
+    const empList =
+      (empErr || !employees || employees.length === 0) && canUseLocalFallback
+        ? EXCEL_FIXTURE_EMPLOYEES.map((fe) => ({
+            id: fe.id,
+            full_name: fe.full_name,
+            email: fe.email,
+            department_id: null,
+            employment_category: fe.employment_category,
+            departments: { id: "general", name: "General" },
+          }))
+        : employees || [];
     if (empList.length === 0) {
       return NextResponse.json({ team: [] });
     }
@@ -169,7 +184,12 @@ export async function GET(request: NextRequest) {
               from,
               to,
               emp.employment_category || "full_time",
-              caller.organizationId
+              caller.organizationId,
+              {
+                allowLocalFallback: canUseLocalFallback,
+                employeeNameHint: emp.full_name,
+                employeeEmailHint: emp.email,
+              }
             );
 
             const att1 = kpi.metrics.on_time_check_in_rate.value;

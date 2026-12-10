@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { ChevronRight, Clock } from "lucide-react";
+import { ChevronRight, Clock, AlertTriangle } from "lucide-react";
 import { KPI_CONFIG, getCategoryWeights } from "@/features/kpi/config";
 import { formatScoredMetricRow, getStatusDisplay } from "@/features/kpi/plain-language";
 import type { KpiHoursBreakdown } from "@/features/kpi/compute";
@@ -21,6 +21,7 @@ export interface MetricItemData {
   adjusted?: boolean;
   adjustmentReason?: string;
   originalValue?: number | null;
+  anomalyFlags?: string[];
 }
 
 interface KpiSimplifiedCardsProps {
@@ -114,6 +115,11 @@ export function KpiCategorySection({
             {row.adjusted && (
               <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
                 Adjusted
+              </span>
+            )}
+            {rawMetric?.anomalyFlags && rawMetric.anomalyFlags.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                Review hours
               </span>
             )}
           </div>
@@ -214,6 +220,12 @@ export function KpiCategorySection({
                 <span className="px-2 py-0.5 rounded-full bg-[#B7FF00] text-black text-[10px] font-bold">
                   Live shift active
                 </span>
+              )}
+              {hoursBreakdown.anomalyFlags && hoursBreakdown.anomalyFlags.length > 0 && (
+                <div className="w-full flex items-start gap-1.5 text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{hoursBreakdown.anomalyFlags.join(" · ")}</span>
+                </div>
               )}
             </div>
           )}

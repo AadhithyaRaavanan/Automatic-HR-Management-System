@@ -84,7 +84,10 @@ export async function loadActivePayrollPolicy(
     if (error || !data) return {};
     return {
       policyVersion: data.policy_version,
-      divisorMode: data.divisor_mode,
+      divisorMode:
+        !data.divisor_mode || data.divisor_mode === "30_days"
+          ? "24_days"
+          : data.divisor_mode,
       roundingMode: data.rounding_mode,
       timezone: data.timezone,
       weeklyOffDays: Array.isArray(data.weekly_off_days) ? data.weekly_off_days : [0],

@@ -201,7 +201,7 @@ export function getScoreSummaryInfo(params: {
 
     return {
       statusKey: "no_data",
-      comparisonLine: `No score yet · Target ${target}%`,
+      comparisonLine: `Insufficient data · Target ${target}%`,
       explanationLine,
       primaryDragKey: null,
     };

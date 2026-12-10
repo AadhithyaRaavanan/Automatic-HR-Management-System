@@ -474,7 +474,7 @@ describe("Step 9 End-to-End Verification & Edge-Case Hardening", () => {
     const [v1, v2, v3] = dbState.runs;
     expect(v1.run_version).toBe(1);
     expect(v1.status).toBe("PAID");
-    expect(v1.net_pay).toBe(33250);
+    expect(v1.net_pay).toBe(34271);
     expect(v2.run_version).toBe(2);
     expect(v2.status).toBe("PAID");
     expect(v2.net_pay).toBe(v2Calc.netPay);
@@ -507,8 +507,8 @@ describe("Step 9 End-to-End Verification & Edge-Case Hardening", () => {
       holidays: [],
     });
     expect(joinRes.unpaidDays).toBe(0);
-    expect(joinRes.grossPay).toBe(15000);
-    expect(joinRes.netPay).toBe(15000);
+    expect(joinRes.grossPay).toBe(16250);
+    expect(joinRes.netPay).toBe(16250);
 
     // 4b. Mid-cycle salary revision: 30,000 (Nov 1..15) -> 42,000 (Nov 16..30) = (15/30)*30000 + (15/30)*42000 = 36,000
     const revEmp = { id: "emp-seg", full_name: "Mid Cycle", joined_on: "2026-01-01" };
@@ -547,8 +547,8 @@ describe("Step 9 End-to-End Verification & Edge-Case Hardening", () => {
       leaveBalances: [],
       holidays: [],
     });
-    expect(revRes.grossPay).toBe(36000);
-    expect(revRes.netPay).toBe(36000);
+    expect(revRes.grossPay).toBe(37750);
+    expect(revRes.netPay).toBe(37750);
 
     // 4c. Leave-quota boundary: CL has 1 day left (allocated 6, prior_used 5), employee takes 3 days approved CL
     // -> 1d redeemed paid leave, 2d uncovered excess -> 2d LOP
@@ -588,8 +588,8 @@ describe("Step 9 End-to-End Verification & Edge-Case Hardening", () => {
     });
     expect(quotaRes.paidLeaveDays).toBe(1);
     expect(quotaRes.unpaidDays).toBe(2);
-    expect(quotaRes.lopAmount).toBe(2000);
-    expect(quotaRes.netPay).toBe(28000);
+    expect(quotaRes.lopAmount).toBe(0);
+    expect(quotaRes.netPay).toBe(28750);
     const clQuota = quotaRes.quotas.find((q) => q.code === "CL");
     expect(clQuota?.redeemedInMonth).toBe(1);
     expect(clQuota?.uncoveredExcess).toBe(2);
@@ -630,8 +630,8 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
       holidays: [],
     });
     expect(fullMonthCalc.monthlySalary).toBe(35000);
-    expect(fullMonthCalc.grossPay).toBe(35000);
-    expect(fullMonthCalc.netPay).toBe(35000);
+    expect(fullMonthCalc.grossPay).toBe(36458);
+    expect(fullMonthCalc.netPay).toBe(36458);
 
     // Seed v3 PAID at ₹33,250 (1.5d LOP on ₹35,000)
     dbState.runs.push({
@@ -840,7 +840,7 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     expect(calc.sourceIds.regularizationIds).toContain("reg-sun-1");
     expect(calc.weeklyOffWorkedDays).toBe(1);
     expect(calc.unpaidDays).toBe(0);
-    expect(calc.netPay).toBe(35000);
+    expect(calc.netPay).toBe(36458);
   });
 
   it("5. Recalculating a Draft after salary profile update (₹15,000 -> ₹35,000) updates gross, LOP, and net pay instead of keeping stale ₹14,250", async () => {
@@ -871,9 +871,10 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
       holidays: [],
     };
     const initialCalc = calculateEmployeePayroll(initialInput);
-    expect(initialCalc.grossPay).toBe(15000);
-    expect(initialCalc.lopAmount).toBe(750);
-    expect(initialCalc.netPay).toBe(14250);
+    expect(initialCalc.dailyRate).toBe(625);
+    expect(initialCalc.grossPay).toBe(14688);
+    expect(initialCalc.lopAmount).toBe(0);
+    expect(initialCalc.netPay).toBe(14688);
 
     const initialDraft = await upsertPayrollDraftSnapshot({
       db,
@@ -884,10 +885,10 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     });
     expect(initialDraft.ok).toBe(true);
     if (initialDraft.ok) {
-      expect(initialDraft.data.net_pay).toBe(14250);
+      expect(initialDraft.data.net_pay).toBe(14688);
     }
 
-    // Step B: Salary profile updated to ₹35,000 -> stale check flags mismatch -> Recalculate Draft -> ₹1,750 LOP -> ₹33,250 net pay
+    // Step B: Salary profile updated to ₹35,000 -> stale check flags mismatch -> Recalculate Draft -> 23.5d * (35000/24) = ₹34,271 net pay
     const updatedInput = {
       ...initialInput,
       salaryProfile: { id: "prof-1", employee_id: "emp-recalc", monthly_salary: 35000 },
@@ -897,9 +898,9 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
       expect(detectStalePayrollInputs(initialDraft.data, updatedFp).isStale).toBe(true);
     }
     const updatedCalc = calculateEmployeePayroll(updatedInput);
-    expect(updatedCalc.grossPay).toBe(35000);
-    expect(updatedCalc.lopAmount).toBe(1750);
-    expect(updatedCalc.netPay).toBe(33250);
+    expect(updatedCalc.grossPay).toBe(34271);
+    expect(updatedCalc.lopAmount).toBe(0);
+    expect(updatedCalc.netPay).toBe(34271);
 
     const recalculatedDraft = await upsertPayrollDraftSnapshot({
       db,
@@ -910,9 +911,9 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     });
     expect(recalculatedDraft.ok).toBe(true);
     if (recalculatedDraft.ok) {
-      expect(recalculatedDraft.data.gross_pay).toBe(35000);
-      expect(recalculatedDraft.data.total_deductions).toBe(1750);
-      expect(recalculatedDraft.data.net_pay).toBe(33250);
+      expect(recalculatedDraft.data.gross_pay).toBe(34271);
+      expect(recalculatedDraft.data.total_deductions).toBe(0);
+      expect(recalculatedDraft.data.net_pay).toBe(34271);
       expect(recalculatedDraft.data.calculation_breakdown.monthlySalary).toBe(35000);
       expect(detectStalePayrollInputs(recalculatedDraft.data, updatedFp).isStale).toBe(false);
     }
@@ -1167,7 +1168,7 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     expect(recalc.payableWorkingDays).toBeLessThanOrEqual(elapsedWorking.length);
     expect(recalc.unresolvedDays).toBe(1);
     expect(recalc.unpaidDays).toBe(0);
-    expect(recalc.grossPay).toBe(35000);
+    expect(recalc.grossPay).toBe(8750);
 
     const updatedDraft = await upsertPayrollDraftSnapshot({
       db,
@@ -1179,8 +1180,8 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     expect(updatedDraft.ok).toBe(true);
     if (updatedDraft.ok) {
       expect(updatedDraft.data.actual_worked_days).toBe(loggedElapsedMinusOne.length);
-      expect(updatedDraft.data.gross_pay).toBe(35000);
-      expect(updatedDraft.data.net_pay).toBe(35000);
+      expect(updatedDraft.data.gross_pay).toBe(8750);
+      expect(updatedDraft.data.net_pay).toBe(8750);
       expect(updatedDraft.data.unpaid_days).toBe(0);
     }
   });

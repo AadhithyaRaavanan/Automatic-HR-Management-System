@@ -7,6 +7,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { resolveTenantCaller } from "@/features/auth/tenant-context";
 import { isKpiEnabledForUser } from "@/lib/features";
+import { isDemoModeEnabled } from "@/lib/config/demo";
+import { findExcelFixtureEmployee } from "@/features/kpi/excel-attendance-fixture";
 
 export interface CallerContext {
   userId: string;
@@ -26,6 +28,28 @@ export async function getKpiCallerContext(
     });
 
     if ("response" in result) {
+      // In local dev / demo fallback mode, do not block /kpi when no active org membership row exists yet
+      if (
+        process.env.NODE_ENV !== "production" &&
+        (process.env.NODE_ENV === "development" || isDemoModeEnabled()) &&
+        result.response.status === 403
+      ) {
+        try {
+          const body = await result.response.clone().json();
+          if (/no active organization membership found/i.test(String(body?.error || ""))) {
+            return {
+              caller: {
+                userId: "00000000-0000-0000-0000-000000000001",
+                email: "aadhithya.raavanan@gmail.com",
+                role: "admin",
+                departmentId: null,
+                organizationId: "00000000-0000-0000-0000-000000000001",
+              },
+              errorResponse: null,
+            };
+          }
+        } catch {}
+      }
       return { caller: null, errorResponse: result.response };
     }
 
@@ -81,6 +105,16 @@ export async function verifyEmployeeAccess(
 
   if (targetEmp?.organization_id && targetEmp.organization_id !== caller.organizationId) {
     return false;
+  }
+
+  // Locally (non-production), allow admins to view 7-employee dev fixture targets when DB employees table is empty/missing
+  if (
+    process.env.NODE_ENV !== "production" &&
+    caller.role === "admin" &&
+    !targetEmp &&
+    findExcelFixtureEmployee({ employeeId: targetEmployeeId })
+  ) {
+    return true;
   }
 
   let orgMem: any = null;

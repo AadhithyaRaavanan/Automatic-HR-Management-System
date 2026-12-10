@@ -9,7 +9,7 @@ export const DEFAULT_PAYROLL_POLICY: PayrollPolicyConfig = {
   policyVersion: "2026.2.0",
   timezone: "Asia/Kolkata",
   weeklyOffDays: [0], // Sundays only; Saturdays remain working days by default
-  divisorMode: "30_days",
+  divisorMode: "24_days",
   roundingMode: "nearest_integer",
   payoutDayOfMonth: 7,
   payoutNonWorkingAdjustment: "next_working_day",

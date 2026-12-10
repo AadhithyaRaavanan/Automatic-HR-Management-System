@@ -56,7 +56,7 @@ export function calculateEmployeePayroll(
   }
 
   if (
-    !["30_days", "calendar_days", "scheduled_working_days"].includes(policy.divisorMode)
+    !["24_days", "30_days", "calendar_days", "scheduled_working_days"].includes(policy.divisorMode)
   ) {
     exceptions.push({
       code: "INVALID_POLICY",
@@ -113,8 +113,10 @@ export function calculateEmployeePayroll(
   const primaryProfile = activeSegments[0] || input.salaryProfile;
   const monthlySalary = Math.max(0, Number(primaryProfile?.monthly_salary || 0));
 
-  let divisorDays = 30;
-  if (policy.divisorMode === "calendar_days") {
+  let divisorDays = 24;
+  if (policy.divisorMode === "30_days") {
+    divisorDays = 30;
+  } else if (policy.divisorMode === "calendar_days") {
     divisorDays = calendar.calendarDays;
   } else if (policy.divisorMode === "scheduled_working_days") {
     divisorDays = calendar.scheduledWorkingDays;
@@ -146,7 +148,11 @@ export function calculateEmployeePayroll(
       const segDaily = divisorDays > 0 ? segSalary / divisorDays : 0;
       const dayRecon = reconByDate.get(date);
 
-      if (policy.divisorMode === "scheduled_working_days") {
+      if (policy.divisorMode === "24_days") {
+        if (dayRecon?.isScheduledWorkingDay && dayRecon.payableFraction > 0) {
+          proratedBaseBeforeUnpaidRaw += segDaily * dayRecon.payableFraction;
+        }
+      } else if (policy.divisorMode === "scheduled_working_days") {
         if (dayRecon?.isScheduledWorkingDay) {
           proratedBaseBeforeUnpaidRaw += segDaily;
           unpaidDeductionRaw += segDaily * (dayRecon.unpaidFraction || 0);
@@ -159,6 +165,10 @@ export function calculateEmployeePayroll(
         }
       }
     }
+  } else if (policy.divisorMode === "24_days") {
+    // 24-day divisor: dailyRate = monthlySalary / 24, earned salary = dailyRate * payableWorkingDays
+    proratedBaseBeforeUnpaidRaw = dailyRateRaw * payableWorkingDays;
+    unpaidDeductionRaw = 0;
   } else if (policy.divisorMode === "scheduled_working_days") {
     proratedBaseBeforeUnpaidRaw = dailyRateRaw * calendar.eligibleWorkingDays;
     unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;

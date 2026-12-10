@@ -4,6 +4,7 @@ import * as React from "react";
 import { IndianRupee, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  canManagePayroll,
   formatInr,
   getSalaryProfilePolicyPreview,
   normalizePayrollDepartmentLabel,
@@ -15,6 +16,7 @@ interface PayProfilesTabProps {
   employee: DirectoryPayrollEmployee;
   organizationId?: string | null;
   policy?: Partial<PayrollPolicyConfig>;
+  userRole?: string;
   onProfileSaved: (
     employeeId?: string,
     savedProfile?: { monthlySalary: number; updatedAt?: string }
@@ -25,8 +27,10 @@ export function PayProfilesTab({
   employee,
   organizationId,
   policy,
+  userRole,
   onProfileSaved,
 }: PayProfilesTabProps) {
+  const isAdminOrHr = canManagePayroll(userRole ?? "admin");
   const [monthlySalary, setMonthlySalary] = React.useState<string>(
     employee.profile.monthlySalary > 0 ? String(employee.profile.monthlySalary) : ""
   );
@@ -106,14 +110,16 @@ export function PayProfilesTab({
           </p>
         </div>
 
-        <div className="px-3.5 py-2 rounded-xl bg-brand-purple/5 border border-brand-purple/15 sm:text-right shrink-0">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-text-secondary">
-            {policyPreview.rateLabel}
-          </p>
-          <p className="text-sm font-extrabold text-brand-purple tabular-nums">
-            {parsedSalary > 0 ? `${formatInr(policyPreview.dailyRatePreview)} / day` : "—"}
-          </p>
-        </div>
+        {isAdminOrHr && (
+          <div className="px-3.5 py-2 rounded-xl bg-brand-purple/5 border border-brand-purple/15 sm:text-right shrink-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-text-secondary">
+              {policyPreview.rateLabel}
+            </p>
+            <p className="text-sm font-extrabold text-brand-purple tabular-nums">
+              {parsedSalary > 0 ? `${formatInr(policyPreview.dailyRatePreview)} / day` : "—"}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Monthly Salary */}

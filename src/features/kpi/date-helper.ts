@@ -45,6 +45,94 @@ export function getKolkataTodayParts(): { year: number; month: number; day: numb
   return { year, month, day };
 }
 
+export interface KpiHistoryPeriodSlice {
+  label: string;
+  from: string;
+  to: string;
+}
+
+/**
+ * Generates Sunday-aligned week, calendar month, or calendar quarter buckets
+ * for KPI history charts (`Hours & Attendance`, `Reliability Balance`, `Performance Trend`).
+ */
+export function calculateKpiHistoricalPeriods(
+  count: number,
+  periodType: string = "month",
+  referenceTodayIso?: string
+): KpiHistoryPeriodSlice[] {
+  const slices: KpiHistoryPeriodSlice[] = [];
+  const todayIso = referenceTodayIso || getKolkataToday();
+  const [curYear, curMonth, curDay] = referenceTodayIso
+    ? referenceTodayIso.split("-").map(Number)
+    : (() => {
+        const p = getKolkataTodayParts();
+        return [p.year, p.month, p.day];
+      })();
+
+  for (let i = count - 1; i >= 0; i--) {
+    if (periodType === "week") {
+      const anchor = new Date(Date.UTC(curYear, curMonth - 1, curDay));
+      const shifted = new Date(anchor.getTime() - i * 7 * 24 * 60 * 60 * 1000);
+      const shiftedIso = `${shifted.getUTCFullYear()}-${pad2(shifted.getUTCMonth() + 1)}-${pad2(shifted.getUTCDate())}`;
+      const { from: fromStr, to: weekEndStr } = getKolkataWeekBounds(shiftedIso);
+      const [, startM, startD] = fromStr.split("-").map(Number);
+      const label = `${startD} ${MONTH_SHORT[startM - 1]}`;
+      slices.push({
+        label,
+        from: fromStr,
+        to: weekEndStr > todayIso ? todayIso : weekEndStr,
+      });
+    } else if (periodType === "quarter") {
+      const totalMonths = curYear * 12 + (curMonth - 1) - i * 3;
+      const y = Math.floor(totalMonths / 12);
+      const m = totalMonths % 12;
+      const q = Math.floor(m / 3) + 1;
+      const qStartMonth = (q - 1) * 3 + 1;
+      const qEndMonth = q * 3;
+      const lastDay = new Date(y, qEndMonth, 0).getDate();
+      const from = `${y}-${pad2(qStartMonth)}-01`;
+      const end = `${y}-${pad2(qEndMonth)}-${pad2(lastDay)}`;
+      slices.push({
+        label: `Q${q} ${y}`,
+        from,
+        to: end > todayIso ? todayIso : end,
+      });
+    } else {
+      const totalMonths = curYear * 12 + (curMonth - 1) - i;
+      const y = Math.floor(totalMonths / 12);
+      const m = totalMonths % 12;
+      const monthNum = m + 1;
+      const lastDay = new Date(y, monthNum, 0).getDate();
+      const from = `${y}-${pad2(monthNum)}-01`;
+      const end = `${y}-${pad2(monthNum)}-${pad2(lastDay)}`;
+      const label = MONTH_SHORT[m];
+      slices.push({
+        label,
+        from,
+        to: end > todayIso ? todayIso : end,
+      });
+    }
+  }
+
+  return slices;
+}
+
+/**
+ * Returns Sunday..Saturday ISO bounds for the week containing `isoDate` (YYYY-MM-DD).
+ * Matches the Sunday-first calendar grid (`Sun..Sat`).
+ */
+export function getKolkataWeekBounds(isoDate: string): { from: string; to: string } {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const anchor = new Date(Date.UTC(y, m - 1, d));
+  const dayOfWeek = anchor.getUTCDay(); // 0 = Sunday .. 6 = Saturday
+  const start = new Date(anchor.getTime() - dayOfWeek * 24 * 60 * 60 * 1000);
+  const end = new Date(start.getTime() + 6 * 24 * 60 * 60 * 1000);
+  return {
+    from: `${start.getUTCFullYear()}-${pad2(start.getUTCMonth() + 1)}-${pad2(start.getUTCDate())}`,
+    to: `${end.getUTCFullYear()}-${pad2(end.getUTCMonth() + 1)}-${pad2(end.getUTCDate())}`,
+  };
+}
+
 /**
  * Computes exact Asia/Kolkata date ranges for period presets.
  * Default period: current month to date (e.g. 2026-11-01 to 2026-11-20).
@@ -70,11 +158,13 @@ export function getKolkataPresetDates(
   }
 
   if (preset === "week") {
-    // 7 days ending today or on the target date
-    const anchor = new Date(Date.UTC(y, m - 1, nowDay));
-    const start = new Date(anchor.getTime() - 6 * 24 * 60 * 60 * 1000);
-    const from = `${start.getUTCFullYear()}-${pad2(start.getUTCMonth() + 1)}-${pad2(start.getUTCDate())}`;
-    return { from, to: todayStr };
+    // Sunday-aligned week containing the target date, clamped to today for the active week
+    const targetIso = `${y}-${pad2(m)}-${pad2(nowDay)}`;
+    const bounds = getKolkataWeekBounds(targetIso);
+    return {
+      from: bounds.from,
+      to: bounds.from <= todayStr && bounds.to > todayStr ? todayStr : bounds.to,
+    };
   }
 
   if (preset === "quarter") {
@@ -133,7 +223,7 @@ export function formatKpiPeriodLabel(
   }
 
   if (preset === "week") {
-    const suffix = to === todayIso ? " · Last 7 days" : ` ${toY}`;
+    const suffix = to === todayIso ? " · Week to date" : ` ${toY}`;
     if (y === toY && m === toM) {
       return `${d}–${toD} ${MONTH_NAMES[m - 1]}${suffix}`;
     }

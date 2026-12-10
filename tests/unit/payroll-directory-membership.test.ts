@@ -486,6 +486,7 @@ describe("GET /api/payroll/directory organization membership resolution", () => 
       leaveRequests: [],
       leaveBalances: [],
       holidays: [],
+      policy: { divisorMode: "30_days" },
     });
 
     expect(lopOnly.unpaidDays).toBe(1.5);
@@ -520,6 +521,7 @@ describe("GET /api/payroll/directory organization membership resolution", () => 
       leaveRequests: [],
       leaveBalances: [],
       holidays: [],
+      policy: { divisorMode: "30_days" },
     });
 
     expect(withOtherDed.lopAmount).toBe(1750);

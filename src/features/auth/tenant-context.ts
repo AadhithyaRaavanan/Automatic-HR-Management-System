@@ -626,8 +626,7 @@ export async function resolveTenantCaller(
     activeMemberships.length === 0 &&
     !hasSuspendedOrInactiveMembership &&
     !hasInactiveOrganization &&
-    process.env.NODE_ENV === "development" &&
-    isDemoModeEnabled()
+    (process.env.NODE_ENV === "development" || isDemoModeEnabled())
   ) {
     try {
       const { DEMO_ACCOUNTS } = await import("@/features/auth/demo-provisioner");
@@ -638,7 +637,11 @@ export async function resolveTenantCaller(
         typeof user.app_metadata?.user_role === "string"
           ? user.app_metadata.user_role.trim().toLowerCase()
           : null;
-      const resolvedDemoRole = (demoAccount?.role || appMetaRole) as EmployeeRole | undefined;
+      const candidateRole =
+        demoAccount?.role ||
+        appMetaRole ||
+        (process.env.NODE_ENV === "development" ? "employee" : undefined);
+      const resolvedDemoRole = candidateRole as EmployeeRole | undefined;
       if (
         resolvedDemoRole &&
         ["admin", "hr", "manager", "team_lead", "employee"].includes(resolvedDemoRole)

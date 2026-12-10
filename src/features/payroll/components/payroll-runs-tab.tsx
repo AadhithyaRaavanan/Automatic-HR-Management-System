@@ -25,6 +25,7 @@ import { Modal } from "@/components/ui/modal";
 import {
   PayrollRunStatus,
   PostPaymentRevisionDelta,
+  canManagePayroll,
   formatDaysWorkedSubtext,
   formatInr,
   formatMonthKeyLabel,
@@ -113,6 +114,7 @@ export function PayrollRunsTab({
   initialRun = null,
 }: PayrollRunsTabProps) {
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>(initialMonthKey);
+  const isAdminOrHr = canManagePayroll(userRole);
   const [loading, setLoading] = React.useState(!initialLiveCalculation);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
 
@@ -569,7 +571,7 @@ export function PayrollRunsTab({
       ? snapshotMonthlySalary
       : employee.profile.monthlySalary;
 
-  const effectiveDivisorDays = activeCalc?.divisorDays || 30;
+  const effectiveDivisorDays = activeCalc?.divisorDays || 24;
   const effectiveDailyRate =
     activeCalc &&
     effectiveMonthlySalary > 0 &&
@@ -584,7 +586,7 @@ export function PayrollRunsTab({
         divisorMode: activeCalc.divisorMode,
         divisorDays: activeCalc.divisorDays,
       })
-    : "30d divisor";
+    : "24d divisor";
 
   const daysWorkedSubtext = activeCalc
     ? formatDaysWorkedSubtext({
@@ -690,8 +692,10 @@ export function PayrollRunsTab({
               )}
             </div>
             <p className="text-xs text-text-secondary mt-0.5 tabular-nums">
-              Base {effectiveMonthlySalary > 0 ? `${formatInr(effectiveMonthlySalary)}/mo` : "Not set"} ·{" "}
-              {effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day` : "—"}
+              Base {effectiveMonthlySalary > 0 ? `${formatInr(effectiveMonthlySalary)}/mo` : "Not set"}
+              {isAdminOrHr
+                ? ` · ${effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day` : "—"}`
+                : ""}
               {run?.revision_reason ? ` · Note: ${run.revision_reason}` : ""}
             </p>
           </div>
@@ -835,10 +839,14 @@ export function PayrollRunsTab({
                   : "Not set"}
               </p>
               <p className="text-[11px] text-text-secondary tabular-nums truncate">
-                {effectiveDailyRate > 0
-                  ? activeCalc && snapshotMonthlySalary === effectiveMonthlySalary
-                    ? `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d divisor)`
-                    : `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d est.)`
+                {isAdminOrHr
+                  ? effectiveDailyRate > 0
+                    ? activeCalc && snapshotMonthlySalary === effectiveMonthlySalary
+                      ? `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d divisor)`
+                      : `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d est.)`
+                    : "Set monthly salary in Salary & Payout"
+                  : effectiveMonthlySalary > 0
+                  ? "Monthly base salary"
                   : "Set monthly salary in Salary & Payout"}
               </p>
             </div>
@@ -856,7 +864,11 @@ export function PayrollRunsTab({
                 {activeCalc ? `${activeCalc.actualWorkedDays}d` : loading ? "…" : "—"}
               </p>
               <p className="text-[11px] text-text-secondary tabular-nums truncate">
-                {daysWorkedSubtext}
+                {isAdminOrHr
+                  ? daysWorkedSubtext
+                  : activeCalc
+                  ? `${activeCalc.payableWorkingDays}d payable`
+                  : "Loading period attendance…"}
               </p>
             </div>
           </div>
@@ -1172,7 +1184,8 @@ export function PayrollRunsTab({
                         {activeCalc.actualWorkedDays}d / {activeCalc.paidLeaveDays}d
                       </p>
                       <p className="text-[10px] text-text-secondary tabular-nums">
-                        Payable: {activeCalc.payableWorkingDays}d · {divisorLabel}
+                        Payable: {activeCalc.payableWorkingDays}d
+                        {isAdminOrHr ? ` · ${divisorLabel}` : ""}
                       </p>
                     </div>
 

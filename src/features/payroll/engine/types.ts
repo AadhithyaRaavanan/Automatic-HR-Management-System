@@ -1,4 +1,5 @@
 export type PayrollDivisorMode =
+  | "24_days"
   | "30_days"
   | "calendar_days"
   | "scheduled_working_days";

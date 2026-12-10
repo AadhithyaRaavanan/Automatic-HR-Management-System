@@ -7,6 +7,7 @@ import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { computeKpi } from "@/features/kpi/compute";
 import { getKolkataPresetDates } from "@/features/kpi/date-helper";
+import { isKpiLocalFallbackEnabled } from "@/features/kpi/excel-attendance-fixture";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -38,7 +39,9 @@ export async function GET(request: NextRequest) {
   }
 
   const { from, to } = getKolkataPresetDates("month");
-  const kpiResult = await computeKpi(targetEmployeeId, from, to, undefined, caller.organizationId);
+  const kpiResult = await computeKpi(targetEmployeeId, from, to, undefined, caller.organizationId, {
+    allowLocalFallback: isKpiLocalFallbackEnabled(request),
+  });
 
   return NextResponse.json({
     overallScore: kpiResult.overallScore ?? 0,

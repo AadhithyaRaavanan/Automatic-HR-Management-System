@@ -367,7 +367,7 @@ export function buildDevDemoCalculationInput(params: {
     holidays,
     policy: {
       policyVersion: "2026.2.0",
-      divisorMode: "30_days",
+      divisorMode: "24_days",
       roundingMode: "nearest_integer",
       timezone: "Asia/Kolkata",
       weeklyOffDays: [0],

@@ -6,6 +6,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getKpiCallerContext, verifyEmployeeAccess } from "@/features/kpi/auth-helper";
 import { computeKpi } from "@/features/kpi/compute";
+import { isKpiLocalFallbackEnabled } from "@/features/kpi/excel-attendance-fixture";
 import { sanitizeSpreadsheetCell } from "@/lib/utils";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getKolkataPresetDates } from "@/features/kpi/date-helper";
@@ -50,7 +51,12 @@ export async function GET(request: NextRequest) {
     from,
     to,
     employeeType || empRes.data?.employment_category || undefined,
-    empRes.data?.organization_id || caller.organizationId
+    empRes.data?.organization_id || caller.organizationId,
+    {
+      allowLocalFallback: isKpiLocalFallbackEnabled(request),
+      employeeNameHint: empRes.data?.full_name,
+      employeeEmailHint: empRes.data?.email,
+    }
   );
 
   const empName = empRes.data?.full_name || empRes.data?.email || "Employee";
