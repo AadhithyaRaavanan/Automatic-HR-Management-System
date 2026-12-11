@@ -104,10 +104,15 @@ describe("PayrollRunsTab open-period preview UI", () => {
       })
     );
 
-    expect(html).toContain("Period Calculation — Aadhithya Raavanan");
-    expect(html).toContain("Preview — Month not closed");
-    expect(html).toContain("08 Dec 2026");
-    expect(html).toContain("Provisional preview");
+    expect(html).toContain(">Period Calculation<");
+    expect(html).not.toContain("Period Calculation — Aadhithya Raavanan");
+    expect(html).toContain("Preview · Ready");
+    expect(html).toContain("Provisional preview, approval locked until the month closes (as of 08 Dec 2026)");
+    expect(html).not.toContain("Base ");
+    expect(html).toContain("Earned so far (");
+    expect(html).toContain("Projected ₹35,000");
+    expect(html).not.toContain(">Calculate Draft<");
+    expect(html).toContain(">Recalculate<");
     expect(html).toContain("disabled");
   });
 
@@ -206,7 +211,9 @@ describe("PayrollRunsTab open-period preview UI", () => {
       })
     );
 
-    expect(html).not.toContain("Preview — Month not closed");
+    expect(html).not.toContain("Preview ·");
+    expect(html).not.toContain("Provisional preview, approval locked until the month closes");
+    expect(html).toContain("Draft · Ready");
     expect(html).toContain(">Approve &amp; Publish<");
     expect(html).not.toContain("Approval is locked while month is open");
   });
@@ -587,5 +594,186 @@ describe("PayrollRunsTab open-period preview UI", () => {
     );
     expect(html).not.toContain("Mid-month join:");
     expect(html).toContain("Expand Table");
+  });
+
+  it("7. Does not leak stale DRAFT snapshot salary (e.g. ₹12,000/mo) into Period Calculation header or Salary tile when profile.monthlySalary is 0", () => {
+    const noProfileEmp: DirectoryPayrollEmployee = {
+      employeeId: "emp-no-prof",
+      fullName: "No Profile Emp",
+      email: "noprof@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-01-01",
+      status: "active",
+      profile: {
+        id: null,
+        monthlySalary: 0,
+        updatedAt: "Not configured",
+        paymentMethod: "upi",
+      },
+    };
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-no-prof", full_name: "No Profile Emp", joined_on: "2026-01-01" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const staleDraftCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-no-prof", full_name: "No Profile Emp", joined_on: "2026-01-01" },
+      salaryProfile: { id: "prof-stale", employee_id: "emp-no-prof", monthly_salary: 12000 },
+      attendanceDays: novCal.scheduledWorkingDates.map((d, i) => ({
+        id: `np-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      regularizations: [],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee: noProfileEmp,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: staleDraftCalc,
+        initialRun: {
+          id: "run-draft-stale",
+          organization_id: "org-1",
+          employee_id: "emp-no-prof",
+          payroll_month: "2026-11",
+          run_version: 1,
+          status: "DRAFT",
+          policy_version: staleDraftCalc.policyVersion,
+          input_fingerprint: "fp-stale",
+          calculation_breakdown: staleDraftCalc,
+          source_snapshot: {},
+          exceptions: [],
+          has_blocking_exceptions: true,
+          actual_worked_days: staleDraftCalc.actualWorkedDays,
+          paid_leave_days: 0,
+          unpaid_days: 0,
+          payable_working_days: staleDraftCalc.payableWorkingDays,
+          gross_pay: 0,
+          total_deductions: 0,
+          net_pay: 0,
+          payment_method: "upi",
+          masked_payment_destination: null,
+          payout_idempotency_key: null,
+          payout_reference: null,
+          approved_by: null,
+          approved_at: null,
+          paid_at: null,
+          supersedes_run_id: null,
+          revision_reason: null,
+          created_by: "admin-1",
+        },
+      })
+    );
+
+    expect(html).toContain("Not set");
+    expect(html).toContain("Draft · Blocked");
+    expect(html).not.toContain("12,000");
+  });
+
+  it("8. Blocks Period Calculation when KPI Tasks Test Employee has no active salary profile (never falls back to ₹15,000/mo)", () => {
+    const kpiNoSalaryEmp: DirectoryPayrollEmployee = {
+      employeeId: "emp-kpi-no-sal",
+      fullName: "KPI Tasks Test Employee",
+      email: "kpi.employee@zenxea.com",
+      department: "Operations",
+      designation: "Operations Specialist",
+      joinedOn: "2026-01-01",
+      status: "active",
+      profile: {
+        id: null,
+        monthlySalary: 0,
+        updatedAt: "Not configured",
+        paymentMethod: "upi",
+      },
+    };
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-kpi-no-sal", full_name: "KPI Tasks Test Employee", joined_on: "2026-01-01" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const missingCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-kpi-no-sal", full_name: "KPI Tasks Test Employee", joined_on: "2026-01-01" },
+      salaryProfile: null,
+      attendanceDays: novCal.scheduledWorkingDates.map((d, i) => ({
+        id: `k-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      regularizations: [],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    expect(missingCalc.monthlySalary).toBe(0);
+    expect(missingCalc.netPay).toBe(0);
+    expect(missingCalc.hasBlockingExceptions).toBe(true);
+    expect(missingCalc.exceptions.some((e) => e.code === "MISSING_SALARY_PROFILE")).toBe(true);
+
+    const missingHtml = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee: kpiNoSalaryEmp,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: missingCalc,
+      })
+    );
+    expect(missingHtml).toContain("Not set");
+    expect(missingHtml).toContain("Draft · Blocked");
+    expect(missingHtml).toContain("1 issue:");
+    expect(missingHtml).toContain("missing salary profile");
+    expect(missingHtml).toContain(">Fix<");
+
+    // Even if a stale 15000 draft calculation were passed, PayrollRunsTab keeps it blocked at ₹0 / Not set
+    const stale15kCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-kpi-no-sal", full_name: "KPI Tasks Test Employee", joined_on: "2026-01-01" },
+      salaryProfile: { id: "prof-stale-15k", employee_id: "emp-kpi-no-sal", monthly_salary: 15000 },
+      attendanceDays: novCal.scheduledWorkingDates.map((d, i) => ({
+        id: `k2-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      regularizations: [],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee: kpiNoSalaryEmp,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: stale15kCalc,
+      })
+    );
+
+    expect(html).toContain("Not set");
+    expect(html).toContain("Draft · Blocked");
+    expect(html).not.toContain("15,000");
   });
 });

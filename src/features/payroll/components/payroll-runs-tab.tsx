@@ -262,20 +262,51 @@ export function PayrollRunsTab({
   const hasSnapshotSalaryMismatch =
     !isImmutable &&
     Boolean(
-      run?.calculation_breakdown &&
+      (run?.calculation_breakdown &&
         liveCalc &&
         Math.round(Number(run.calculation_breakdown.monthlySalary || 0)) !==
-          Math.round(Number(liveCalc.monthlySalary || 0))
+          Math.round(Number(liveCalc.monthlySalary || 0))) ||
+        (employee.profile.monthlySalary <= 0 &&
+          Number(run?.calculation_breakdown?.monthlySalary || 0) > 0)
     );
 
   const effectiveStale = isStale || hasSnapshotSalaryMismatch;
 
   const activeCalc: PayrollCalculationResult | null = React.useMemo(() => {
-    if (run && !effectiveStale && run.calculation_breakdown) {
-      return run.calculation_breakdown;
+    const candidate =
+      run && !effectiveStale && run.calculation_breakdown
+        ? run.calculation_breakdown
+        : liveCalc;
+    if (!candidate) return null;
+    if (employee.profile.monthlySalary <= 0 && !isImmutable && Number(candidate.monthlySalary || 0) > 0) {
+      const hasMissingSalaryExc = candidate.exceptions.some(
+        (e) => e.code === "MISSING_SALARY_PROFILE"
+      );
+      return {
+        ...candidate,
+        monthlySalary: 0,
+        dailyRate: 0,
+        proratedBaseSalary: 0,
+        grossPay: 0,
+        lopAmount: 0,
+        totalDeductions: 0,
+        netPay: 0,
+        hasBlockingExceptions: true,
+        exceptions: hasMissingSalaryExc
+          ? candidate.exceptions
+          : [
+              {
+                code: "MISSING_SALARY_PROFILE",
+                severity: "blocking",
+                message: `Active salary profile with positive monthly salary is missing for ${employee.fullName || "this employee"}.`,
+                sourceIds: [employee.employeeId],
+              },
+              ...candidate.exceptions,
+            ],
+      };
     }
-    return liveCalc;
-  }, [run, effectiveStale, liveCalc]);
+    return candidate;
+  }, [run, effectiveStale, liveCalc, employee.profile.monthlySalary, employee.fullName, employee.employeeId, isImmutable]);
 
   const handleCalculateSingle = async () => {
     setBusyAction("calculate");
@@ -574,9 +605,11 @@ export function PayrollRunsTab({
   }, [activeCalc]);
 
   const effectiveMonthlySalary =
-    snapshotMonthlySalary > 0
-      ? snapshotMonthlySalary
-      : employee.profile.monthlySalary;
+    employee.profile.monthlySalary > 0
+      ? snapshotMonthlySalary > 0
+        ? snapshotMonthlySalary
+        : employee.profile.monthlySalary
+      : 0;
 
   const effectiveDivisorDays = activeCalc?.divisorDays || 24;
   const effectiveDailyRate =
@@ -615,9 +648,14 @@ export function PayrollRunsTab({
     });
   }, [activeCalc]);
 
+  const effectiveExceptions = React.useMemo(
+    () => (exceptions.length > 0 ? exceptions : activeCalc?.exceptions ?? []),
+    [exceptions, activeCalc?.exceptions]
+  );
+
   const groupedExceptions = React.useMemo(
-    () => groupPayrollExceptionsForDisplay(exceptions, employee.fullName),
-    [exceptions, employee.fullName]
+    () => groupPayrollExceptionsForDisplay(effectiveExceptions, employee.fullName),
+    [effectiveExceptions, employee.fullName]
   );
 
   const scheduleDisplay = getPayrollScheduleDisplay({
@@ -667,6 +705,7 @@ export function PayrollRunsTab({
   const isBlocked =
     currentStatus === "NEEDS_REVIEW" ||
     Boolean(run?.has_blocking_exceptions) ||
+    Boolean(activeCalc?.hasBlockingExceptions) ||
     groupedExceptions.length > 0;
 
   return (
@@ -678,43 +717,48 @@ export function PayrollRunsTab({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm sm:text-base font-extrabold text-text-primary">
-                Period Calculation — {employee.fullName}
+                Period Calculation
               </h2>
-              <span
-                className={cn(
-                  "px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wide border",
-                  isBlocked
+              {(() => {
+                const combinedStatusLabel =
+                  currentStatus === "PAID"
+                    ? "Paid"
+                    : isPayslipPublished
+                    ? "Published"
+                    : currentStatus === "APPROVED"
+                    ? "Approved"
+                    : isMonthNotClosed
+                    ? isBlocked
+                      ? "Preview · Blocked"
+                      : "Preview · Ready"
+                    : isBlocked
+                    ? "Draft · Blocked"
+                    : "Draft · Ready";
+                const combinedBadgeStyle =
+                  currentStatus === "PAID" || isPayslipPublished
+                    ? LIFECYCLE_BADGE_STYLES[currentStatus]
+                    : isBlocked
                     ? "bg-amber-50 text-amber-800 border-amber-200"
-                    : LIFECYCLE_BADGE_STYLES[currentStatus]
-                )}
-              >
-                {isBlocked
-                  ? "Blocked · Review Required"
-                  : LIFECYCLE_STATUS_LABELS[currentStatus]}
-              </span>
-              <span
-                className={cn(
-                  "px-2 py-0.5 rounded-full text-[10px] font-bold border",
-                  isPayslipPublished
-                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                    : "bg-card-subtle text-text-secondary border-border-light"
-                )}
-              >
-                {isPayslipPublished ? "Published" : "Unpublished"}
-              </span>
-              {isMonthNotClosed && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold border bg-amber-50 text-amber-800 border-amber-200 tabular-nums">
-                  Preview — Month not closed (as of {formatPayrollDate(effectiveAsOfDate)})
-                </span>
-              )}
+                    : isMonthNotClosed
+                    ? "bg-amber-50/80 text-amber-800 border-amber-200"
+                    : LIFECYCLE_BADGE_STYLES[currentStatus];
+                return (
+                  <span
+                    title={
+                      isMonthNotClosed
+                        ? `Provisional preview, approval locked until the month closes (as of ${formatPayrollDate(effectiveAsOfDate)})`
+                        : undefined
+                    }
+                    className={cn(
+                      "px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wide border",
+                      combinedBadgeStyle
+                    )}
+                  >
+                    {combinedStatusLabel}
+                  </span>
+                );
+              })()}
             </div>
-            <p className="text-[11px] text-text-secondary mt-0.5 tabular-nums">
-              Base {effectiveMonthlySalary > 0 ? `${formatInr(effectiveMonthlySalary)}/mo` : "Not set"}
-              {isAdminOrHr
-                ? ` · ${effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d divisor)` : "—"}`
-                : ""}
-              {run?.revision_reason ? ` · Note: ${run.revision_reason}` : ""}
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -742,22 +786,6 @@ export function PayrollRunsTab({
               monthId="payroll-run-month"
               yearId="payroll-run-year"
             />
-
-            {!isImmutable && (
-              <button
-                type="button"
-                onClick={handleCalculateSingle}
-                disabled={busyAction !== null}
-                className="px-3 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
-              >
-                {busyAction === "calculate" ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-purple" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5 text-brand-purple" />
-                )}
-                <span>Calculate Draft</span>
-              </button>
-            )}
 
             <button
               type="button"
@@ -835,70 +863,70 @@ export function PayrollRunsTab({
             </div>
           )}
 
-          {/* Single Compact Inline Blocker / Status Notice */}
-          {(groupedExceptions.length > 0 || effectiveStale || isMonthNotClosed || revisionSummary?.hasPriorPaid) && (
-            <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/90 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-900">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  {groupedExceptions.length > 0
-                    ? `${groupedExceptions.length} issue${groupedExceptions.length > 1 ? "s" : ""}:`
-                    : effectiveStale
-                    ? "Updated records available:"
-                    : isMonthNotClosed
-                    ? "Provisional preview:"
-                    : "Prior settlement:"}
-                </span>
-                {groupedExceptions.map((exc) => (
-                  <span key={exc.key} className="inline-flex items-center gap-1.5">
-                    <span>{exc.summary}</span>
-                    {exc.code === "MISSING_SALARY_PROFILE" && onNavigateToProfile ? (
-                      <button
-                        type="button"
-                        onClick={onNavigateToProfile}
-                        className="inline-flex items-center gap-0.5 font-bold text-amber-900 underline cursor-pointer"
-                      >
-                        <span>{exc.sourceLabel}</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </button>
-                    ) : (
-                      <Link
-                        href={exc.sourceHref}
-                        className="inline-flex items-center gap-0.5 font-bold text-amber-900 underline"
-                      >
-                        <span>{exc.sourceLabel}</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </Link>
-                    )}
-                  </span>
-                ))}
-                {isMonthNotClosed && !scheduleDisplay.showPayoutDate && (
-                  <span>
-                    Provisional preview (as of {formatPayrollDate(effectiveAsOfDate)}) — approval and payout are locked until the month closes.
-                  </span>
-                )}
-                {effectiveStale && run && (
-                  <span>Attendance, leave, or salary changed since last save.</span>
-                )}
-                {revisionSummary?.hasPriorPaid && (
-                  <span>
-                    {revisionSummary.payableDelta > 0
-                      ? `Prior payout settled; remaining balance ${formatInr(revisionSummary.payableDelta)}.`
-                      : "Prior payout settled; no additional payout due."}
-                  </span>
+          {/* Single Compact One-Line Issue Notice */}
+          {(groupedExceptions.length > 0 || (effectiveStale && Boolean(run)) || revisionSummary?.hasPriorPaid) && (() => {
+            const primaryExc = groupedExceptions[0];
+            const extraCount = groupedExceptions.length - 1;
+            const shortSummary = primaryExc
+              ? primaryExc.code === "MISSING_SALARY_PROFILE"
+                ? "missing salary profile"
+                : primaryExc.summary
+              : "";
+            return (
+              <div className="px-3.5 py-2 rounded-xl bg-amber-50/90 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-950">
+                <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-900" />
+                  {primaryExc ? (
+                    <span className="truncate">
+                      <span className="font-extrabold text-amber-900">
+                        {groupedExceptions.length} issue{groupedExceptions.length > 1 ? "s" : ""}:
+                      </span>{" "}
+                      <span>
+                        {shortSummary}
+                        {extraCount > 0 ? ` (+${extraCount} more)` : ""}
+                      </span>
+                      {" · "}
+                      {primaryExc.code === "MISSING_SALARY_PROFILE" && onNavigateToProfile ? (
+                        <button
+                          type="button"
+                          onClick={onNavigateToProfile}
+                          className="font-bold text-amber-900 underline cursor-pointer"
+                        >
+                          Fix
+                        </button>
+                      ) : (
+                        <Link
+                          href={primaryExc.sourceHref}
+                          className="font-bold text-amber-900 underline"
+                        >
+                          Fix
+                        </Link>
+                      )}
+                    </span>
+                  ) : effectiveStale && run ? (
+                    <span className="truncate font-semibold text-amber-900">
+                      Attendance, leave, or salary changed since last save.
+                    </span>
+                  ) : (
+                    <span className="truncate font-semibold text-amber-900">
+                      {revisionSummary && revisionSummary.payableDelta > 0
+                        ? `Prior payout settled; remaining balance ${formatInr(revisionSummary.payableDelta)}.`
+                        : "Prior payout settled; no additional payout due."}
+                    </span>
+                  )}
+                </div>
+                {effectiveStale && run && !isImmutable && (
+                  <button
+                    type="button"
+                    onClick={handleCalculateSingle}
+                    className="px-2.5 py-1 rounded-lg bg-orange-600 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                  >
+                    Recalculate Now
+                  </button>
                 )}
               </div>
-              {effectiveStale && run && !isImmutable && (
-                <button
-                  type="button"
-                  onClick={handleCalculateSingle}
-                  className="px-2.5 py-1 rounded-lg bg-orange-600 text-white text-[11px] font-bold cursor-pointer shrink-0"
-                >
-                  Recalculate Now
-                </button>
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           {!activeCalc ? (
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
@@ -1032,35 +1060,48 @@ export function PayrollRunsTab({
                         </p>
                       </div>
 
-                      <div
-                        className={cn(
-                          "p-2.5 rounded-xl border",
-                          currentStatus === "PAID"
-                            ? "bg-emerald-50/70 border-emerald-200"
-                            : "bg-brand-purple/5 border-brand-purple/20"
-                        )}
-                      >
-                        <p
-                          className={cn(
-                            "text-[10px] font-bold uppercase",
-                            currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
-                          )}
-                        >
-                          Net Pay
-                        </p>
-                        <p
-                          className={cn(
-                            "text-sm sm:text-base font-extrabold tabular-nums mt-0.5",
-                            currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
-                          )}
-                        >
-                          {formatInr(activeCalc.netPay)}
-                        </p>
-                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
-                          Gross {formatInr(activeCalc.grossPay)}
-                          {otherDeductions > 0 ? ` · -${formatInr(otherDeductions)}` : ""}
-                        </p>
-                      </div>
+                      {(() => {
+                        const isPartialMonth =
+                          isMonthNotClosed ||
+                          (activeCalc.calendar.scheduledWorkingDays > 0 &&
+                            activeCalc.payableWorkingDays < activeCalc.calendar.scheduledWorkingDays);
+                        return (
+                          <div
+                            className={cn(
+                              "p-2.5 rounded-xl border",
+                              currentStatus === "PAID"
+                                ? "bg-emerald-50/70 border-emerald-200"
+                                : "bg-brand-purple/5 border-brand-purple/20"
+                            )}
+                          >
+                            <p
+                              className={cn(
+                                "text-[10px] font-bold uppercase",
+                                currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
+                              )}
+                            >
+                              {isPartialMonth
+                                ? `Earned so far (${activeCalc.payableWorkingDays} of ${activeCalc.calendar.scheduledWorkingDays} days)`
+                                : "Net Pay"}
+                            </p>
+                            <p
+                              className={cn(
+                                "text-sm sm:text-base font-extrabold tabular-nums mt-0.5",
+                                currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
+                              )}
+                            >
+                              {formatInr(activeCalc.netPay)}
+                            </p>
+                            <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                              {isPartialMonth
+                                ? `Projected ${formatInr(effectiveMonthlySalary)}`
+                                : `Gross ${formatInr(activeCalc.grossPay)}${
+                                    otherDeductions > 0 ? ` · -${formatInr(otherDeductions)}` : ""
+                                  }`}
+                            </p>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Collapsible Leave Quota Summary Bar */}

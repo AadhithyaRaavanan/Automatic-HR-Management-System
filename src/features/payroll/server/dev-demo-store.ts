@@ -257,12 +257,12 @@ export function buildDevDemoCalculationInput(params: {
   const seed =
     DEMO_PAYROLL_EMPLOYEES_SEED.find((e) => e.employeeId === params.employeeId) || {
       employeeId: params.employeeId,
-      fullName: "Demo Employee",
-      email: "demo@zenxea.com",
+      fullName: "Employee",
+      email: "employee@zenxea.com",
       department: "General",
       designation: "Team Member",
       joinedOn: "2026-01-01",
-      monthlySalary: 30000,
+      monthlySalary: 0,
       unpaidDaysCount: 0,
       paidLeaveDaysCount: 0,
     };
@@ -355,11 +355,14 @@ export function buildDevDemoCalculationInput(params: {
       status: "active",
       timezone: "Asia/Kolkata",
     },
-    salaryProfile: {
-      id: `demo-prof-${seed.employeeId.slice(-6)}`,
-      employee_id: seed.employeeId,
-      monthly_salary: monthlySalary,
-    },
+    salaryProfile:
+      monthlySalary > 0
+        ? {
+            id: `demo-prof-${seed.employeeId.slice(-6)}`,
+            employee_id: seed.employeeId,
+            monthly_salary: monthlySalary,
+          }
+        : null,
     attendanceDays,
     regularizations: [],
     leaveRequests,

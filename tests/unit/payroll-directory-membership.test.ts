@@ -314,6 +314,7 @@ describe("GET /api/payroll/directory organization membership resolution", () => 
     mockState.payrollRuns = [
       {
         employee_id: "emp-1",
+        status: "PAID",
         payroll_month: "2026-11",
         run_version: 1,
         updated_at: "2026-12-01T10:00:00Z",
@@ -331,6 +332,41 @@ describe("GET /api/payroll/directory organization membership resolution", () => 
 
     expect(res.status).toBe(200);
     expect(body.employees[0].profile.monthlySalary).toBe(35000);
+  });
+
+  it("ignores DRAFT payroll_runs when payroll_profiles row is absent (keeps monthlySalary=0 and updatedAt='Not configured')", async () => {
+    mockState.adminMembersRows = [
+      {
+        organization_id: "org-1",
+        role: "admin",
+        status: "active",
+        organizations: { id: "org-1", name: "Zenxea", status: "active" },
+      },
+    ];
+    mockState.payrollProfiles = [];
+    mockState.payrollRuns = [
+      {
+        employee_id: "emp-1",
+        status: "DRAFT",
+        payroll_month: "2026-11",
+        run_version: 1,
+        updated_at: "2026-12-05T10:00:00Z",
+        calculation_breakdown: {
+          monthlySalary: 12000,
+          dailyRate: 500,
+          divisorDays: 24,
+          netPay: 12000,
+        },
+      },
+    ];
+
+    const req = new NextRequest("http://localhost:3000/api/payroll/directory");
+    const res = await GET(req);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.employees[0].profile.monthlySalary).toBe(0);
+    expect(body.employees[0].profile.updatedAt).toBe("Not configured");
   });
 
   it("prefers saved payroll_profiles.monthly_salary over historical payroll_runs snapshots", async () => {

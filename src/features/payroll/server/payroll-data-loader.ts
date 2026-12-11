@@ -173,7 +173,7 @@ export async function listOrgPayrollDirectory(
         ? Promise.resolve(
             db
               .from("payroll_runs")
-              .select("employee_id, calculation_breakdown, payroll_month, run_version, updated_at")
+              .select("employee_id, status, calculation_breakdown, payroll_month, run_version, updated_at")
               .eq("organization_id", organizationId)
               .order("payroll_month", { ascending: false })
               .order("run_version", { ascending: false })
@@ -214,6 +214,8 @@ export async function listOrgPayrollDirectory(
   const latestRunSalaryByEmpId = new Map<string, { monthlySalary: number; updatedAt: string }>();
   for (const r of runRows) {
     if (!r?.employee_id || latestRunSalaryByEmpId.has(r.employee_id)) continue;
+    const runStatus = String(r?.status || "").trim().toUpperCase();
+    if (runStatus !== "PUBLISHED" && runStatus !== "PAID") continue;
     const derived = resolveMonthlySalaryFromBreakdown(r.calculation_breakdown);
     if (derived > 0) {
       latestRunSalaryByEmpId.set(r.employee_id, {
@@ -444,19 +446,22 @@ export async function loadEmployeePayrollInput(params: {
   const profRow = profRes?.data;
   const onbRow = onbRes?.data;
   if (profRow) {
-    salaryProfile = {
-      id: profRow.id,
-      employee_id: profRow.employee_id,
-      monthly_salary: Number(profRow.monthly_salary || 0),
-      earnings: Array.isArray(profRow.earnings_components)
-        ? profRow.earnings_components
-        : [],
-      fixed_deductions: Array.isArray(profRow.fixed_deductions)
-        ? profRow.fixed_deductions
-        : [],
-      effective_from: profRow.effective_from,
-      effective_to: profRow.effective_to,
-    };
+    const rawMonthlySalary = Number(profRow.monthly_salary || 0);
+    if (rawMonthlySalary > 0) {
+      salaryProfile = {
+        id: profRow.id,
+        employee_id: profRow.employee_id,
+        monthly_salary: rawMonthlySalary,
+        earnings: Array.isArray(profRow.earnings_components)
+          ? profRow.earnings_components
+          : [],
+        fixed_deductions: Array.isArray(profRow.fixed_deductions)
+          ? profRow.fixed_deductions
+          : [],
+        effective_from: profRow.effective_from,
+        effective_to: profRow.effective_to,
+      };
+    }
     const storedBankAcct = profRow.masked_account || profRow.account_number_last4 || onbRow?.bank_account_number || "";
     const storedBankName = profRow.bank_name || onbRow?.bank_name || "Bank";
     paymentMethod = isSupportedPaymentMethod(profRow.payment_method)
