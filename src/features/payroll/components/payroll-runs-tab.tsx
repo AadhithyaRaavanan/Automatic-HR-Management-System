@@ -6,18 +6,17 @@ import {
   AlertTriangle,
   Bell,
   CalendarCheck,
-  CalendarDays,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   GitBranchPlus,
-  IndianRupee,
   Layers,
   Loader2,
   Mail,
   RefreshCw,
   Send,
   ShieldCheck,
-  Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -47,6 +46,9 @@ import type {
 
 interface PayrollRunsTabProps {
   employee: DirectoryPayrollEmployee;
+  employees?: DirectoryPayrollEmployee[];
+  selectedEmployeeId?: string;
+  onSelectEmployee?: (id: string) => void;
   organizationId?: string | null;
   currentUserId?: string | null;
   userRole?: string | null;
@@ -105,6 +107,9 @@ const LIFECYCLE_STATUS_LABELS: Record<PayrollRunStatus, string> = {
 
 export function PayrollRunsTab({
   employee,
+  employees,
+  selectedEmployeeId,
+  onSelectEmployee,
   organizationId,
   currentUserId,
   userRole,
@@ -114,6 +119,8 @@ export function PayrollRunsTab({
   initialRun = null,
 }: PayrollRunsTabProps) {
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>(initialMonthKey);
+  const [innerTab, setInnerTab] = React.useState<"summary" | "leave" | "notifications" | "audit">("summary");
+  const [leaveTableExpanded, setLeaveTableExpanded] = React.useState(false);
   const isAdminOrHr = canManagePayroll(userRole);
   const [loading, setLoading] = React.useState(!initialLiveCalculation);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
@@ -657,23 +664,33 @@ export function PayrollRunsTab({
         activeCalc.calendar.monthEnd >= effectiveAsOfDate)
   );
 
+  const isBlocked =
+    currentStatus === "NEEDS_REVIEW" ||
+    Boolean(run?.has_blocking_exceptions) ||
+    groupedExceptions.length > 0;
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {/* Main Period Calculation & Lifecycle Card */}
-      <div className="rounded-2xl bg-card border border-border-light shadow-sm p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-border-light pb-4">
-          <div>
+      <div className="rounded-2xl bg-card border border-border-light shadow-sm overflow-hidden flex flex-col">
+        {/* Compact Header with Merged Employee Selector, Period Selector & Primary Actions */}
+        <div className="px-4 py-3.5 sm:px-5 border-b border-border-light flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-extrabold text-text-primary">
+              <h2 className="text-sm sm:text-base font-extrabold text-text-primary">
                 Period Calculation — {employee.fullName}
               </h2>
               <span
                 className={cn(
                   "px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wide border",
-                  LIFECYCLE_BADGE_STYLES[currentStatus]
+                  isBlocked
+                    ? "bg-amber-50 text-amber-800 border-amber-200"
+                    : LIFECYCLE_BADGE_STYLES[currentStatus]
                 )}
               >
-                {LIFECYCLE_STATUS_LABELS[currentStatus]}
+                {isBlocked
+                  ? "Blocked · Review Required"
+                  : LIFECYCLE_STATUS_LABELS[currentStatus]}
               </span>
               <span
                 className={cn(
@@ -686,21 +703,39 @@ export function PayrollRunsTab({
                 {isPayslipPublished ? "Published" : "Unpublished"}
               </span>
               {isMonthNotClosed && (
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border bg-amber-50 text-amber-800 border-amber-200 tabular-nums">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold border bg-amber-50 text-amber-800 border-amber-200 tabular-nums">
                   Preview — Month not closed (as of {formatPayrollDate(effectiveAsOfDate)})
                 </span>
               )}
             </div>
-            <p className="text-xs text-text-secondary mt-0.5 tabular-nums">
+            <p className="text-[11px] text-text-secondary mt-0.5 tabular-nums">
               Base {effectiveMonthlySalary > 0 ? `${formatInr(effectiveMonthlySalary)}/mo` : "Not set"}
               {isAdminOrHr
-                ? ` · ${effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day` : "—"}`
+                ? ` · ${effectiveDailyRate > 0 ? `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d divisor)` : "—"}`
                 : ""}
               {run?.revision_reason ? ` · Note: ${run.revision_reason}` : ""}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {employees && employees.length > 0 && onSelectEmployee && (
+              <select
+                aria-label="Select employee for period calculation"
+                value={selectedEmployeeId || employee.employeeId}
+                onChange={(e) => onSelectEmployee(e.target.value)}
+                className="max-w-[230px] px-2.5 py-1.5 rounded-xl bg-card-subtle border border-border-light text-xs font-bold text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-purple/25"
+              >
+                {employees.map((emp) => (
+                  <option key={emp.employeeId} value={emp.employeeId}>
+                    {emp.fullName} · {emp.designation || emp.department} ·{" "}
+                    {emp.profile.monthlySalary > 0
+                      ? `${formatInr(emp.profile.monthlySalary)}/mo`
+                      : "No salary"}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <PayrollPeriodSelector
               value={selectedMonthKey}
               onChange={setSelectedMonthKey}
@@ -708,28 +743,19 @@ export function PayrollRunsTab({
               yearId="payroll-run-year"
             />
 
-            {!isImmutable ? (
+            {!isImmutable && (
               <button
                 type="button"
                 onClick={handleCalculateSingle}
                 disabled={busyAction !== null}
-                className="px-3.5 py-2 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                className="px-3 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
               >
                 {busyAction === "calculate" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-purple" />
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5 text-brand-purple" />
                 )}
-                <span>{run ? "Recalculate" : "Calculate Draft"}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setRevisionModalOpen(true)}
-                className="px-3.5 py-2 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <GitBranchPlus className="w-3.5 h-3.5 text-brand-purple" />
-                <span>Create Revision</span>
+                <span>Calculate Draft</span>
               </button>
             )}
 
@@ -737,7 +763,7 @@ export function PayrollRunsTab({
               type="button"
               onClick={handleBatchCalculate}
               disabled={busyAction !== null}
-              className="px-3 py-2 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+              className="px-3 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
             >
               {busyAction === "batch" ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
@@ -746,6 +772,548 @@ export function PayrollRunsTab({
               )}
               <span>Batch Calculate</span>
             </button>
+          </div>
+        </div>
+
+        {/* Internal Card Tabs */}
+        <div className="px-4 sm:px-5 pt-2.5 border-b border-border-light flex items-center gap-1.5 bg-card-subtle/40">
+          {(
+            [
+              { key: "summary", label: "Summary" },
+              { key: "leave", label: "Leave" },
+              ...(isPayslipPublished ? [{ key: "notifications" as const, label: "Notifications" }] : []),
+              { key: "audit", label: "Audit" },
+            ] as Array<{ key: "summary" | "leave" | "notifications" | "audit"; label: string }>
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setInnerTab(tab.key)}
+              className={cn(
+                "px-3 py-1.5 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer",
+                innerTab === tab.key
+                  ? "border-brand-purple text-brand-purple bg-card"
+                  : "border-transparent text-text-secondary hover:text-text-primary"
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Card Body */}
+        <div className="p-4 sm:p-5 space-y-3.5">
+          {/* Scheduled Payout Callout (only shown when an actual payout date or settlement is scheduled) */}
+          {activeCalc && scheduleDisplay.showPayoutDate && (
+            <div
+              className={cn(
+                "px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs",
+                currentStatus === "PAID"
+                  ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
+                  : scheduleDisplay.isOverdue
+                  ? "bg-rose-50/70 border-rose-200 text-rose-950"
+                  : "bg-brand-purple/5 border-brand-purple/20 text-text-primary"
+              )}
+            >
+              <div className="flex items-center gap-2">
+                <CalendarCheck className="w-4 h-4 shrink-0" />
+                <span className="font-bold">
+                  Payout Schedule: {scheduleDisplay.shortStatusLabel}
+                </span>
+                <span className="text-text-secondary">
+                  · {scheduleDisplay.detailLabel}
+                  {currentStatus === "PAID" && verifiedProviderRef
+                    ? ` · Ref: ${verifiedProviderRef}`
+                    : ""}
+                </span>
+              </div>
+              {scheduleDisplay.isOverdue && (
+                <span className="px-2 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-[10px] font-extrabold uppercase text-rose-700">
+                  Delayed
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Single Compact Inline Blocker / Status Notice */}
+          {(groupedExceptions.length > 0 || effectiveStale || isMonthNotClosed || revisionSummary?.hasPriorPaid) && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/90 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-900">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  {groupedExceptions.length > 0
+                    ? `${groupedExceptions.length} issue${groupedExceptions.length > 1 ? "s" : ""}:`
+                    : effectiveStale
+                    ? "Updated records available:"
+                    : isMonthNotClosed
+                    ? "Provisional preview:"
+                    : "Prior settlement:"}
+                </span>
+                {groupedExceptions.map((exc) => (
+                  <span key={exc.key} className="inline-flex items-center gap-1.5">
+                    <span>{exc.summary}</span>
+                    {exc.code === "MISSING_SALARY_PROFILE" && onNavigateToProfile ? (
+                      <button
+                        type="button"
+                        onClick={onNavigateToProfile}
+                        className="inline-flex items-center gap-0.5 font-bold text-amber-900 underline cursor-pointer"
+                      >
+                        <span>{exc.sourceLabel}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    ) : (
+                      <Link
+                        href={exc.sourceHref}
+                        className="inline-flex items-center gap-0.5 font-bold text-amber-900 underline"
+                      >
+                        <span>{exc.sourceLabel}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </Link>
+                    )}
+                  </span>
+                ))}
+                {isMonthNotClosed && !scheduleDisplay.showPayoutDate && (
+                  <span>
+                    Provisional preview (as of {formatPayrollDate(effectiveAsOfDate)}) — approval and payout are locked until the month closes.
+                  </span>
+                )}
+                {effectiveStale && run && (
+                  <span>Attendance, leave, or salary changed since last save.</span>
+                )}
+                {revisionSummary?.hasPriorPaid && (
+                  <span>
+                    {revisionSummary.payableDelta > 0
+                      ? `Prior payout settled; remaining balance ${formatInr(revisionSummary.payableDelta)}.`
+                      : "Prior payout settled; no additional payout due."}
+                  </span>
+                )}
+              </div>
+              {effectiveStale && run && !isImmutable && (
+                <button
+                  type="button"
+                  onClick={handleCalculateSingle}
+                  className="px-2.5 py-1 rounded-lg bg-orange-600 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                >
+                  Recalculate Now
+                </button>
+              )}
+            </div>
+          )}
+
+          {!activeCalc ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+              {Array.from({ length: 7 }).map((_, idx) => (
+                <div key={idx} className="h-16 rounded-xl bg-card-subtle animate-pulse" />
+              ))}
+            </div>
+          ) : innerTab === "summary" ? (
+            <div className={cn("space-y-3 transition-opacity", loading && "opacity-75")}>
+              {(() => {
+                const eligibleDays =
+                  activeCalc.calendar.eligibleWorkingDays ??
+                  activeCalc.calendar.scheduledWorkingDays;
+                const unresolvedDays =
+                  typeof activeCalc.unresolvedDays === "number"
+                    ? activeCalc.unresolvedDays
+                    : Number(
+                        activeCalc.dailyReconciliations
+                          .reduce((sum, d) => sum + (d.unresolvedFraction || 0), 0)
+                          .toFixed(4)
+                      );
+                const isMidMonthJoin = Boolean(
+                  activeCalc.calendar.eligibleWindowStart &&
+                    activeCalc.calendar.eligibleWindowStart > activeCalc.calendar.monthStart &&
+                    eligibleDays < activeCalc.calendar.scheduledWorkingDays
+                );
+                const isMidMonthExit = Boolean(
+                  activeCalc.calendar.eligibleWindowEnd &&
+                    activeCalc.calendar.eligibleWindowEnd < activeCalc.calendar.monthEnd &&
+                    eligibleDays < activeCalc.calendar.scheduledWorkingDays
+                );
+                const clRemaining =
+                  activeCalc.quotas.find((q) => q.code === "CL")?.remainingAfterMonth ?? 0;
+                const slRemaining =
+                  activeCalc.quotas.find((q) => q.code === "SL")?.remainingAfterMonth ?? 0;
+                const elRemaining =
+                  activeCalc.quotas.find((q) => q.code === "EL")?.remainingAfterMonth ?? 0;
+
+                return (
+                  <>
+                    {(isMidMonthJoin || isMidMonthExit) && (
+                      <div className="px-3 py-2 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          {isMidMonthJoin && (
+                            <>
+                              <strong>Mid-month join:</strong> joined{" "}
+                              <span className="tabular-nums font-bold">
+                                {activeCalc.calendar.eligibleWindowStart}
+                              </span>
+                            </>
+                          )}
+                          {isMidMonthJoin && isMidMonthExit ? " · " : ""}
+                          {isMidMonthExit && (
+                            <>
+                              <strong>Exit date:</strong>{" "}
+                              <span className="tabular-nums font-bold">
+                                {activeCalc.calendar.eligibleWindowEnd}
+                              </span>
+                            </>
+                          )}
+                        </span>
+                        <span className="text-[11px] font-bold tabular-nums">
+                          Eligible Days: {eligibleDays}d of {activeCalc.calendar.scheduledWorkingDays}d scheduled
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Single 7-Tile KPI Strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                      <div className="p-2.5 rounded-xl bg-card-subtle border border-border-light">
+                        <p className="text-[10px] font-bold text-text-secondary uppercase">Salary</p>
+                        <p className="text-sm sm:text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                          {effectiveMonthlySalary > 0 ? formatInr(effectiveMonthlySalary) : "Not set"}
+                        </p>
+                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                          {isAdminOrHr
+                            ? effectiveDailyRate > 0
+                              ? `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d divisor)`
+                              : "Set salary"
+                            : "Monthly base"}
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-card-subtle border border-border-light">
+                        <p className="text-[10px] font-bold text-text-secondary uppercase">Eligible Days</p>
+                        <p className="text-sm sm:text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                          {eligibleDays}d
+                        </p>
+                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                          Sched {activeCalc.calendar.scheduledWorkingDays}d ({activeCalc.calendar.calendarDays}d - {activeCalc.calendar.uniquePaidNonWorkingDates.length}d off)
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-card-subtle border border-border-light">
+                        <p className="text-[10px] font-bold text-text-secondary uppercase">Worked</p>
+                        <p className="text-sm sm:text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                          {activeCalc.actualWorkedDays}d
+                        </p>
+                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                          Payable: {activeCalc.payableWorkingDays}d{isAdminOrHr ? ` · ${divisorLabel}` : ""}
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-card-subtle border border-border-light">
+                        <p className="text-[10px] font-bold text-text-secondary uppercase">Paid Leave</p>
+                        <p className="text-sm sm:text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                          {activeCalc.paidLeaveDays}d
+                        </p>
+                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                          CL / SL / EL
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-card-subtle border border-border-light">
+                        <p className="text-[10px] font-bold text-text-secondary uppercase">Unresolved</p>
+                        <p className="text-sm sm:text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                          {unresolvedDays}d
+                        </p>
+                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                          Unresolved: {unresolvedDays}d
+                        </p>
+                      </div>
+
+                      <div className="p-2.5 rounded-xl bg-card-subtle border border-border-light">
+                        <p className="text-[10px] font-bold text-text-secondary uppercase">Unpaid LOP</p>
+                        <p className="text-sm sm:text-base font-extrabold text-text-primary tabular-nums mt-0.5">
+                          {activeCalc.unpaidDays}d
+                        </p>
+                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                          {lopAmount > 0 ? `-${formatInr(lopAmount)} LOP` : `Unpaid LOP: ${activeCalc.unpaidDays}d`}
+                        </p>
+                      </div>
+
+                      <div
+                        className={cn(
+                          "p-2.5 rounded-xl border",
+                          currentStatus === "PAID"
+                            ? "bg-emerald-50/70 border-emerald-200"
+                            : "bg-brand-purple/5 border-brand-purple/20"
+                        )}
+                      >
+                        <p
+                          className={cn(
+                            "text-[10px] font-bold uppercase",
+                            currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
+                          )}
+                        >
+                          Net Pay
+                        </p>
+                        <p
+                          className={cn(
+                            "text-sm sm:text-base font-extrabold tabular-nums mt-0.5",
+                            currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
+                          )}
+                        >
+                          {formatInr(activeCalc.netPay)}
+                        </p>
+                        <p className="text-[10px] text-text-secondary tabular-nums truncate">
+                          Gross {formatInr(activeCalc.grossPay)}
+                          {otherDeductions > 0 ? ` · -${formatInr(otherDeductions)}` : ""}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Collapsible Leave Quota Summary Bar */}
+                    <div className="rounded-xl border border-border-light overflow-hidden">
+                      <div className="px-3.5 py-2 bg-card-subtle/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold text-text-primary">Leave Quotas:</span>
+                          <span className="text-text-secondary tabular-nums">
+                            CL {clRemaining}d · SL {slRemaining}d · EL {elRemaining}d remaining
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setLeaveTableExpanded((prev) => !prev)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-purple hover:underline cursor-pointer"
+                        >
+                          <span>{leaveTableExpanded ? "Collapse Table" : "Expand Table"}</span>
+                          {leaveTableExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      {leaveTableExpanded && (
+                        <div className="overflow-x-auto border-t border-border-light">
+                          <table className="w-full min-w-[560px] text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-border-light text-[10px] font-bold uppercase tracking-wider text-text-secondary bg-card">
+                                <th className="py-2 px-4">Leave Type</th>
+                                <th className="py-2 px-3 text-right">Entitled</th>
+                                <th className="py-2 px-3 text-right">Prior Used</th>
+                                <th className="py-2 px-3 text-right">Available</th>
+                                <th className="py-2 px-3 text-right">Redeemed</th>
+                                <th className="py-2 px-3 text-right">Uncovered Excess</th>
+                                <th className="py-2 px-4 text-right">Remaining</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border-light/70">
+                              {activeCalc.quotas.map((q) => (
+                                <tr key={q.code} className="bg-card">
+                                  <td className="py-2 px-4 font-bold text-text-primary">{q.code}</td>
+                                  <td className="py-2 px-3 text-right tabular-nums text-text-primary font-semibold">
+                                    {q.annualEntitled}d
+                                  </td>
+                                  <td className="py-2 px-3 text-right tabular-nums text-text-secondary">
+                                    {q.priorUsed}d
+                                  </td>
+                                  <td className="py-2 px-3 text-right tabular-nums text-text-primary font-semibold">
+                                    {q.availableEnteringMonth}d
+                                  </td>
+                                  <td className="py-2 px-3 text-right tabular-nums text-emerald-700 font-bold">
+                                    {q.redeemedInMonth}d
+                                  </td>
+                                  <td
+                                    className={cn(
+                                      "py-2 px-3 text-right tabular-nums font-bold",
+                                      q.uncoveredExcess > 0 ? "text-rose-600" : "text-text-secondary"
+                                    )}
+                                  >
+                                    {q.uncoveredExcess}d
+                                  </td>
+                                  <td className="py-2 px-4 text-right tabular-nums font-extrabold text-text-primary">
+                                    {q.remainingAfterMonth}d
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          ) : innerTab === "leave" ? (
+            <div className="rounded-xl border border-border-light overflow-hidden">
+              <div className="px-4 py-2.5 bg-card-subtle/80 border-b border-border-light flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-extrabold text-text-primary">
+                  Authoritative Leave Quota &amp; Balance Breakdown (CL / SL / EL)
+                </p>
+                <p className="text-[11px] text-text-secondary tabular-nums">
+                  Read-only reconciliation · Approved paid leave: {activeCalc.paidLeaveDays}d
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-border-light text-[10px] font-bold uppercase tracking-wider text-text-secondary bg-card">
+                      <th className="py-2 px-4">Leave Type</th>
+                      <th className="py-2 px-3 text-right">Entitled</th>
+                      <th className="py-2 px-3 text-right">Prior Used</th>
+                      <th className="py-2 px-3 text-right">Available</th>
+                      <th className="py-2 px-3 text-right">Redeemed</th>
+                      <th className="py-2 px-3 text-right">Uncovered Excess</th>
+                      <th className="py-2 px-4 text-right">Remaining</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-light/70">
+                    {activeCalc.quotas.map((q) => (
+                      <tr key={q.code} className="bg-card">
+                        <td className="py-2 px-4 font-bold text-text-primary">{q.code}</td>
+                        <td className="py-2 px-3 text-right tabular-nums text-text-primary font-semibold">
+                          {q.annualEntitled}d
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums text-text-secondary">
+                          {q.priorUsed}d
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums text-text-primary font-semibold">
+                          {q.availableEnteringMonth}d
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums text-emerald-700 font-bold">
+                          {q.redeemedInMonth}d
+                        </td>
+                        <td
+                          className={cn(
+                            "py-2 px-3 text-right tabular-nums font-bold",
+                            q.uncoveredExcess > 0 ? "text-rose-600" : "text-text-secondary"
+                          )}
+                        >
+                          {q.uncoveredExcess}d
+                        </td>
+                        <td className="py-2 px-4 text-right tabular-nums font-extrabold text-text-primary">
+                          {q.remainingAfterMonth}d
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : innerTab === "notifications" && isPayslipPublished ? (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              <div className="rounded-xl bg-card-subtle/60 border border-border-light p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bell className="w-3.5 h-3.5 text-brand-purple" />
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
+                      In-App Notification Preview
+                    </h3>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Published ({verifiedProviderRef || LIFECYCLE_STATUS_LABELS[currentStatus]})
+                  </span>
+                </div>
+                <p className="text-xs font-bold text-text-primary">
+                  {currentStatus === "PAID"
+                    ? `Payout Confirmed — ${selectedMonthKey}`
+                    : `Payslip Published — ${selectedMonthKey}`}
+                </p>
+                <p className="text-xs text-text-secondary leading-relaxed break-words">
+                  Your payslip is published, view it in the app ({monthLabel}
+                  {verifiedProviderRef ? ` · Ref: ${verifiedProviderRef}` : ""}).
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-card-subtle/60 border border-border-light p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Mail className="w-3.5 h-3.5 text-blue-600" />
+                    <h3 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
+                      Email Alert Preview
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-medium text-text-secondary truncate max-w-[200px]">
+                    To: {employee.email}
+                  </span>
+                </div>
+                <p className="text-xs font-bold text-text-primary break-words">
+                  Subject:{" "}
+                  {currentStatus === "PAID"
+                    ? `Payout Confirmed — ${monthLabel}`
+                    : `Payslip Published — ${monthLabel}`}
+                </p>
+                <pre className="text-[11px] text-text-secondary whitespace-pre-wrap break-words font-sans leading-relaxed">
+                  {`Hi ${employee.fullName.split(" ")[0]},\n\nYour payslip is published, view it in the app.\n• Pay Period: ${monthLabel}\n• ${
+                    scheduleDisplay.showPayoutDate
+                      ? `${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${scheduleDisplay.dateLong}`
+                      : `Status: ${scheduleDisplay.shortStatusLabel}`
+                  }`}
+                </pre>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-border-light bg-card-subtle/40 p-3.5 space-y-2 text-xs">
+              <p className="font-extrabold text-text-primary">Revision &amp; Audit History</p>
+              {revisions.length > 0 ? (
+                <div className="divide-y divide-border-light/70">
+                  {revisions.map((rev) => (
+                    <div key={rev.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-text-primary">v{rev.run_version}</span> ·{" "}
+                        <span className="font-semibold text-text-secondary">
+                          {LIFECYCLE_STATUS_LABELS[rev.status]}
+                        </span>
+                        {rev.revision_reason ? ` · ${rev.revision_reason}` : ""}
+                      </div>
+                      <div className="tabular-nums font-bold text-text-primary">
+                        {formatInr(rev.net_pay)}
+                        {rev.payout_reference ? ` · Ref: ${rev.payout_reference}` : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-text-secondary">
+                  {run
+                    ? `Run v${run.run_version} · Status: ${LIFECYCLE_STATUS_LABELS[currentStatus]}${verifiedProviderRef ? ` · Ref: ${verifiedProviderRef}` : ""}`
+                    : "No persisted payroll run revisions for this period yet."}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Sticky Footer Action Bar */}
+        <div className="sticky bottom-0 z-10 bg-card/95 backdrop-blur border-t border-border-light px-4 py-2.5 sm:px-5 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[11px] text-text-secondary">
+            {!isPayslipPublished ? (
+              <span>No email notification will be sent until published.</span>
+            ) : (
+              <span>Payslip published for {monthLabel}.</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isImmutable ? (
+              <button
+                type="button"
+                onClick={handleCalculateSingle}
+                disabled={busyAction !== null}
+                className="px-3.5 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+              >
+                {busyAction === "calculate" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-purple" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5 text-brand-purple" />
+                )}
+                <span>Recalculate</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setRevisionModalOpen(true)}
+                className="px-3.5 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <GitBranchPlus className="w-3.5 h-3.5 text-brand-purple" />
+                <span>Create Revision</span>
+              </button>
+            )}
 
             {run && (currentStatus === "DRAFT" || currentStatus === "NEEDS_REVIEW") && (
               <button
@@ -762,10 +1330,10 @@ export function PayrollRunsTab({
                     ? `Approval is locked while month is open (as of ${formatPayrollDate(effectiveAsOfDate)}).`
                     : undefined
                 }
-                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Approve</span>
+                <span>Approve &amp; Publish</span>
               </button>
             )}
 
@@ -781,7 +1349,7 @@ export function PayrollRunsTab({
                     ? "No positive payable delta remaining after prior paid revision."
                     : undefined
                 }
-                className="px-4 py-2 rounded-xl bg-brand-purple hover:bg-brand-purple-hover disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
+                className="px-4 py-1.5 rounded-xl bg-brand-purple hover:bg-brand-purple-hover disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
               >
                 {busyAction === "publish" ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -814,7 +1382,7 @@ export function PayrollRunsTab({
                       ? "Maker-checker separation: you approved this run and cannot self-verify its settlement UTR."
                       : undefined
                   }
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
+                  className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Verify Settlement (UTR)</span>
@@ -822,580 +1390,7 @@ export function PayrollRunsTab({
               )}
           </div>
         </div>
-
-        {/* Employee Selection Summary: Monthly Salary, Days Worked & Current Salary to Pay */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="p-4 rounded-xl bg-card-subtle border border-border-light flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-              <IndianRupee className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
-                Monthly Salary
-              </p>
-              <p className="text-lg sm:text-xl font-extrabold text-text-primary tabular-nums mt-0.5">
-                {effectiveMonthlySalary > 0
-                  ? formatInr(effectiveMonthlySalary)
-                  : "Not set"}
-              </p>
-              <p className="text-[11px] text-text-secondary tabular-nums truncate">
-                {isAdminOrHr
-                  ? effectiveDailyRate > 0
-                    ? activeCalc && snapshotMonthlySalary === effectiveMonthlySalary
-                      ? `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d divisor)`
-                      : `${formatInr(effectiveDailyRate)}/day (${effectiveDivisorDays}d est.)`
-                    : "Set monthly salary in Salary & Payout"
-                  : effectiveMonthlySalary > 0
-                  ? "Monthly base salary"
-                  : "Set monthly salary in Salary & Payout"}
-              </p>
-            </div>
-          </div>
-
-          <div className="p-4 rounded-xl bg-card-subtle border border-border-light flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <CalendarDays className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
-                Days Worked ({monthLabel})
-              </p>
-              <p className="text-lg sm:text-xl font-extrabold text-text-primary tabular-nums mt-0.5">
-                {activeCalc ? `${activeCalc.actualWorkedDays}d` : loading ? "…" : "—"}
-              </p>
-              <p className="text-[11px] text-text-secondary tabular-nums truncate">
-                {isAdminOrHr
-                  ? daysWorkedSubtext
-                  : activeCalc
-                  ? `${activeCalc.payableWorkingDays}d payable`
-                  : "Loading period attendance…"}
-              </p>
-            </div>
-          </div>
-
-          <div
-            className={cn(
-              "p-4 rounded-xl border flex items-center gap-3",
-              currentStatus === "PAID"
-                ? "bg-emerald-50/70 border-emerald-200"
-                : "bg-brand-purple/5 border-brand-purple/25"
-            )}
-          >
-            <div
-              className={cn(
-                "w-10 h-10 rounded-xl flex items-center justify-center shrink-0",
-                currentStatus === "PAID"
-                  ? "bg-emerald-100 text-emerald-700"
-                  : "bg-brand-purple/10 text-brand-purple"
-              )}
-            >
-              <Wallet className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <p
-                className={cn(
-                  "text-[10px] font-extrabold uppercase tracking-wider",
-                  currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
-                )}
-              >
-                Current Salary to Pay
-              </p>
-              <p
-                className={cn(
-                  "text-lg sm:text-xl font-extrabold tabular-nums mt-0.5",
-                  currentStatus === "PAID" ? "text-emerald-700" : "text-brand-purple"
-                )}
-              >
-                {activeCalc ? formatInr(activeCalc.netPay) : loading ? "…" : "—"}
-              </p>
-              <p className="text-[11px] text-text-secondary tabular-nums truncate">
-                {activeCalc
-                  ? scheduleDisplay.shortStatusLabel
-                  : "Calculating current pay…"}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Payout Schedule & Status Callout */}
-        {activeCalc && (
-          <div
-            className={cn(
-              "p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3",
-              currentStatus === "PAID"
-                ? "bg-emerald-50/70 border-emerald-200"
-                : scheduleDisplay.isOverdue
-                ? "bg-rose-50/70 border-rose-200"
-                : scheduleDisplay.showPayoutDate
-                ? "bg-brand-purple/5 border-brand-purple/20"
-                : "bg-card-subtle border-border-light"
-            )}
-          >
-            <div className="flex items-start sm:items-center gap-3">
-              <div
-                className={cn(
-                  "w-9 h-9 rounded-xl flex items-center justify-center shrink-0",
-                  currentStatus === "PAID"
-                    ? "bg-emerald-100 text-emerald-700"
-                    : scheduleDisplay.isOverdue
-                    ? "bg-rose-100 text-rose-700"
-                    : scheduleDisplay.showPayoutDate
-                    ? "bg-brand-purple/10 text-brand-purple"
-                    : "bg-amber-50 text-amber-700"
-                )}
-              >
-                <CalendarCheck className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <p className="text-[10px] font-extrabold uppercase tracking-wider text-text-secondary">
-                    {scheduleDisplay.showPayoutDate
-                      ? "Payout Schedule & Amount"
-                      : "Approval & Payout Status"}
-                  </p>
-                  {scheduleDisplay.isOverdue && (
-                    <span className="px-2 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-[10px] font-extrabold uppercase text-rose-700">
-                      Delayed
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs sm:text-sm font-extrabold text-text-primary mt-0.5 tabular-nums">
-                  {formatInr(activeCalc.netPay)}{" "}
-                  <span className="font-semibold text-text-secondary">·</span>{" "}
-                  <span
-                    className={
-                      currentStatus === "PAID"
-                        ? "text-emerald-700"
-                        : scheduleDisplay.isOverdue
-                        ? "text-rose-700"
-                        : scheduleDisplay.showPayoutDate
-                        ? "text-brand-purple"
-                        : "text-amber-800"
-                    }
-                  >
-                    {scheduleDisplay.shortStatusLabel}
-                  </span>
-                </p>
-                <p className="text-[11px] text-text-secondary">
-                  {isMonthNotClosed && !scheduleDisplay.showPayoutDate
-                    ? `Provisional preview (as of ${formatPayrollDate(effectiveAsOfDate)}) — approval and payout are locked until the month closes.`
-                    : scheduleDisplay.detailLabel}
-                  {currentStatus === "PAID" && verifiedProviderRef
-                    ? ` · Provider Txn ID: ${verifiedProviderRef}`
-                    : ""}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Open-Period Preview Banner */}
-        {isMonthNotClosed && activeCalc && (
-          <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
-            <span>
-              <strong>Preview — Month not closed</strong> (as of{" "}
-              <span className="tabular-nums font-bold">{formatPayrollDate(effectiveAsOfDate)}</span>):
-              {activeCalc.calendar.isFuturePeriod
-                ? " This pay period has not started yet; no attendance exceptions or unpaid days are evaluated."
-                : ` Only attendance and leave records through ${formatPayrollDate(effectiveAsOfDate)} are evaluated for missing-attendance exceptions and LOP. Final approval and payout apply once the period closes or reaches cutoff.`}
-            </span>
-          </div>
-        )}
-
-        {/* Prior Settlement Notice */}
-        {revisionSummary?.hasPriorPaid && (
-          <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-950">
-            {revisionSummary.payableDelta > 0 ? (
-              <span>
-                A prior payout for this month was already settled; only the remaining balance of{" "}
-                <strong className="tabular-nums">{formatInr(revisionSummary.payableDelta)}</strong>{" "}
-                will be paid.
-              </span>
-            ) : (
-              <span>
-                A payout for this month has already been settled; no additional payout is due.
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Updated Records Notice */}
-        {effectiveStale && run && (
-          <div className="p-3.5 rounded-xl bg-orange-50 border border-orange-200 flex flex-wrap items-center justify-between gap-2 text-xs text-orange-900">
-            <span>
-              <strong>Updated Records Available:</strong> Attendance, leave, or salary changed
-              since this calculation was saved. Recalculate before approving.
-            </span>
-            {!isImmutable && (
-              <button
-                type="button"
-                onClick={handleCalculateSingle}
-                className="px-3 py-1 rounded-lg bg-orange-600 text-white font-bold cursor-pointer"
-              >
-                Recalculate Now
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Actionable Source-Linked Exceptions (Grouped per Employee & Cause, No Raw UUIDs) */}
-        {groupedExceptions.length > 0 && (
-          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-amber-800">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>
-                  Attention Needed — {employee.fullName || "Employee"} ({groupedExceptions.length})
-                </span>
-              </div>
-              {exceptions.length > groupedExceptions.length && (
-                <span className="text-[10px] font-semibold text-amber-700">
-                  {exceptions.length} source items grouped
-                </span>
-              )}
-            </div>
-            <div className="space-y-1.5">
-              {groupedExceptions.map((exc) => (
-                <div
-                  key={exc.key}
-                  className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900"
-                >
-                  <span>
-                    <strong className="mr-1">{exc.employeeName}:</strong>
-                    {exc.summary}
-                  </span>
-                  {exc.code === "MISSING_SALARY_PROFILE" && onNavigateToProfile ? (
-                    <button
-                      type="button"
-                      onClick={onNavigateToProfile}
-                      className="inline-flex items-center gap-1 font-bold text-amber-800 hover:underline cursor-pointer"
-                    >
-                      <span>{exc.sourceLabel}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
-                  ) : (
-                    <Link
-                      href={exc.sourceHref}
-                      className="inline-flex items-center gap-1 font-bold text-amber-800 hover:underline"
-                    >
-                      <span>{exc.sourceLabel}</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </Link>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {!activeCalc ? (
-          <div className="space-y-4 min-h-[360px]">
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-              {Array.from({ length: 6 }).map((_, idx) => (
-                <div key={idx} className="h-20 rounded-xl bg-card-subtle animate-pulse" />
-              ))}
-            </div>
-            <div className="h-60 rounded-xl bg-card-subtle animate-pulse" />
-          </div>
-        ) : (
-          <div className={cn("space-y-5 transition-opacity", loading && "opacity-75")}>
-            {/* Full Automated Calculation Breakdown */}
-            {(() => {
-              const eligibleDays =
-                activeCalc.calendar.eligibleWorkingDays ??
-                activeCalc.calendar.scheduledWorkingDays;
-              const unresolvedDays =
-                typeof activeCalc.unresolvedDays === "number"
-                  ? activeCalc.unresolvedDays
-                  : Number(
-                      activeCalc.dailyReconciliations
-                        .reduce((sum, d) => sum + (d.unresolvedFraction || 0), 0)
-                        .toFixed(4)
-                    );
-              const isMidMonthJoin = Boolean(
-                activeCalc.calendar.eligibleWindowStart &&
-                  activeCalc.calendar.eligibleWindowStart > activeCalc.calendar.monthStart
-              );
-              const isMidMonthExit = Boolean(
-                activeCalc.calendar.eligibleWindowEnd &&
-                  activeCalc.calendar.eligibleWindowEnd < activeCalc.calendar.monthEnd
-              );
-
-              return (
-                <>
-                  {(isMidMonthJoin || isMidMonthExit) && (
-                    <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        {isMidMonthJoin && (
-                          <>
-                            <strong>Mid-month join:</strong> joined{" "}
-                            <span className="tabular-nums font-bold">
-                              {activeCalc.calendar.eligibleWindowStart}
-                            </span>
-                          </>
-                        )}
-                        {isMidMonthJoin && isMidMonthExit ? " · " : ""}
-                        {isMidMonthExit && (
-                          <>
-                            <strong>Exit date:</strong>{" "}
-                            <span className="tabular-nums font-bold">
-                              {activeCalc.calendar.eligibleWindowEnd}
-                            </span>
-                          </>
-                        )}
-                      </span>
-                      <span className="text-[11px] font-bold tabular-nums">
-                        Eligible Days: {eligibleDays}d of {activeCalc.calendar.scheduledWorkingDays}d scheduled
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                    <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
-                      <p className="text-[10px] font-bold text-text-secondary uppercase">Calendar Days</p>
-                      <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
-                        {activeCalc.calendar.calendarDays}d
-                      </p>
-                      <p className="text-[10px] text-text-secondary tabular-nums">
-                        {activeCalc.calendar.sundayDates.length} Sun ·{" "}
-                        {activeCalc.calendar.holidayDates.length} Hol · Off {activeCalc.calendar.uniquePaidNonWorkingDates.length}d
-                      </p>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
-                      <p className="text-[10px] font-bold text-text-secondary uppercase">
-                        Eligible Days
-                      </p>
-                      <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
-                        {eligibleDays}d
-                      </p>
-                      <p className="text-[10px] text-text-secondary tabular-nums">
-                        {isMidMonthJoin
-                          ? `Joined ${activeCalc.calendar.eligibleWindowStart}`
-                          : `Sched ${activeCalc.calendar.scheduledWorkingDays}d (${activeCalc.calendar.calendarDays}d - ${activeCalc.calendar.uniquePaidNonWorkingDates.length}d off)`}
-                      </p>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
-                      <p className="text-[10px] font-bold text-text-secondary uppercase">
-                        Worked / Paid Leave
-                      </p>
-                      <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
-                        {activeCalc.actualWorkedDays}d / {activeCalc.paidLeaveDays}d
-                      </p>
-                      <p className="text-[10px] text-text-secondary tabular-nums">
-                        Payable: {activeCalc.payableWorkingDays}d
-                        {isAdminOrHr ? ` · ${divisorLabel}` : ""}
-                      </p>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
-                      <p className="text-[10px] font-bold text-text-secondary uppercase">
-                        Unresolved / Unpaid
-                      </p>
-                      <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
-                        {unresolvedDays}d / {activeCalc.unpaidDays}d
-                      </p>
-                      <p className="text-[10px] text-text-secondary tabular-nums">
-                        Unresolved: {unresolvedDays}d · Unpaid LOP: {activeCalc.unpaidDays}d
-                      </p>
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-card-subtle border border-border-light">
-                      <p className="text-[10px] font-bold text-text-secondary uppercase">
-                        {otherDeductions > 0 ? "Gross / LOP & Ded." : "Gross / LOP"}
-                      </p>
-                      <p className="text-base font-extrabold text-text-primary tabular-nums mt-0.5">
-                        {formatInr(activeCalc.grossPay)}
-                      </p>
-                      {lopAmount > 0 && (
-                        <p className="text-[10px] font-bold text-amber-700 tabular-nums">
-                          -{formatInr(lopAmount)} ({activeCalc.unpaidDays}d LOP)
-                        </p>
-                      )}
-                      {otherDeductions > 0 && (
-                        <p className="text-[10px] font-bold text-rose-600 tabular-nums">
-                          -{formatInr(otherDeductions)} Deductions
-                        </p>
-                      )}
-                      {lopAmount === 0 && otherDeductions === 0 && (
-                        <p className="text-[10px] font-medium text-text-secondary tabular-nums">
-                          No LOP / Deductions
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="p-3 rounded-xl bg-brand-purple/5 border border-brand-purple/20">
-                      <p className="text-[10px] font-bold text-brand-purple uppercase">Net Pay</p>
-                      <p className="text-lg font-extrabold text-brand-purple tabular-nums mt-0.5">
-                        {formatInr(activeCalc.netPay)}
-                      </p>
-                      <p className="text-[10px] font-semibold text-text-primary tabular-nums">
-                        {scheduleDisplay.shortStatusLabel}
-                      </p>
-                    </div>
-                  </div>
-                </>
-              );
-            })()}
-
-            {/* Authoritative CL / SL / EL Quota Breakdown */}
-            <div className="rounded-xl border border-border-light overflow-hidden">
-              <div className="px-4 py-2.5 bg-card-subtle/80 border-b border-border-light flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-extrabold text-text-primary">
-                  Authoritative Leave Quota &amp; Balance Breakdown (CL / SL / EL)
-                </p>
-                <p className="text-[11px] text-text-secondary tabular-nums">
-                  Read-only reconciliation · Approved paid leave: {activeCalc.paidLeaveDays}d
-                </p>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-border-light text-[10px] font-bold uppercase tracking-wider text-text-secondary bg-card">
-                      <th className="py-2 px-4">Leave Type</th>
-                      <th className="py-2 px-3 text-right">Entitled</th>
-                      <th className="py-2 px-3 text-right">Prior Used</th>
-                      <th className="py-2 px-3 text-right">Available</th>
-                      <th className="py-2 px-3 text-right">Redeemed</th>
-                      <th className="py-2 px-3 text-right">Uncovered Excess</th>
-                      <th className="py-2 px-4 text-right">Remaining</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-border-light/70">
-                    {activeCalc.quotas.map((q) => (
-                      <tr key={q.code} className="bg-card">
-                        <td className="py-2.5 px-4 font-bold text-text-primary">{q.code}</td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-text-primary font-semibold">
-                          {q.annualEntitled}d
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-text-secondary">
-                          {q.priorUsed}d
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-text-primary font-semibold">
-                          {q.availableEnteringMonth}d
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-emerald-700 font-bold">
-                          {q.redeemedInMonth}d
-                        </td>
-                        <td
-                          className={cn(
-                            "py-2.5 px-3 text-right tabular-nums font-bold",
-                            q.uncoveredExcess > 0 ? "text-rose-600" : "text-text-secondary"
-                          )}
-                        >
-                          {q.uncoveredExcess}d
-                        </td>
-                        <td className="py-2.5 px-4 text-right tabular-nums font-extrabold text-text-primary">
-                          {q.remainingAfterMonth}d
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
       </div>
-
-      {/* Masked In-App & Email Notification Previews */}
-      {activeCalc && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-2xl bg-card border border-border-light shadow-sm p-4 sm:p-5 flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-brand-purple/10 text-brand-purple flex items-center justify-center shrink-0">
-                  <Bell className="w-3.5 h-3.5" />
-                </div>
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
-                  In-App Notification Preview
-                </h3>
-              </div>
-              {currentStatus === "PAID" ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Published ({verifiedProviderRef || "Paid"})
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded-full bg-card-subtle border border-border-light text-[10px] font-bold text-text-secondary">
-                  Masked Preview
-                </span>
-              )}
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-card-subtle/80 border border-border-light space-y-1.5 flex-1">
-              {isPayslipPublished ? (
-                <>
-                  <p className="text-xs font-bold text-text-primary">
-                    {currentStatus === "PAID"
-                      ? `Payout Confirmed — ${selectedMonthKey}`
-                      : `Payslip Published — ${selectedMonthKey}`}
-                  </p>
-                  <p className="text-xs text-text-secondary leading-relaxed break-words">
-                    Your payslip is published, view it in the app ({monthLabel}
-                    {verifiedProviderRef ? ` · Ref: ${verifiedProviderRef}` : ""}).
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="text-xs font-bold text-text-primary">
-                    Not Sent (Unpublished)
-                  </p>
-                  <p className="text-xs text-text-secondary leading-relaxed break-words">
-                    No in-app notification will be sent until published ({monthLabel}).
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-card border border-border-light shadow-sm p-4 sm:p-5 flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                  <Mail className="w-3.5 h-3.5" />
-                </div>
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
-                  Email Alert Preview
-                </h3>
-              </div>
-              <span className="text-[11px] font-medium text-text-secondary truncate max-w-[220px]">
-                To: {employee.email}
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-card-subtle/80 border border-border-light space-y-2 flex-1">
-              {isPayslipPublished ? (
-                <>
-                  <p className="text-xs font-bold text-text-primary break-words">
-                    Subject:{" "}
-                    {currentStatus === "PAID"
-                      ? `Payout Confirmed — ${monthLabel}`
-                      : `Payslip Published — ${monthLabel}`}
-                  </p>
-                  <pre className="text-[11px] text-text-secondary whitespace-pre-wrap break-words font-sans leading-relaxed">
-                    {`Hi ${employee.fullName.split(" ")[0]},\n\nYour payslip is published, view it in the app.\n• Pay Period: ${monthLabel}\n• ${
-                      scheduleDisplay.showPayoutDate
-                        ? `${currentStatus === "PAID" ? "Paid Date" : "Expected Payout Date"}: ${scheduleDisplay.dateLong}`
-                        : `Status: ${scheduleDisplay.shortStatusLabel}`
-                    }`}
-                  </pre>
-                </>
-              ) : (
-                <>
-                  <p className="text-xs font-bold text-text-primary break-words">
-                    Status: Not Sent ({LIFECYCLE_STATUS_LABELS[currentStatus]} · Unpublished)
-                  </p>
-                  <pre className="text-[11px] text-text-secondary whitespace-pre-wrap break-words font-sans leading-relaxed">
-                    {`No email notification will be sent until published.\n• Recipient: ${employee.email}\n• Pay Period: ${monthLabel}`}
-                  </pre>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Auditable Revision Modal */}
       <Modal

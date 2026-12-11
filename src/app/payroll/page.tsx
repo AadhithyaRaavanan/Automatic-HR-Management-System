@@ -333,8 +333,8 @@ function PayrollWorkspace() {
         </button>
       </nav>
 
-      {/* Shared Employee Selector Header for Admin/HR */}
-      {isAdminOrHr && activeTab !== "my_payslips" && (
+      {/* Shared Employee Selector Header for Salary & Payout tab only (Period Calculation merges it into its header) */}
+      {isAdminOrHr && activeTab === "profiles" && (
         <EmployeeSelectorHeader
           employees={employees}
           selectedEmployeeId={selectedEmployeeId}
@@ -386,6 +386,9 @@ function PayrollWorkspace() {
               ) : selectedEmployee ? (
                 <PayrollRunsTab
                   employee={selectedEmployee}
+                  employees={employees}
+                  selectedEmployeeId={selectedEmployeeId}
+                  onSelectEmployee={setSelectedEmployeeId}
                   organizationId={organizationId}
                   currentUserId={userId}
                   userRole={userRole}

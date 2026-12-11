@@ -66,10 +66,29 @@ export function calculateEmployeePayroll(
     });
   }
 
+  const holidayDateSet = new Set(
+    (input.holidays || []).map((h) => String(h.date || "").slice(0, 10)).filter(Boolean)
+  );
+  const attendanceHolidayInputs = (input.attendanceDays || [])
+    .filter((d) => String(d.status || "").trim().toLowerCase() === "holiday" && d.work_date)
+    .filter((d) => !holidayDateSet.has(String(d.work_date).slice(0, 10)))
+    .map((d) => {
+      const iso = String(d.work_date).slice(0, 10);
+      holidayDateSet.add(iso);
+      return {
+        id: d.id || `att-holiday-${iso}`,
+        date: iso,
+        name: "Holiday",
+        is_active: true,
+        is_paid: true,
+      };
+    });
+  const effectiveHolidays = [...(input.holidays || []), ...attendanceHolidayInputs];
+
   const calendar = resolvePayrollMonthCalendar({
     monthKey: input.monthKey,
     employee: input.employee,
-    holidays: input.holidays,
+    holidays: effectiveHolidays,
     policy,
     asOfDate: input.asOfDate,
   });
@@ -248,7 +267,7 @@ export function calculateEmployeePayroll(
     monthKey: input.monthKey,
     payoutDayOfMonth,
     weeklyOffDays: policy.weeklyOffDays,
-    holidays: input.holidays,
+    holidays: effectiveHolidays,
     timezone: calendar.timezone,
     nonWorkingAdjustment: policy.payoutNonWorkingAdjustment,
   });

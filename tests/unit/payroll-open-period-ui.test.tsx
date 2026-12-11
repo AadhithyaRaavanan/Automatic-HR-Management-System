@@ -207,7 +207,7 @@ describe("PayrollRunsTab open-period preview UI", () => {
     );
 
     expect(html).not.toContain("Preview — Month not closed");
-    expect(html).toContain(">Approve<");
+    expect(html).toContain(">Approve &amp; Publish<");
     expect(html).not.toContain("Approval is locked while month is open");
   });
 
@@ -309,6 +309,7 @@ describe("PayrollRunsTab open-period preview UI", () => {
     expect(blockedHtml).toContain("No email notification will be sent until published.");
     expect(blockedHtml).not.toContain("Payslip Published");
     expect(blockedHtml).not.toContain("Payment Method: NetBanking");
+    expect(blockedHtml).not.toContain(">Notifications<");
 
     // Published (PAYOUT_PENDING)
     const publishedHtml = renderToStaticMarkup(
@@ -352,8 +353,8 @@ describe("PayrollRunsTab open-period preview UI", () => {
         },
       })
     );
-    expect(publishedHtml).toContain("Subject: Payslip Published — November 2026");
-    expect(publishedHtml).toContain("Your payslip is published, view it in the app.");
+    expect(publishedHtml).toContain(">Notifications<");
+    expect(publishedHtml).toContain("Payslip published for November 2026.");
     expect(publishedHtml).not.toContain("Payment Method: NetBanking");
   });
 
@@ -431,8 +432,10 @@ describe("PayrollRunsTab open-period preview UI", () => {
     );
     expect(fullHtml).toContain("Eligible Days");
     expect(fullHtml).toContain(`${decCal.eligibleWorkingDays}d`);
-    expect(fullHtml).toContain("Unresolved / Unpaid");
-    expect(fullHtml).toContain(`Unresolved: ${missingCount}d · Unpaid LOP: 0d`);
+    expect(fullHtml).toContain("Unresolved");
+    expect(fullHtml).toContain("Unpaid LOP");
+    expect(fullHtml).toContain(`Unresolved: ${missingCount}d`);
+    expect(fullHtml).toContain("Unpaid LOP: 0d");
 
     // Mid-month join (Nov 2026, joined 2026-11-16)
     const midJoinEmp = { ...baseEmp, joinedOn: "2026-11-16" };
@@ -527,5 +530,62 @@ describe("PayrollRunsTab open-period preview UI", () => {
     expect(employeeHtml).not.toContain("/day");
     expect(employeeHtml).not.toContain("24d divisor");
     expect(employeeHtml).toContain("15,000");
+  });
+
+  it("6. Hides Mid-month join banner when joining on first working day (2026-11-02 -> 25d/25d) and excludes attendance holiday rows from Unpaid LOP", () => {
+    const firstWorkDayEmp: DirectoryPayrollEmployee = {
+      employeeId: "emp-james",
+      fullName: "James Aathithyan",
+      email: "james@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-11-02", // Nov 1 is Sunday, so Nov 2 is first working day -> 25/25 eligible days
+      status: "active",
+      profile: {
+        id: "prof-james",
+        monthlySalary: 25000,
+        updatedAt: "2026-11-01",
+        paymentMethod: "upi",
+      },
+    };
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-james", full_name: "James Aathithyan", joined_on: "2026-11-02" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-james", full_name: "James Aathithyan", joined_on: "2026-11-02" },
+      salaryProfile: { id: "prof-james", employee_id: "emp-james", monthly_salary: 25000 },
+      attendanceDays: novCal.scheduledWorkingDates.map((d, i) => ({
+        id: `j-${i}`,
+        work_date: d,
+        status: d === "2026-11-07" || d === "2026-11-09" ? "holiday" : "present",
+        total_minutes: d === "2026-11-07" || d === "2026-11-09" ? 0 : 480,
+      })),
+      regularizations: [],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    expect(calc.unpaidDays).toBe(0);
+    expect(calc.calendar.holidayDates).toEqual(["2026-11-07", "2026-11-09"]);
+    expect(calc.calendar.eligibleWorkingDays).toBe(calc.calendar.scheduledWorkingDays);
+
+    const html = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee: firstWorkDayEmp,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: calc,
+      })
+    );
+    expect(html).not.toContain("Mid-month join:");
+    expect(html).toContain("Expand Table");
   });
 });
