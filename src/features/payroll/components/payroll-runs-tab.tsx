@@ -144,6 +144,7 @@ export function PayrollRunsTab({
   );
   const [overviewLoading, setOverviewLoading] = React.useState(false);
   const [needsReviewOnly, setNeedsReviewOnly] = React.useState(false);
+  const [overviewExpanded, setOverviewExpanded] = React.useState(true);
   const [compareRevisionId, setCompareRevisionId] = React.useState<string>("");
 
   const [run, setRun] = React.useState<PersistedPayrollRunRow | null>(initialRun);
@@ -666,13 +667,14 @@ export function PayrollRunsTab({
         : employee.profile.monthlySalary
       : 0;
 
-  const effectiveDivisorDays = activeCalc?.divisorDays || 24;
+  const effectiveDivisorDays =
+    activeCalc?.divisorDays || activeCalc?.calendar?.scheduledWorkingDays || 0;
   const effectiveDailyRate =
     activeCalc &&
     effectiveMonthlySalary > 0 &&
     snapshotMonthlySalary === effectiveMonthlySalary
       ? activeCalc.dailyRate
-      : effectiveMonthlySalary > 0
+      : effectiveMonthlySalary > 0 && effectiveDivisorDays > 0
       ? Math.round(effectiveMonthlySalary / effectiveDivisorDays)
       : 0;
 
@@ -681,7 +683,7 @@ export function PayrollRunsTab({
         divisorMode: activeCalc.divisorMode,
         divisorDays: activeCalc.divisorDays,
       })
-    : "24d divisor";
+    : "scheduled working-day divisor";
 
   const { lopAmount, otherDeductions } = React.useMemo(() => {
     if (!activeCalc) return { lopAmount: 0, otherDeductions: 0 };
@@ -1436,9 +1438,11 @@ export function PayrollRunsTab({
                   },
                   {
                     label: "Divisor Days",
-                    prev: `${previousRev.divisor_days ?? 24}d`,
-                    curr: `${selectedRev.divisor_days ?? 24}d`,
-                    changed: (previousRev.divisor_days ?? 24) !== (selectedRev.divisor_days ?? 24),
+                    prev: `${previousRev.divisor_days ?? effectiveDivisorDays}d`,
+                    curr: `${selectedRev.divisor_days ?? effectiveDivisorDays}d`,
+                    changed:
+                      (previousRev.divisor_days ?? effectiveDivisorDays) !==
+                      (selectedRev.divisor_days ?? effectiveDivisorDays),
                   },
                   {
                     label: "Payable Days",
@@ -1715,86 +1719,103 @@ export function PayrollRunsTab({
                   Show all ({overviewRows.length})
                 </button>
               )}
+              <button
+                type="button"
+                aria-expanded={overviewExpanded}
+                onClick={() => setOverviewExpanded((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-card-subtle text-text-secondary border border-border-light hover:text-text-primary transition-colors cursor-pointer"
+              >
+                <span>{overviewExpanded ? "Collapse" : "Expand"}</span>
+                {overviewExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
             </div>
           </div>
 
-          {overviewLoading && overviewRows.length === 0 ? (
-            <div className="p-4 text-xs text-text-secondary">Loading month overview…</div>
-          ) : visibleOverviewRows.length === 0 ? (
-            <div className="p-4 text-xs text-text-secondary flex items-center justify-between gap-2">
-              <span>No employees flagged for review in {monthLabel}.</span>
-              {needsReviewOnly && (
-                <button
-                  type="button"
-                  onClick={() => setNeedsReviewOnly(false)}
-                  className="text-xs font-bold text-brand-purple hover:underline cursor-pointer"
-                >
-                  Show all ({overviewRows.length})
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border-light bg-card-subtle/40 text-[10px] font-bold uppercase text-text-tertiary">
-                    <th className="py-2 px-4">Employee</th>
-                    <th className="py-2 px-3">Status</th>
-                    <th className="py-2 px-3">Primary Issue</th>
-                    <th className="py-2 px-3 text-right">Days</th>
-                    <th className="py-2 px-4 text-right">Net Pay</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-light/70">
-                  {visibleOverviewRows.map((row) => {
-                    const isSelected = row.employeeId === employee.employeeId;
-                    return (
-                      <tr
-                        key={row.employeeId}
-                        onClick={() => onSelectEmployee?.(row.employeeId)}
-                        className={cn(
-                          "cursor-pointer transition-colors hover:bg-card-subtle/60",
-                          isSelected && "bg-brand-purple/5"
-                        )}
-                      >
-                        <td className="py-2 px-4">
-                          <div className="font-bold text-text-primary">{row.fullName}</div>
-                          <div className="text-[10px] text-text-secondary">
-                            {row.department} · {row.designation}
-                          </div>
-                        </td>
-                        <td className="py-2 px-3">
-                          <span
+          {overviewExpanded && (
+            <>
+              {overviewLoading && overviewRows.length === 0 ? (
+                <div className="p-4 text-xs text-text-secondary">Loading month overview…</div>
+              ) : visibleOverviewRows.length === 0 ? (
+                <div className="p-4 text-xs text-text-secondary flex items-center justify-between gap-2">
+                  <span>No employees flagged for review in {monthLabel}.</span>
+                  {needsReviewOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setNeedsReviewOnly(false)}
+                      className="text-xs font-bold text-brand-purple hover:underline cursor-pointer"
+                    >
+                      Show all ({overviewRows.length})
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-border-light bg-card-subtle/40 text-[10px] font-bold uppercase text-text-tertiary">
+                        <th className="py-2 px-4">Employee</th>
+                        <th className="py-2 px-3">Status</th>
+                        <th className="py-2 px-3">Primary Issue</th>
+                        <th className="py-2 px-3 text-right">Days</th>
+                        <th className="py-2 px-4 text-right">Net Pay</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-light/70">
+                      {visibleOverviewRows.map((row) => {
+                        const isSelected = row.employeeId === employee.employeeId;
+                        return (
+                          <tr
+                            key={row.employeeId}
+                            onClick={() => onSelectEmployee?.(row.employeeId)}
                             className={cn(
-                              "px-2 py-0.5 rounded-full text-[10px] font-extrabold border",
-                              row.status === "Paid" || row.status === "Published"
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : row.status === "Blocked"
-                                ? "bg-amber-50 text-amber-800 border-amber-200"
-                                : row.status === "Approved"
-                                ? "bg-blue-50 text-blue-700 border-blue-200"
-                                : "bg-card-subtle text-text-secondary border-border-light"
+                              "cursor-pointer transition-colors hover:bg-card-subtle/60",
+                              isSelected && "bg-brand-purple/5"
                             )}
                           >
-                            {row.status}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-[11px] text-text-secondary">
-                          {row.primaryIssue}
-                          {row.issueCount > 1 ? ` (+${row.issueCount - 1})` : ""}
-                        </td>
-                        <td className="py-2 px-3 text-right tabular-nums text-text-secondary">
-                          {row.payableDays}/{row.scheduledDays}d
-                        </td>
-                        <td className="py-2 px-4 text-right tabular-nums font-bold text-text-primary">
-                          {formatInr(row.netPay)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                            <td className="py-2 px-4">
+                              <div className="font-bold text-text-primary">{row.fullName}</div>
+                              <div className="text-[10px] text-text-secondary">
+                                {row.department} · {row.designation}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3">
+                              <span
+                                className={cn(
+                                  "px-2 py-0.5 rounded-full text-[10px] font-extrabold border",
+                                  row.status === "Paid" || row.status === "Published"
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : row.status === "Blocked"
+                                    ? "bg-amber-50 text-amber-800 border-amber-200"
+                                    : row.status === "Approved"
+                                    ? "bg-blue-50 text-blue-700 border-blue-200"
+                                    : "bg-card-subtle text-text-secondary border-border-light"
+                                )}
+                              >
+                                {row.status}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-[11px] text-text-secondary">
+                              {row.primaryIssue}
+                              {row.issueCount > 1 ? ` (+${row.issueCount - 1})` : ""}
+                            </td>
+                            <td className="py-2 px-3 text-right tabular-nums text-text-secondary">
+                              {row.payableDays}/{row.scheduledDays}d
+                            </td>
+                            <td className="py-2 px-4 text-right tabular-nums font-bold text-text-primary">
+                              {formatInr(row.netPay)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -1929,4 +1950,3 @@ export function PayrollRunsTab({
     </div>
   );
 }
-

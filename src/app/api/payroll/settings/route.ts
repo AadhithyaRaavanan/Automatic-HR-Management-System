@@ -158,7 +158,7 @@ export async function PUT(request: NextRequest) {
       String(body?.divisorMode || "")
     )
       ? (String(body.divisorMode) as PayrollDivisorMode)
-      : "24_days";
+      : "scheduled_working_days";
 
     const customDivisorRaw = Number(body?.customDivisorDays);
     const customDivisorDays =

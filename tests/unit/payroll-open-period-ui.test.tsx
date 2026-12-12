@@ -425,7 +425,9 @@ describe("PayrollRunsTab open-period preview UI", () => {
 
     expect(unresolvedCalc.unresolvedDays).toBe(missingCount);
     expect(unresolvedCalc.unpaidDays).toBe(0);
-    expect(unresolvedCalc.lopAmount).toBe(0);
+    expect(unresolvedCalc.lopAmount).toBe(
+      Math.round((35000 / decCal.scheduledWorkingDays) * missingCount)
+    );
 
     const fullHtml = renderToStaticMarkup(
       React.createElement(PayrollRunsTab, {
@@ -442,7 +444,7 @@ describe("PayrollRunsTab open-period preview UI", () => {
     expect(fullHtml).toContain("Unresolved");
     expect(fullHtml).toContain("Unpaid LOP");
     expect(fullHtml).toContain(`Unresolved: ${missingCount}d`);
-    expect(fullHtml).toContain("Unpaid LOP: 0d");
+    expect(fullHtml).toContain("-₹3,889 LOP");
 
     // Mid-month join (Nov 2026, joined 2026-11-16)
     const midJoinEmp = { ...baseEmp, joinedOn: "2026-11-16" };
@@ -529,13 +531,13 @@ describe("PayrollRunsTab open-period preview UI", () => {
       React.createElement(PayrollRunsTab, { ...empProps, userRole: "admin" })
     );
     expect(adminHtml).toContain("/day");
-    expect(adminHtml).toContain("24d divisor");
+    expect(adminHtml).toContain("25d sched divisor");
 
     const employeeHtml = renderToStaticMarkup(
       React.createElement(PayrollRunsTab, { ...empProps, userRole: "employee" })
     );
     expect(employeeHtml).not.toContain("/day");
-    expect(employeeHtml).not.toContain("24d divisor");
+    expect(employeeHtml).not.toContain("25d sched divisor");
     expect(employeeHtml).toContain("15,000");
   });
 

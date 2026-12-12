@@ -130,7 +130,9 @@ describe("Payroll 5 enhancements", () => {
       })
     );
 
-    expect(html).toContain("How this was calculated: ₹15,000 ÷ 24 = ₹625/day × 18 payable days = ₹15,000");
+    expect(html).toContain(
+      "How this was calculated: ₹15,000 ÷ 25 = ₹600/day × 18 payable days - ₹4,200 LOP = ₹10,800"
+    );
     expect(html).toContain("Month Overview — November 2026");
     expect(html).toContain("Needs review (1)");
     expect(html).toContain("James Aathithyan");
@@ -281,13 +283,13 @@ describe("Payroll 5 enhancements", () => {
     expect(cal24Sat.weeklyOffDates).not.toContain("2026-11-07");
     expect(cal24Sat.weeklyOffDates).not.toContain("2026-11-21");
 
-    // Work on Sunday 2026-11-01 under all 3 weeklyOffWorkRule options
+    // Work on Sunday 2026-11-01 under all 3 weeklyOffWorkRule options (23 scheduled working days with 2nd & 4th Sat off)
     const baseInput = {
       monthKey: "2026-11",
       employee: { id: "emp-wo", full_name: "Weekly Off", joined_on: "2026-01-01" },
       salaryProfile: { id: "p-wo", employee_id: "emp-wo", monthly_salary: 24000 },
       attendanceDays: [
-        ...cal24Sat.scheduledWorkingDates.slice(0, 10).map((d, i) => ({
+        ...cal24Sat.scheduledWorkingDates.map((d, i) => ({
           id: `w-${i}`,
           work_date: d,
           status: "present",
@@ -308,25 +310,30 @@ describe("Payroll 5 enhancements", () => {
 
     const excluded = calculateEmployeePayroll({
       ...baseInput,
-      policy: { weeklyOffWorkRule: "exclude_from_payable" },
+      policy: { saturdayRule: "second_and_fourth_off", weeklyOffWorkRule: "exclude_from_payable" },
     });
+    expect(excluded.divisorDays).toBe(23);
     expect(excluded.weeklyOffWorkedDays).toBe(1);
-    expect(excluded.payableWorkingDays).toBe(10);
+    expect(excluded.payableWorkingDays).toBe(23);
     expect(excluded.netPay).toBe(24000);
 
     const extraDay = calculateEmployeePayroll({
       ...baseInput,
-      policy: { weeklyOffWorkRule: "count_as_extra_day" },
+      policy: { saturdayRule: "second_and_fourth_off", weeklyOffWorkRule: "count_as_extra_day" },
     });
-    expect(extraDay.payableWorkingDays).toBe(11);
-    expect(extraDay.netPay).toBe(25000);
+    expect(extraDay.payableWorkingDays).toBe(24);
+    expect(extraDay.netPay).toBe(Math.round(24000 + 24000 / 23));
 
     const overtime = calculateEmployeePayroll({
       ...baseInput,
-      policy: { weeklyOffWorkRule: "overtime_1_5x" },
+      policy: { saturdayRule: "second_and_fourth_off", weeklyOffWorkRule: "overtime_1_5x" },
     });
-    expect(overtime.earnings.some((e) => e.code === "WEEKLY_OFF_OT" && e.amount === 1500)).toBe(true);
-    expect(overtime.netPay).toBe(25500);
+    expect(
+      overtime.earnings.some(
+        (e) => e.code === "WEEKLY_OFF_OT" && e.amount === Math.round((24000 / 23) * 1.5)
+      )
+    ).toBe(true);
+    expect(overtime.netPay).toBe(Math.round(24000 + (24000 / 23) * 1.5));
 
     const customDivisor = calculateEmployeePayroll({
       ...baseInput,

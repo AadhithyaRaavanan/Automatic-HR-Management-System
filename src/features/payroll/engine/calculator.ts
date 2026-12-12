@@ -132,8 +132,10 @@ export function calculateEmployeePayroll(
   const primaryProfile = activeSegments[0] || input.salaryProfile;
   const monthlySalary = Math.max(0, Number(primaryProfile?.monthly_salary || 0));
 
-  let divisorDays = 24;
-  if (policy.divisorMode === "30_days") {
+  let divisorDays = calendar.scheduledWorkingDays;
+  if (policy.divisorMode === "24_days") {
+    divisorDays = 24;
+  } else if (policy.divisorMode === "30_days") {
     divisorDays = 30;
   } else if (policy.divisorMode === "calendar_days") {
     divisorDays = calendar.calendarDays;
@@ -187,7 +189,8 @@ export function calculateEmployeePayroll(
       } else if (policy.divisorMode === "scheduled_working_days") {
         if (dayRecon?.isScheduledWorkingDay) {
           proratedBaseBeforeUnpaidRaw += segDaily;
-          unpaidDeductionRaw += segDaily * (dayRecon.unpaidFraction || 0);
+          unpaidDeductionRaw +=
+            segDaily * ((dayRecon.unpaidFraction || 0) + (dayRecon.unresolvedFraction || 0));
         }
       } else {
         const calendarShare = calendar.calendarDays > 0 ? segSalary / calendar.calendarDays : 0;
@@ -200,16 +203,7 @@ export function calculateEmployeePayroll(
     if (extraWeeklyOffDays > 0) {
       proratedBaseBeforeUnpaidRaw += dailyRateRaw * extraWeeklyOffDays;
     }
-  // } else if (policy.divisorMode === "24_days") {
-  //   // 24-day divisor: dailyRate = monthlySalary / 24, earned salary = dailyRate * payableWorkingDays
-  //   proratedBaseBeforeUnpaidRaw = dailyRateRaw * payableWorkingDays;
-  //   unpaidDeductionRaw = 0;
-
-
-
-
-
-      } else if (policy.divisorMode === "24_days") {
+  } else if (policy.divisorMode === "24_days") {
     // 24-day divisor: dailyRate = monthlySalary / 24;
     // Prorate base by eligible working days when mid-month join/exit applies,
     // and deduct unpaid/LOP days at dailyRateRaw (never exceeding monthlySalary for full eligible attendance).
@@ -220,14 +214,11 @@ export function calculateEmployeePayroll(
     proratedBaseBeforeUnpaidRaw =
       monthlySalary * eligibleWorkingRatio + dailyRateRaw * extraWeeklyOffDays;
     unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
-  
-
-
-
   } else if (policy.divisorMode === "scheduled_working_days") {
     proratedBaseBeforeUnpaidRaw =
       dailyRateRaw * (calendar.eligibleWorkingDays + extraWeeklyOffDays);
-    unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
+    unpaidDeductionRaw =
+      dailyRateRaw * (reconciled.unpaidDays + reconciled.unresolvedDays);
   } else {
     // 30-day or calendar-day divisor: Sundays & declared paid holidays are non-deductible;
     // base is prorated by active employment window and only unpaid days are deducted at dailyRateRaw.
@@ -286,9 +277,19 @@ export function calculateEmployeePayroll(
 
   const deductions: Array<{ code: string; label: string; amount: number }> = [];
   if (unpaidDeductionRaw > 0) {
+    const lopDays =
+      policy.divisorMode === "scheduled_working_days"
+        ? reconciled.unpaidDays + reconciled.unresolvedDays
+        : reconciled.unpaidDays;
+    const lopLabel =
+      policy.divisorMode === "scheduled_working_days" && reconciled.unresolvedDays > 0
+        ? reconciled.unpaidDays > 0
+          ? `Unpaid / LOP & Unresolved (${lopDays}d)`
+          : `Unresolved Attendance (${reconciled.unresolvedDays}d)`
+        : `Unpaid / LOP Days (${reconciled.unpaidDays}d)`;
     deductions.push({
       code: "UNPAID_DAYS",
-      label: `Unpaid / LOP Days (${reconciled.unpaidDays}d)`,
+      label: lopLabel,
       amount: applyPayrollRounding(unpaidDeductionRaw, policy.roundingMode),
     });
   }

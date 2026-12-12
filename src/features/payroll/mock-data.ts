@@ -902,7 +902,7 @@ export function formatPayrollDivisorLabel(params: {
   divisorMode?: string | null;
   divisorDays?: number | null;
 }): string {
-  const days = Number(params.divisorDays) > 0 ? Number(params.divisorDays) : 24;
+  const days = Number(params.divisorDays) > 0 ? Number(params.divisorDays) : 0;
   return params.divisorMode === "scheduled_working_days"
     ? `${days}d sched divisor`
     : `${days}d divisor`;
@@ -1233,22 +1233,33 @@ export function getSalaryProfilePolicyPreview(params: {
 } {
   const salary = Math.max(0, Number(params.monthlySalary) || 0);
   const mode =
+    params.divisorMode === "24_days" ||
     params.divisorMode === "calendar_days" ||
-    params.divisorMode === "scheduled_working_days" ||
     params.divisorMode === "30_days"
       ? params.divisorMode
-      : "24_days";
+      : "scheduled_working_days";
 
   const now = params.referenceDate || new Date();
   const calendarDaysInMonth = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)
   ).getUTCDate();
+  let sundaysInMonth = 0;
+  for (let d = 1; d <= calendarDaysInMonth; d++) {
+    if (new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), d)).getUTCDay() === 0) {
+      sundaysInMonth += 1;
+    }
+  }
+  const scheduledWorkingDaysInMonth = Math.max(1, calendarDaysInMonth - sundaysInMonth);
 
-  let rateLabel = "24-Day Daily Rate";
-  let divisorDays = 24;
-  let divisorDescription = "24-day divisor";
+  let rateLabel = "Scheduled-Day Rate";
+  let divisorDays = scheduledWorkingDaysInMonth;
+  let divisorDescription = `scheduled working-day divisor (${scheduledWorkingDaysInMonth}d)`;
 
-  if (mode === "30_days") {
+  if (mode === "24_days") {
+    rateLabel = "24-Day Daily Rate";
+    divisorDays = 24;
+    divisorDescription = "24-day divisor";
+  } else if (mode === "30_days") {
     rateLabel = "30-Day Daily Rate";
     divisorDays = 30;
     divisorDescription = "30-day divisor";
@@ -1256,10 +1267,6 @@ export function getSalaryProfilePolicyPreview(params: {
     rateLabel = "Calendar-Day Rate";
     divisorDays = calendarDaysInMonth;
     divisorDescription = `calendar-day divisor (${calendarDaysInMonth}d)`;
-  } else if (mode === "scheduled_working_days") {
-    rateLabel = "Scheduled-Day Rate (Est.)";
-    divisorDays = 26;
-    divisorDescription = "scheduled working-day divisor";
   }
 
   const dailyRatePreview = salary > 0 ? Math.round(salary / divisorDays) : 0;

@@ -62,7 +62,7 @@ function formatRevisionList(rows: any[]) {
       unpaid_days: Number(r.unpaid_days || 0),
       payable_working_days: Number(r.payable_working_days ?? bd?.payableWorkingDays ?? 0),
       monthly_salary: monthlySalary,
-      divisor_days: Number(bd?.divisorDays ?? 24),
+      divisor_days: Number(bd?.divisorDays ?? bd?.calendar?.scheduledWorkingDays ?? 0),
       input_fingerprint: r.input_fingerprint || null,
       revision_reason: r.revision_reason || null,
       payout_reference: r.payout_reference || null,

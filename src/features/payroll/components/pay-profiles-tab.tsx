@@ -20,6 +20,7 @@ import {
 } from "@/features/payroll/bulk-salary";
 import {
   formatInr,
+  getSalaryProfilePolicyPreview,
   normalizePayrollDepartmentLabel,
 } from "@/features/payroll/mock-data";
 import type { PayrollPolicyConfig } from "@/features/payroll/engine/types";
@@ -151,10 +152,23 @@ export function PayProfilesTab({
   employee,
   employees = [],
   organizationId,
+  policy,
   initialFilter = "all",
   initialDrafts,
   onProfileSaved,
 }: PayProfilesTabProps) {
+  const activePolicyPreview = React.useMemo(
+    () =>
+      getSalaryProfilePolicyPreview({
+        monthlySalary: 1,
+        divisorMode: policy?.divisorMode,
+      }),
+    [policy?.divisorMode]
+  );
+  const activeDivisorDays =
+    typeof policy?.customDivisorDays === "number" && policy.customDivisorDays > 0
+      ? Math.round(policy.customDivisorDays)
+      : activePolicyPreview.divisorDays;
   const listEmployees = React.useMemo(
     () => (employees.length > 0 ? employees : [employee]),
     [employees, employee]
@@ -533,7 +547,10 @@ export function PayProfilesTab({
                   ? formatSalaryWithCommas(String(currentSalary))
                   : "";
                 const liveSalary = state.blockingError ? 0 : state.parsedSalary;
-                const dailyRate = liveSalary > 0 ? Math.round(liveSalary / 24) : 0;
+                const dailyRate =
+                  liveSalary > 0 && activeDivisorDays > 0
+                    ? Math.round(liveSalary / activeDivisorDays)
+                    : 0;
                 const statusLabel = state.isEdited
                   ? "Edited"
                   : currentSalary > 0
@@ -725,7 +742,10 @@ export function PayProfilesTab({
           state && !state.blockingError
             ? state.parsedSalary
             : drawerEmployee.profile.monthlySalary;
-        const dailyRate = liveSalary > 0 ? Math.round(liveSalary / 24) : 0;
+        const dailyRate =
+          liveSalary > 0 && activeDivisorDays > 0
+            ? Math.round(liveSalary / activeDivisorDays)
+            : 0;
         const p = drawerEmployee.profile;
 
         return (
@@ -764,14 +784,14 @@ export function PayProfilesTab({
               </div>
 
               <div className="p-5 space-y-5 overflow-y-auto flex-1 text-xs">
-                {/* 24-day Daily Rate Formula */}
+                {/* Active Divisor Daily Rate Formula */}
                 <div className="p-4 rounded-xl bg-card-subtle/60 border border-border-light space-y-1.5">
                   <p className="text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
-                    24-Day Daily Rate Formula
+                    {activePolicyPreview.rateLabel} Formula
                   </p>
                   <p className="text-sm font-semibold text-text-primary tabular-nums">
                     {liveSalary > 0
-                      ? `${formatInr(liveSalary)} ÷ 24 = ${formatInr(dailyRate)}/day`
+                      ? `${formatInr(liveSalary)} ÷ ${activeDivisorDays} = ${formatInr(dailyRate)}/day`
                       : "Salary not configured"}
                   </p>
                   <p className="text-[11px] text-text-secondary">

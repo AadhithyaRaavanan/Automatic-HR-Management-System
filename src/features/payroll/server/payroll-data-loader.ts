@@ -108,7 +108,7 @@ export async function loadActivePayrollPolicy(
     if (error || !data) return {};
     return {
       policyVersion: data.policy_version,
-      divisorMode: data.divisor_mode || "24_days",
+      divisorMode: data.divisor_mode || "scheduled_working_days",
       customDivisorDays:
         typeof data.custom_divisor_days === "number" && data.custom_divisor_days > 0
           ? data.custom_divisor_days

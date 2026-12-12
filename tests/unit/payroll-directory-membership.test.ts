@@ -827,7 +827,7 @@ describe("GET /api/payroll/directory organization membership resolution", () => 
       monthlySalary: 0,
       divisorMode: "scheduled_working_days",
     });
-    expect(emptyScheduled.rateLabel).toBe("Scheduled-Day Rate (Est.)");
+    expect(emptyScheduled.rateLabel).toBe("Scheduled-Day Rate");
     expect(emptyScheduled.helperText).toContain("scheduled working-day divisor");
   });
 });
