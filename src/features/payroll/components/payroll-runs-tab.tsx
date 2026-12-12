@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import * as React from "react";
 import Link from "next/link";
@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  ExternalLink,
   GitBranchPlus,
   Layers,
   Loader2,
@@ -25,7 +24,6 @@ import {
   PayrollRunStatus,
   PostPaymentRevisionDelta,
   canManagePayroll,
-  formatDaysWorkedSubtext,
   formatInr,
   formatMonthKeyLabel,
   formatPayrollCalculationFormula,
@@ -155,7 +153,6 @@ export function PayrollRunsTab({
   );
   const [revisionSummary, setRevisionSummary] = React.useState<PostPaymentRevisionDelta | null>(null);
   const [revisions, setRevisions] = React.useState<PayrollRevisionSummaryItem[]>(initialRevisions);
-  const [historyExpanded, setHistoryExpanded] = React.useState(false);
   const [exceptions, setExceptions] = React.useState<PayrollActionableException[]>([]);
   const [maskedDest, setMaskedDest] = React.useState<string | null>(null);
 
@@ -686,14 +683,6 @@ export function PayrollRunsTab({
       })
     : "24d divisor";
 
-  const daysWorkedSubtext = activeCalc
-    ? formatDaysWorkedSubtext({
-        payableWorkingDays: activeCalc.payableWorkingDays,
-        divisorMode: activeCalc.divisorMode,
-        divisorDays: activeCalc.divisorDays,
-      })
-    : "Loading period attendance…";
-
   const { lopAmount, otherDeductions } = React.useMemo(() => {
     if (!activeCalc) return { lopAmount: 0, otherDeductions: 0 };
     return splitPayrollLopAndDeductions({
@@ -714,6 +703,16 @@ export function PayrollRunsTab({
   const groupedExceptions = React.useMemo(
     () => groupPayrollExceptionsForDisplay(effectiveExceptions, employee.fullName),
     [effectiveExceptions, employee.fullName]
+  );
+
+  const needsReviewCount = React.useMemo(
+    () => overviewRows.filter((r) => r.needsReview).length,
+    [overviewRows]
+  );
+
+  const visibleOverviewRows = React.useMemo(
+    () => (needsReviewOnly ? overviewRows.filter((r) => r.needsReview) : overviewRows),
+    [needsReviewOnly, overviewRows]
   );
 
   const scheduleDisplay = getPayrollScheduleDisplay({
@@ -1682,28 +1681,58 @@ export function PayrollRunsTab({
                 Month Overview — {monthLabel}
               </h3>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-card-subtle text-text-secondary border border-border-light tabular-nums">
-                {overviewRows.length} employees
+                {needsReviewOnly
+                  ? `${visibleOverviewRows.length} of ${overviewRows.length} employees`
+                  : `${overviewRows.length} employees`}
               </span>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setNeedsReviewOnly((prev) => !prev)}
+                role="switch"
+                aria-checked={needsReviewOnly}
                 aria-pressed={needsReviewOnly}
+                onClick={() => setNeedsReviewOnly((prev) => !prev)}
                 className={cn(
-                  "px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer",
+                  "px-3 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer inline-flex items-center gap-1.5 tabular-nums",
                   needsReviewOnly
-                    ? "bg-amber-100 text-amber-900 border-amber-300"
-                    : "bg-card-subtle text-text-secondary border-border-light hover:text-text-primary"
+                    ? "bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300/60 shadow-xs"
+                    : "bg-card-subtle text-text-secondary border-border-light hover:text-text-primary hover:border-amber-300"
                 )}
               >
-                Needs review ({overviewRows.filter((r) => r.needsReview).length})
+                <span>
+                  {needsReviewOnly
+                    ? `Needs review (${needsReviewCount}) · Filtered`
+                    : `Needs review (${needsReviewCount})`}
+                </span>
               </button>
+              {needsReviewOnly && (
+                <button
+                  type="button"
+                  onClick={() => setNeedsReviewOnly(false)}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-card-subtle text-text-secondary border border-border-light hover:text-text-primary transition-colors cursor-pointer"
+                >
+                  Show all ({overviewRows.length})
+                </button>
+              )}
             </div>
           </div>
 
           {overviewLoading && overviewRows.length === 0 ? (
             <div className="p-4 text-xs text-text-secondary">Loading month overview…</div>
+          ) : visibleOverviewRows.length === 0 ? (
+            <div className="p-4 text-xs text-text-secondary flex items-center justify-between gap-2">
+              <span>No employees flagged for review in {monthLabel}.</span>
+              {needsReviewOnly && (
+                <button
+                  type="button"
+                  onClick={() => setNeedsReviewOnly(false)}
+                  className="text-xs font-bold text-brand-purple hover:underline cursor-pointer"
+                >
+                  Show all ({overviewRows.length})
+                </button>
+              )}
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
@@ -1717,10 +1746,7 @@ export function PayrollRunsTab({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-light/70">
-                  {(needsReviewOnly
-                    ? overviewRows.filter((r) => r.needsReview)
-                    : overviewRows
-                  ).map((row) => {
+                  {visibleOverviewRows.map((row) => {
                     const isSelected = row.employeeId === employee.employeeId;
                     return (
                       <tr
@@ -1903,3 +1929,4 @@ export function PayrollRunsTab({
     </div>
   );
 }
+
