@@ -7,7 +7,6 @@ import { cn } from "@/lib/utils";
 import { canManagePayroll } from "@/features/payroll/mock-data";
 import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
 import type { PayrollPolicyConfig } from "@/features/payroll/engine/types";
-import { EmployeeSelectorHeader } from "@/features/payroll/components/employee-selector-header";
 import { PayProfilesTab } from "@/features/payroll/components/pay-profiles-tab";
 import { PayrollRunsTab } from "@/features/payroll/components/payroll-runs-tab";
 import { MyPayslipsView } from "@/features/payroll/components/my-payslips-view";
@@ -333,17 +332,6 @@ function PayrollWorkspace() {
         </button>
       </nav>
 
-      {/* Shared Employee Selector Header for Salary & Payout tab only (Period Calculation merges it into its header) */}
-      {isAdminOrHr && activeTab === "profiles" && (
-        <EmployeeSelectorHeader
-          employees={employees}
-          selectedEmployeeId={selectedEmployeeId}
-          onSelectEmployee={setSelectedEmployeeId}
-          loading={dirLoading}
-          error={directoryError}
-        />
-      )}
-
       {/* Tab Content (mounted and toggled via hidden to prevent unmount/height-collapse jumps) */}
       <div className="min-h-[760px] [overflow-anchor:none]">
         {isAdminOrHr && (
@@ -361,6 +349,7 @@ function PayrollWorkspace() {
               ) : selectedEmployee ? (
                 <PayProfilesTab
                   employee={selectedEmployee}
+                  employees={employees}
                   organizationId={organizationId}
                   policy={activePolicy}
                   userRole={userRole}

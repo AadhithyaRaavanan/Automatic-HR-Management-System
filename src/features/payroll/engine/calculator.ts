@@ -140,6 +140,14 @@ export function calculateEmployeePayroll(
   } else if (policy.divisorMode === "scheduled_working_days") {
     divisorDays = calendar.scheduledWorkingDays;
   }
+  if (
+    (policy.divisorMode === "24_days" || policy.divisorMode === "30_days") &&
+    typeof policy.customDivisorDays === "number" &&
+    Number.isFinite(policy.customDivisorDays) &&
+    policy.customDivisorDays > 0
+  ) {
+    divisorDays = Math.round(policy.customDivisorDays);
+  }
 
   // Full-precision daily rate & proration math BEFORE rounding
   const dailyRateRaw = divisorDays > 0 ? monthlySalary / divisorDays : 0;
@@ -149,9 +157,14 @@ export function calculateEmployeePayroll(
       ? calendar.eligibleCalendarDates.length / calendar.calendarDays
       : 0;
 
+  const weeklyOffWorkRule = policy.weeklyOffWorkRule || "exclude_from_payable";
+  const extraWeeklyOffDays =
+    weeklyOffWorkRule === "count_as_extra_day" ? reconciled.weeklyOffWorkedDays : 0;
+
   let proratedBaseBeforeUnpaidRaw = 0;
   let unpaidDeductionRaw = 0;
-  const payableWorkingDays = reconciled.actualWorkedDays + reconciled.paidLeaveDays;
+  const payableWorkingDays =
+    reconciled.actualWorkedDays + reconciled.paidLeaveDays + extraWeeklyOffDays;
 
   if (activeSegments.length > 1 && calendar.eligibleCalendarDates.length > 0) {
     // Mid-month salary revision: compute daily contribution per effective salary segment
@@ -184,17 +197,42 @@ export function calculateEmployeePayroll(
         }
       }
     }
-  } else if (policy.divisorMode === "24_days") {
-    // 24-day divisor: dailyRate = monthlySalary / 24, earned salary = dailyRate * payableWorkingDays
-    proratedBaseBeforeUnpaidRaw = dailyRateRaw * payableWorkingDays;
-    unpaidDeductionRaw = 0;
+    if (extraWeeklyOffDays > 0) {
+      proratedBaseBeforeUnpaidRaw += dailyRateRaw * extraWeeklyOffDays;
+    }
+  // } else if (policy.divisorMode === "24_days") {
+  //   // 24-day divisor: dailyRate = monthlySalary / 24, earned salary = dailyRate * payableWorkingDays
+  //   proratedBaseBeforeUnpaidRaw = dailyRateRaw * payableWorkingDays;
+  //   unpaidDeductionRaw = 0;
+
+
+
+
+
+      } else if (policy.divisorMode === "24_days") {
+    // 24-day divisor: dailyRate = monthlySalary / 24;
+    // Prorate base by eligible working days when mid-month join/exit applies,
+    // and deduct unpaid/LOP days at dailyRateRaw (never exceeding monthlySalary for full eligible attendance).
+    const eligibleWorkingRatio =
+      calendar.scheduledWorkingDays > 0
+        ? Math.min(1, calendar.eligibleWorkingDays / calendar.scheduledWorkingDays)
+        : 0;
+    proratedBaseBeforeUnpaidRaw =
+      monthlySalary * eligibleWorkingRatio + dailyRateRaw * extraWeeklyOffDays;
+    unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
+  
+
+
+
   } else if (policy.divisorMode === "scheduled_working_days") {
-    proratedBaseBeforeUnpaidRaw = dailyRateRaw * calendar.eligibleWorkingDays;
+    proratedBaseBeforeUnpaidRaw =
+      dailyRateRaw * (calendar.eligibleWorkingDays + extraWeeklyOffDays);
     unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
   } else {
     // 30-day or calendar-day divisor: Sundays & declared paid holidays are non-deductible;
     // base is prorated by active employment window and only unpaid days are deducted at dailyRateRaw.
-    proratedBaseBeforeUnpaidRaw = monthlySalary * eligibleRatio;
+    proratedBaseBeforeUnpaidRaw =
+      monthlySalary * eligibleRatio + dailyRateRaw * extraWeeklyOffDays;
     unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
   }
 
@@ -213,6 +251,14 @@ export function calculateEmployeePayroll(
       rawAmount: Math.max(0, rawAmount),
     };
   });
+
+  if (weeklyOffWorkRule === "overtime_1_5x" && reconciled.weeklyOffWorkedDays > 0 && dailyRateRaw > 0) {
+    rawEarnings.push({
+      code: "WEEKLY_OFF_OT",
+      label: `Weekly-Off Overtime (${reconciled.weeklyOffWorkedDays}d @ 1.5x)`,
+      rawAmount: dailyRateRaw * 1.5 * reconciled.weeklyOffWorkedDays,
+    });
+  }
 
   const rawFixedDeductions = (primaryProfile?.fixed_deductions || []).map((d) => ({
     code: d.code,

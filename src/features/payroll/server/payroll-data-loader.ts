@@ -1,14 +1,18 @@
 import "server-only";
 
+import { calculateEmployeePayroll } from "@/features/payroll/engine/calculator";
 import { resolvePayrollMonthCalendar } from "@/features/payroll/engine/calendar";
 import type {
   PayrollAttendanceDayInput,
   PayrollCalculationInput,
+  PayrollCalculationResult,
   PayrollEmployeeInput,
   PayrollException,
   PayrollHolidayInput,
   PayrollLeaveBalanceInput,
   PayrollLeaveRequestInput,
+  PayrollMonthOverviewRow,
+  PayrollOverviewStatus,
   PayrollPolicyConfig,
   PayrollRegularizationInput,
   PayrollSalaryProfileInput,
@@ -17,6 +21,8 @@ import { normalizeLeaveCategoryCode } from "@/features/leave/zenxea-leave-engine
 import {
   NetBankingRailType,
   PaymentMethodType,
+  groupPayrollExceptionsForDisplay,
+  isPayslipPublishedToEmployee,
   isSupportedNetBankingRail,
   isSupportedPaymentMethod,
   maskBankAccount,
@@ -72,25 +78,47 @@ export async function loadActivePayrollPolicy(
   organizationId: string
 ): Promise<Partial<PayrollPolicyConfig>> {
   try {
-    const { data, error } = await db
+    let { data, error } = await db
       .from("payroll_policies")
-      .select("policy_version, divisor_mode, rounding_mode, timezone, weekly_off_days")
+      .select(
+        "policy_version, divisor_mode, custom_divisor_days, effective_from, rounding_mode, timezone, weekly_off_days, saturday_rule, weekly_off_work_rule"
+      )
       .eq("organization_id", organizationId)
       .eq("is_active", true)
       .order("effective_from", { ascending: false })
       .limit(1)
       .maybeSingle();
 
+    if (
+      error &&
+      /column .* (does not exist|schema cache)/i.test(String(error.message || ""))
+    ) {
+      const fallback = await db
+        .from("payroll_policies")
+        .select("policy_version, divisor_mode, effective_from, rounding_mode, timezone, weekly_off_days")
+        .eq("organization_id", organizationId)
+        .eq("is_active", true)
+        .order("effective_from", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      data = fallback.data;
+      error = fallback.error;
+    }
+
     if (error || !data) return {};
     return {
       policyVersion: data.policy_version,
-      divisorMode:
-        !data.divisor_mode || data.divisor_mode === "30_days"
-          ? "24_days"
-          : data.divisor_mode,
+      divisorMode: data.divisor_mode || "24_days",
+      customDivisorDays:
+        typeof data.custom_divisor_days === "number" && data.custom_divisor_days > 0
+          ? data.custom_divisor_days
+          : null,
+      effectiveFrom: data.effective_from || null,
       roundingMode: data.rounding_mode,
       timezone: data.timezone,
       weeklyOffDays: Array.isArray(data.weekly_off_days) ? data.weekly_off_days : [0],
+      saturdayRule: data.saturday_rule || "working",
+      weeklyOffWorkRule: data.weekly_off_work_rule || "exclude_from_payable",
     };
   } catch {
     return {};
@@ -640,4 +668,186 @@ export function enrichPayrollExceptions(
       sourceLabel: "Review Payroll Policy",
     };
   });
+}
+
+export function summarizePayrollOverviewRow(params: {
+  employee: DirectoryPayrollEmployee;
+  monthKey: string;
+  run?: any | null;
+  calculation?: PayrollCalculationResult | null;
+}): PayrollMonthOverviewRow {
+  const { employee, monthKey, run, calculation } = params;
+  const breakdown: PayrollCalculationResult | null =
+    calculation ||
+    (run?.calculation_breakdown && typeof run.calculation_breakdown === "object"
+      ? (run.calculation_breakdown as PayrollCalculationResult)
+      : null);
+
+  const rawExceptions: PayrollException[] = Array.isArray(run?.exceptions)
+    ? run.exceptions
+    : Array.isArray(breakdown?.exceptions)
+    ? breakdown.exceptions
+    : [];
+
+  const actionable = enrichPayrollExceptions(rawExceptions, monthKey, employee.employeeId);
+  const grouped = groupPayrollExceptionsForDisplay(actionable, employee.fullName);
+
+  const missingSalary = employee.profile.monthlySalary <= 0;
+  const issueCount = missingSalary
+    ? Math.max(1, grouped.length)
+    : grouped.length;
+
+  const isOpenPeriod = Boolean(
+    breakdown?.calendar &&
+      (breakdown.calendar.isOpenPeriod ||
+        breakdown.calendar.isFuturePeriod ||
+        breakdown.calendar.monthEnd >= breakdown.calendar.asOfDate)
+  );
+
+  const hasBlocker =
+    missingSalary ||
+    run?.status === "NEEDS_REVIEW" ||
+    Boolean(run?.has_blocking_exceptions) ||
+    Boolean(breakdown?.hasBlockingExceptions) ||
+    grouped.length > 0;
+
+  let status: PayrollOverviewStatus = "Draft";
+  if (run?.status === "PAID") {
+    status = "Paid";
+  } else if (run && isPayslipPublishedToEmployee(run)) {
+    status = "Published";
+  } else if (run?.status === "APPROVED") {
+    status = "Approved";
+  } else if (hasBlocker) {
+    status = "Blocked";
+  } else if (isOpenPeriod) {
+    status = "Preview";
+  } else {
+    status = "Draft";
+  }
+
+  const unresolvedDays = Number(breakdown?.unresolvedDays ?? 0);
+  const unpaidDays = Number(run?.unpaid_days ?? breakdown?.unpaidDays ?? 0);
+  const payableDays = Number(
+    run?.payable_working_days ?? breakdown?.payableWorkingDays ?? 0
+  );
+  const scheduledDays = Number(breakdown?.calendar?.scheduledWorkingDays ?? 0);
+  const netPay = missingSalary
+    ? 0
+    : Number(run ? run.net_pay ?? 0 : breakdown?.netPay ?? 0);
+
+  let primaryIssue = "Ready";
+  if (missingSalary) {
+    primaryIssue = "Missing salary profile";
+  } else if (grouped.length > 0) {
+    primaryIssue = grouped[0].summary;
+  } else if (unresolvedDays > 0) {
+    primaryIssue = `${unresolvedDays}d unresolved attendance`;
+  }
+
+  const needsReview =
+    hasBlocker || missingSalary || unresolvedDays > 0 || issueCount > 0;
+
+  return {
+    employeeId: employee.employeeId,
+    fullName: employee.fullName,
+    department: employee.department,
+    designation: employee.designation,
+    status,
+    issueCount,
+    primaryIssue,
+    payableDays,
+    scheduledDays,
+    netPay,
+    unresolvedDays,
+    unpaidDays,
+    needsReview,
+  };
+}
+
+export async function buildPayrollMonthOverview(params: {
+  db: any;
+  organizationId: string;
+  monthKey: string;
+  employeesOverride?: DirectoryPayrollEmployee[];
+}): Promise<{ rows: PayrollMonthOverviewRow[]; migrationPending: boolean }> {
+  const { db, organizationId, monthKey } = params;
+
+  let employees = params.employeesOverride;
+  let migrationPending = false;
+  if (!employees) {
+    const dir = await listOrgPayrollDirectory(db, organizationId);
+    employees = dir.employees;
+    migrationPending = dir.migrationPending;
+  }
+
+  if (employees.length === 0) {
+    return { rows: [], migrationPending };
+  }
+
+  const latestRunByEmp = new Map<string, any>();
+  try {
+    const { data: runRows, error: runErr } = await db
+      .from("payroll_runs")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .eq("payroll_month", monthKey)
+      .order("run_version", { ascending: false });
+
+    if (runErr && isMissingPayrollTableError(runErr)) {
+      migrationPending = true;
+    } else if (Array.isArray(runRows)) {
+      for (const row of runRows) {
+        if (row?.employee_id && !latestRunByEmp.has(row.employee_id)) {
+          latestRunByEmp.set(row.employee_id, row);
+        }
+      }
+    }
+  } catch {
+    // fallback to live calculation below
+  }
+
+  const rows: PayrollMonthOverviewRow[] = [];
+  const CHUNK_SIZE = 6;
+  for (let i = 0; i < employees.length; i += CHUNK_SIZE) {
+    const chunk = employees.slice(i, i + CHUNK_SIZE);
+    const chunkRows = await Promise.all(
+      chunk.map(async (emp) => {
+        const persistedRun = latestRunByEmp.get(emp.employeeId) || null;
+        if (persistedRun?.calculation_breakdown) {
+          return summarizePayrollOverviewRow({
+            employee: emp,
+            monthKey,
+            run: persistedRun,
+            calculation: persistedRun.calculation_breakdown,
+          });
+        }
+        try {
+          const loaded = await loadEmployeePayrollInput({
+            db,
+            organizationId,
+            employeeId: emp.employeeId,
+            monthKey,
+          });
+          const calculation = calculateEmployeePayroll(loaded.input);
+          return summarizePayrollOverviewRow({
+            employee: emp,
+            monthKey,
+            run: persistedRun,
+            calculation,
+          });
+        } catch {
+          return summarizePayrollOverviewRow({
+            employee: emp,
+            monthKey,
+            run: persistedRun,
+            calculation: null,
+          });
+        }
+      })
+    );
+    rows.push(...chunkRows);
+  }
+
+  return { rows, migrationPending };
 }

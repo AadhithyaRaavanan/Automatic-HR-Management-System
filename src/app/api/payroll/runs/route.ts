@@ -18,10 +18,12 @@ import {
   isPayslipPublishedToEmployee,
 } from "@/features/payroll/mock-data";
 import {
+  buildPayrollMonthOverview,
   enrichPayrollExceptions,
   isMissingPayrollTableError,
   listOrgPayrollDirectory,
   loadEmployeePayrollInput,
+  summarizePayrollOverviewRow,
 } from "@/features/payroll/server/payroll-data-loader";
 import { initiatePayrollPayout } from "@/features/payroll/server/payout-reconciliation";
 import { notifyPayrollTransition } from "@/features/payroll/server/payroll-notifications";
@@ -42,22 +44,36 @@ export const dynamic = "force-dynamic";
 const MONTH_REGEX = /^\d{4}-\d{2}$/;
 
 function formatRevisionList(rows: any[]) {
-  return (rows || []).map((r: any) => ({
-    id: r.id,
-    run_version: Number(r.run_version || 1),
-    status: r.status,
-    net_pay: Number(r.net_pay || 0),
-    gross_pay: Number(r.gross_pay || 0),
-    total_deductions: Number(r.total_deductions || 0),
-    unpaid_days: Number(r.unpaid_days || 0),
-    revision_reason: r.revision_reason || null,
-    payout_reference: r.payout_reference || null,
-    paid_at: r.paid_at || null,
-    approved_at: r.approved_at || null,
-    approved_by: r.approved_by || null,
-    created_at: r.created_at || null,
-    isPublished: isPayslipPublishedToEmployee(r),
-  }));
+  return (rows || []).map((r: any) => {
+    const bd =
+      r.calculation_breakdown && typeof r.calculation_breakdown === "object"
+        ? r.calculation_breakdown
+        : null;
+    const monthlySalary =
+      Number(bd?.monthlySalary ?? bd?.monthly_salary ?? 0) ||
+      (bd?.dailyRate && bd?.divisorDays ? Math.round(Number(bd.dailyRate) * Number(bd.divisorDays)) : 0);
+    return {
+      id: r.id,
+      run_version: Number(r.run_version || 1),
+      status: r.status,
+      net_pay: Number(r.net_pay || 0),
+      gross_pay: Number(r.gross_pay || 0),
+      total_deductions: Number(r.total_deductions || 0),
+      unpaid_days: Number(r.unpaid_days || 0),
+      payable_working_days: Number(r.payable_working_days ?? bd?.payableWorkingDays ?? 0),
+      monthly_salary: monthlySalary,
+      divisor_days: Number(bd?.divisorDays ?? 24),
+      input_fingerprint: r.input_fingerprint || null,
+      revision_reason: r.revision_reason || null,
+      payout_reference: r.payout_reference || null,
+      paid_at: r.paid_at || null,
+      approved_at: r.approved_at || null,
+      approved_by: r.approved_by || null,
+      created_by: r.created_by || null,
+      created_at: r.created_at || null,
+      isPublished: isPayslipPublishedToEmployee(r),
+    };
+  });
 }
 
 async function getRunRevisionsForMonth(
@@ -70,7 +86,7 @@ async function getRunRevisionsForMonth(
     const res = await db
       .from("payroll_runs")
       .select(
-        "id, run_version, status, net_pay, gross_pay, total_deductions, unpaid_days, revision_reason, payout_reference, paid_at, approved_at, approved_by, created_at"
+        "id, run_version, status, net_pay, gross_pay, total_deductions, unpaid_days, payable_working_days, calculation_breakdown, input_fingerprint, revision_reason, payout_reference, paid_at, approved_at, approved_by, created_by, created_at"
       )
       .eq("organization_id", organizationId)
       .eq("employee_id", employeeId)
@@ -311,7 +327,20 @@ export async function POST(request: NextRequest) {
                 error: res.error,
               };
         });
-        return NextResponse.json({ batch: true, results });
+        const overview = demoEmployees.map((emp) => {
+          const state = getOrComputeDevDemoRunState({
+            organizationId: auth.context.organizationId,
+            employeeId: emp.employeeId,
+            monthKey,
+          });
+          return summarizePayrollOverviewRow({
+            employee: emp,
+            monthKey,
+            run: state.run,
+            calculation: state.liveCalculation,
+          });
+        });
+        return NextResponse.json({ batch: true, results, overview });
       }
       const results: Array<{
         employeeId: string;
@@ -373,7 +402,14 @@ export async function POST(request: NextRequest) {
         results.push(...chunkResults);
       }
 
-      return NextResponse.json({ batch: true, results });
+      const overviewRes = await buildPayrollMonthOverview({
+        db,
+        organizationId: auth.context.organizationId,
+        monthKey,
+        employeesOverride: directory.employees,
+      }).catch(() => ({ rows: [] }));
+
+      return NextResponse.json({ batch: true, results, overview: overviewRes.rows });
     }
 
     if (!employeeId) {

@@ -28,6 +28,7 @@ import {
   formatDaysWorkedSubtext,
   formatInr,
   formatMonthKeyLabel,
+  formatPayrollCalculationFormula,
   formatPayrollDate,
   formatPayrollDivisorLabel,
   getPayrollScheduleDisplay,
@@ -37,7 +38,10 @@ import {
   splitPayrollLopAndDeductions,
 } from "@/features/payroll/mock-data";
 import { PayrollPeriodSelector } from "@/features/payroll/components/payroll-period-selector";
-import type { PayrollCalculationResult } from "@/features/payroll/engine";
+import type {
+  PayrollCalculationResult,
+  PayrollMonthOverviewRow,
+} from "@/features/payroll/engine";
 import type { PersistedPayrollRunRow } from "@/features/payroll/persistence";
 import type {
   DirectoryPayrollEmployee,
@@ -56,6 +60,9 @@ interface PayrollRunsTabProps {
   initialMonthKey?: string;
   initialLiveCalculation?: PayrollCalculationResult | null;
   initialRun?: PersistedPayrollRunRow | null;
+  initialOverviewRows?: PayrollMonthOverviewRow[];
+  initialInnerTab?: "summary" | "leave" | "notifications" | "audit";
+  initialRevisions?: PayrollRevisionSummaryItem[];
 }
 
 interface PayrollRevisionSummaryItem {
@@ -66,11 +73,16 @@ interface PayrollRevisionSummaryItem {
   gross_pay: number;
   total_deductions: number;
   unpaid_days: number;
+  payable_working_days?: number;
+  monthly_salary?: number;
+  divisor_days?: number;
+  input_fingerprint?: string | null;
   revision_reason: string | null;
   payout_reference: string | null;
   paid_at: string | null;
   approved_at: string | null;
   approved_by: string | null;
+  created_by?: string | null;
   created_at: string | null;
   isPublished: boolean;
 }
@@ -117,13 +129,24 @@ export function PayrollRunsTab({
   initialMonthKey = "2026-11",
   initialLiveCalculation = null,
   initialRun = null,
+  initialOverviewRows,
+  initialInnerTab = "summary",
+  initialRevisions = [],
 }: PayrollRunsTabProps) {
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>(initialMonthKey);
-  const [innerTab, setInnerTab] = React.useState<"summary" | "leave" | "notifications" | "audit">("summary");
+  const [innerTab, setInnerTab] = React.useState<"summary" | "leave" | "notifications" | "audit">(
+    initialInnerTab
+  );
   const [leaveTableExpanded, setLeaveTableExpanded] = React.useState(false);
   const isAdminOrHr = canManagePayroll(userRole);
   const [loading, setLoading] = React.useState(!initialLiveCalculation);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
+  const [overviewRows, setOverviewRows] = React.useState<PayrollMonthOverviewRow[]>(
+    initialOverviewRows || []
+  );
+  const [overviewLoading, setOverviewLoading] = React.useState(false);
+  const [needsReviewOnly, setNeedsReviewOnly] = React.useState(false);
+  const [compareRevisionId, setCompareRevisionId] = React.useState<string>("");
 
   const [run, setRun] = React.useState<PersistedPayrollRunRow | null>(initialRun);
   const [isStale, setIsStale] = React.useState(false);
@@ -131,7 +154,7 @@ export function PayrollRunsTab({
     initialLiveCalculation
   );
   const [revisionSummary, setRevisionSummary] = React.useState<PostPaymentRevisionDelta | null>(null);
-  const [revisions, setRevisions] = React.useState<PayrollRevisionSummaryItem[]>([]);
+  const [revisions, setRevisions] = React.useState<PayrollRevisionSummaryItem[]>(initialRevisions);
   const [historyExpanded, setHistoryExpanded] = React.useState(false);
   const [exceptions, setExceptions] = React.useState<PayrollActionableException[]>([]);
   const [maskedDest, setMaskedDest] = React.useState<string | null>(null);
@@ -249,6 +272,36 @@ export function PayrollRunsTab({
       activeAbortRef.current?.abort();
     };
   }, [fetchRunState]);
+
+  const fetchOverview = React.useCallback(async () => {
+    if (!isAdminOrHr) return;
+    setOverviewLoading(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      const res = await fetch(
+        `/api/payroll/overview?month=${encodeURIComponent(selectedMonthKey)}`,
+        {
+          cache: "no-store",
+          credentials: "same-origin",
+          headers,
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.overview)) {
+        setOverviewRows(data.overview);
+      }
+    } catch {
+      // keep existing overview rows if network fails
+    } finally {
+      setOverviewLoading(false);
+    }
+  }, [isAdminOrHr, organizationId, selectedMonthKey]);
+
+  React.useEffect(() => {
+    if (initialOverviewRows) return;
+    fetchOverview();
+  }, [fetchOverview, initialOverviewRows]);
 
   const currentStatus: PayrollRunStatus =
     run?.status ||
@@ -378,6 +431,11 @@ export function PayrollRunsTab({
       const okCount = (data.results || []).filter((r: any) => r.ok).length;
       const failCount = (data.results || []).length - okCount;
       runCacheRef.current.clear();
+      if (Array.isArray(data.overview)) {
+        setOverviewRows(data.overview);
+      } else {
+        await fetchOverview();
+      }
       toast.success(
         `Batch recalculated ${okCount} employee(s) for ${monthLabel}${failCount > 0 ? ` (${failCount} finalized skipped)` : ""}.`
       );
@@ -1104,6 +1162,20 @@ export function PayrollRunsTab({
                       })()}
                     </div>
 
+                    {/* Deterministic Formula Line */}
+                    <div className="px-3 py-2 rounded-xl bg-card-subtle/60 border border-border-light/80 text-[11px] text-text-secondary font-medium tabular-nums">
+                      {formatPayrollCalculationFormula({
+                        monthlySalary: effectiveMonthlySalary,
+                        divisorDays: effectiveDivisorDays,
+                        dailyRate: effectiveDailyRate,
+                        payableWorkingDays: activeCalc.payableWorkingDays,
+                        lopAmount,
+                        otherDeductions,
+                        netPay: activeCalc.netPay,
+                        includeDailyRate: isAdminOrHr,
+                      })}
+                    </div>
+
                     {/* Collapsible Leave Quota Summary Bar */}
                     <div className="rounded-xl border border-border-light overflow-hidden">
                       <div className="px-3.5 py-2 bg-card-subtle/70 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1289,32 +1361,200 @@ export function PayrollRunsTab({
               </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-border-light bg-card-subtle/40 p-3.5 space-y-2 text-xs">
-              <p className="font-extrabold text-text-primary">Revision &amp; Audit History</p>
-              {revisions.length > 0 ? (
-                <div className="divide-y divide-border-light/70">
-                  {revisions.map((rev) => (
-                    <div key={rev.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-bold text-text-primary">v{rev.run_version}</span> ·{" "}
-                        <span className="font-semibold text-text-secondary">
-                          {LIFECYCLE_STATUS_LABELS[rev.status]}
-                        </span>
-                        {rev.revision_reason ? ` · ${rev.revision_reason}` : ""}
-                      </div>
-                      <div className="tabular-nums font-bold text-text-primary">
-                        {formatInr(rev.net_pay)}
-                        {rev.payout_reference ? ` · Ref: ${rev.payout_reference}` : ""}
-                      </div>
-                    </div>
-                  ))}
+            <div className="space-y-3 text-xs">
+              {/* Calculation Inputs & Provenance */}
+              <div className="rounded-xl border border-border-light bg-card-subtle/40 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-extrabold text-text-primary">
+                    Calculation Inputs &amp; Provenance
+                  </p>
+                  <span className="text-[11px] font-semibold text-text-secondary tabular-nums">
+                    Policy {activeCalc.policyVersion}
+                    {run ? ` · Run v${run.run_version}` : " · Live preview"}
+                  </span>
                 </div>
-              ) : (
-                <p className="text-text-secondary">
-                  {run
-                    ? `Run v${run.run_version} · Status: ${LIFECYCLE_STATUS_LABELS[currentStatus]}${verifiedProviderRef ? ` · Ref: ${verifiedProviderRef}` : ""}`
-                    : "No persisted payroll run revisions for this period yet."}
-                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11px]">
+                  <div className="p-2.5 rounded-lg bg-card border border-border-light/70">
+                    <p className="text-[10px] font-bold uppercase text-text-tertiary">Salary &amp; Divisor</p>
+                    <p className="font-bold text-text-primary mt-0.5 tabular-nums">
+                      {effectiveMonthlySalary > 0 ? formatInr(effectiveMonthlySalary) : "Not set"} · {divisorLabel} ({effectiveDivisorDays}d)
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-card border border-border-light/70">
+                    <p className="text-[10px] font-bold uppercase text-text-tertiary">Holiday Calendar Applied</p>
+                    <p className="font-semibold text-text-primary mt-0.5 tabular-nums truncate">
+                      {activeCalc.calendar.holidayDates.length > 0
+                        ? activeCalc.calendar.holidayDates.join(", ")
+                        : "No declared holidays in month"}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-card border border-border-light/70">
+                    <p className="text-[10px] font-bold uppercase text-text-tertiary">Attendance &amp; Leave Sources</p>
+                    <p className="font-semibold text-text-primary mt-0.5 tabular-nums">
+                      {activeCalc.dailyReconciliations.length}d reconciled · {activeCalc.sourceIds.leaveRequestIds.length} leaves · {activeCalc.sourceIds.regularizationIds.length} regularizations
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-card border border-border-light/70">
+                    <p className="text-[10px] font-bold uppercase text-text-tertiary">Input Fingerprint</p>
+                    <p className="font-mono text-[10px] text-text-primary mt-0.5 truncate">
+                      {run?.input_fingerprint || "Live preview (not persisted)"}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-card border border-border-light/70">
+                    <p className="text-[10px] font-bold uppercase text-text-tertiary">Calculated By</p>
+                    <p className="font-semibold text-text-primary mt-0.5 truncate">
+                      {run?.created_by || currentUserId || "System"}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-card border border-border-light/70">
+                    <p className="text-[10px] font-bold uppercase text-text-tertiary">Timestamp</p>
+                    <p className="font-semibold text-text-primary mt-0.5 tabular-nums truncate">
+                      {run?.updated_at || run?.created_at || `As of ${formatPayrollDate(effectiveAsOfDate)}`}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Version Compare Table when >1 revision exists */}
+              {revisions.length > 1 && (() => {
+                const selectedRevIdx = Math.max(
+                  0,
+                  revisions.findIndex((r) => r.id === compareRevisionId)
+                );
+                const selectedRev = revisions[selectedRevIdx] || revisions[0];
+                const previousRev = revisions[selectedRevIdx + 1] || revisions[1] || selectedRev;
+                const diffRows: Array<{
+                  label: string;
+                  prev: string;
+                  curr: string;
+                  changed: boolean;
+                }> = [
+                  {
+                    label: "Monthly Salary",
+                    prev: formatInr(previousRev.monthly_salary ?? 0),
+                    curr: formatInr(selectedRev.monthly_salary ?? 0),
+                    changed: (previousRev.monthly_salary ?? 0) !== (selectedRev.monthly_salary ?? 0),
+                  },
+                  {
+                    label: "Divisor Days",
+                    prev: `${previousRev.divisor_days ?? 24}d`,
+                    curr: `${selectedRev.divisor_days ?? 24}d`,
+                    changed: (previousRev.divisor_days ?? 24) !== (selectedRev.divisor_days ?? 24),
+                  },
+                  {
+                    label: "Payable Days",
+                    prev: `${previousRev.payable_working_days ?? 0}d`,
+                    curr: `${selectedRev.payable_working_days ?? 0}d`,
+                    changed: (previousRev.payable_working_days ?? 0) !== (selectedRev.payable_working_days ?? 0),
+                  },
+                  {
+                    label: "Unpaid Days",
+                    prev: `${previousRev.unpaid_days}d`,
+                    curr: `${selectedRev.unpaid_days}d`,
+                    changed: previousRev.unpaid_days !== selectedRev.unpaid_days,
+                  },
+                  {
+                    label: "Total Deductions",
+                    prev: formatInr(previousRev.total_deductions),
+                    curr: formatInr(selectedRev.total_deductions),
+                    changed: previousRev.total_deductions !== selectedRev.total_deductions,
+                  },
+                  {
+                    label: "Net Pay",
+                    prev: formatInr(previousRev.net_pay),
+                    curr: formatInr(selectedRev.net_pay),
+                    changed: previousRev.net_pay !== selectedRev.net_pay,
+                  },
+                  {
+                    label: "Status",
+                    prev: LIFECYCLE_STATUS_LABELS[previousRev.status],
+                    curr: LIFECYCLE_STATUS_LABELS[selectedRev.status],
+                    changed: previousRev.status !== selectedRev.status,
+                  },
+                  {
+                    label: "Revision Reason",
+                    prev: previousRev.revision_reason || "—",
+                    curr: selectedRev.revision_reason || "—",
+                    changed: (previousRev.revision_reason || "") !== (selectedRev.revision_reason || ""),
+                  },
+                ];
+
+                return (
+                  <div className="rounded-xl border border-border-light bg-card p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-extrabold text-text-primary">
+                        Version Compare (v{previousRev.run_version} → v{selectedRev.run_version})
+                      </p>
+                      <select
+                        aria-label="Select revision to compare"
+                        value={selectedRev.id}
+                        onChange={(e) => setCompareRevisionId(e.target.value)}
+                        className="px-2.5 py-1 rounded-lg bg-card-subtle border border-border-light text-[11px] font-bold text-text-primary"
+                      >
+                        {revisions.slice(0, -1).map((rev) => (
+                          <option key={rev.id} value={rev.id}>
+                            Compare v{rev.run_version} vs previous
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead>
+                          <tr className="border-b border-border-light text-text-tertiary">
+                            <th className="py-1.5 pr-3 font-bold">Field</th>
+                            <th className="py-1.5 pr-3 font-bold">v{previousRev.run_version}</th>
+                            <th className="py-1.5 pr-3 font-bold">v{selectedRev.run_version}</th>
+                            <th className="py-1.5 font-bold">Changed</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border-light/60">
+                          {diffRows.map((row) => (
+                            <tr
+                              key={row.label}
+                              className={row.changed ? "bg-amber-50/70" : undefined}
+                            >
+                              <td className="py-1.5 pr-3 font-semibold text-text-primary">{row.label}</td>
+                              <td className="py-1.5 pr-3 tabular-nums text-text-secondary">{row.prev}</td>
+                              <td className="py-1.5 pr-3 tabular-nums font-bold text-text-primary">{row.curr}</td>
+                              <td className="py-1.5 font-bold">
+                                {row.changed ? (
+                                  <span className="text-amber-800">Modified</span>
+                                ) : (
+                                  <span className="text-text-tertiary">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Revision History List */}
+              {revisions.length > 0 && (
+                <div className="rounded-xl border border-border-light bg-card-subtle/40 p-3.5 space-y-2">
+                  <p className="font-extrabold text-text-primary">Revision History</p>
+                  <div className="divide-y divide-border-light/70">
+                    {revisions.map((rev) => (
+                      <div key={rev.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-text-primary">v{rev.run_version}</span> ·{" "}
+                          <span className="font-semibold text-text-secondary">
+                            {LIFECYCLE_STATUS_LABELS[rev.status]}
+                          </span>
+                          {rev.revision_reason ? ` · ${rev.revision_reason}` : ""}
+                        </div>
+                        <div className="tabular-nums font-bold text-text-primary">
+                          {formatInr(rev.net_pay)}
+                          {rev.payout_reference ? ` · Ref: ${rev.payout_reference}` : ""}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           )}
@@ -1432,6 +1672,106 @@ export function PayrollRunsTab({
           </div>
         </div>
       </div>
+
+      {/* Month Overview Table + Needs Review Filter */}
+      {isAdminOrHr && (overviewRows.length > 0 || overviewLoading) && (
+        <div className="rounded-2xl bg-card border border-border-light shadow-sm overflow-hidden">
+          <div className="px-4 py-3 sm:px-5 border-b border-border-light flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs sm:text-sm font-extrabold text-text-primary">
+                Month Overview — {monthLabel}
+              </h3>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-card-subtle text-text-secondary border border-border-light tabular-nums">
+                {overviewRows.length} employees
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setNeedsReviewOnly((prev) => !prev)}
+                aria-pressed={needsReviewOnly}
+                className={cn(
+                  "px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer",
+                  needsReviewOnly
+                    ? "bg-amber-100 text-amber-900 border-amber-300"
+                    : "bg-card-subtle text-text-secondary border-border-light hover:text-text-primary"
+                )}
+              >
+                Needs review ({overviewRows.filter((r) => r.needsReview).length})
+              </button>
+            </div>
+          </div>
+
+          {overviewLoading && overviewRows.length === 0 ? (
+            <div className="p-4 text-xs text-text-secondary">Loading month overview…</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-border-light bg-card-subtle/40 text-[10px] font-bold uppercase text-text-tertiary">
+                    <th className="py-2 px-4">Employee</th>
+                    <th className="py-2 px-3">Status</th>
+                    <th className="py-2 px-3">Primary Issue</th>
+                    <th className="py-2 px-3 text-right">Days</th>
+                    <th className="py-2 px-4 text-right">Net Pay</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-light/70">
+                  {(needsReviewOnly
+                    ? overviewRows.filter((r) => r.needsReview)
+                    : overviewRows
+                  ).map((row) => {
+                    const isSelected = row.employeeId === employee.employeeId;
+                    return (
+                      <tr
+                        key={row.employeeId}
+                        onClick={() => onSelectEmployee?.(row.employeeId)}
+                        className={cn(
+                          "cursor-pointer transition-colors hover:bg-card-subtle/60",
+                          isSelected && "bg-brand-purple/5"
+                        )}
+                      >
+                        <td className="py-2 px-4">
+                          <div className="font-bold text-text-primary">{row.fullName}</div>
+                          <div className="text-[10px] text-text-secondary">
+                            {row.department} · {row.designation}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <span
+                            className={cn(
+                              "px-2 py-0.5 rounded-full text-[10px] font-extrabold border",
+                              row.status === "Paid" || row.status === "Published"
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : row.status === "Blocked"
+                                ? "bg-amber-50 text-amber-800 border-amber-200"
+                                : row.status === "Approved"
+                                ? "bg-blue-50 text-blue-700 border-blue-200"
+                                : "bg-card-subtle text-text-secondary border-border-light"
+                            )}
+                          >
+                            {row.status}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3 text-[11px] text-text-secondary">
+                          {row.primaryIssue}
+                          {row.issueCount > 1 ? ` (+${row.issueCount - 1})` : ""}
+                        </td>
+                        <td className="py-2 px-3 text-right tabular-nums text-text-secondary">
+                          {row.payableDays}/{row.scheduledDays}d
+                        </td>
+                        <td className="py-2 px-4 text-right tabular-nums font-bold text-text-primary">
+                          {formatInr(row.netPay)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Auditable Revision Modal */}
       <Modal

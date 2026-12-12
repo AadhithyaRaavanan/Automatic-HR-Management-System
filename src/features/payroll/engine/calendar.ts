@@ -115,12 +115,26 @@ export function resolvePayrollMonthCalendar(params: {
   const sundayDates: string[] = [];
   const weeklyOffDates: string[] = [];
 
+  const saturdayRule = params.policy?.saturdayRule;
+  let saturdayIndex = 0;
+
   for (let day = 1; day <= calendarDays; day++) {
     const iso = formatIsoDate(parsed.year, parsed.month, day);
     allDates.push(iso);
     const dow = getDayOfWeekInTimezone(iso, safeTimezone);
     if (dow === 0) sundayDates.push(iso);
-    if (weeklyOffDays.includes(dow)) weeklyOffDates.push(iso);
+    if (dow === 6) saturdayIndex += 1;
+
+    const isConfiguredWeeklyOff = weeklyOffDays.includes(dow);
+    const isSaturdayRuleOff =
+      dow === 6 &&
+      (saturdayRule === "all_off" ||
+        (saturdayRule === "second_and_fourth_off" &&
+          (saturdayIndex === 2 || saturdayIndex === 4)));
+
+    if (isConfiguredWeeklyOff || isSaturdayRuleOff) {
+      weeklyOffDates.push(iso);
+    }
   }
 
   const activePaidHolidays = params.holidays.filter(

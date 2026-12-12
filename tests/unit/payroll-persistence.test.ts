@@ -295,6 +295,6 @@ describe("Phase 3 Payroll Persistence, Immutability, Stale-Input Guard & Audit",
     expect(revRes.data.supersedes_run_id).toBe(draftRes.data.id);
     expect(runs).toHaveLength(2);
     expect(runs[0].status).toBe("PAID");
-    expect(runs[0].net_pay).toBe(15625);
+    expect(runs[0].net_pay).toBe(15000);
   });
 });

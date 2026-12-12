@@ -130,11 +130,11 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     expect(result.paidLeaveDays).toBe(0.5);
     expect(result.unpaidDays).toBe(0.5);
     expect(result.payableWorkingDays).toBe(24.5);
-    // Daily rate = 15000 / 24 = 625; 24.5 payable days * 625 = 15313
+    // Daily rate = 15000 / 24 = 625; 0.5 unpaid day = 312.5 (rounds to 313 deduction)
     expect(result.divisorDays).toBe(24);
     expect(result.dailyRate).toBe(625);
-    expect(result.totalDeductions).toBe(0);
-    expect(result.netPay).toBe(15313);
+    expect(result.totalDeductions).toBe(313);
+    expect(result.netPay).toBe(14688);
     expect(result.hasBlockingExceptions).toBe(false);
 
     // Recalculating again yields identical balances (no double-consumption)
@@ -148,7 +148,7 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       leaveBalances,
       holidays: [],
     });
-    expect(recalc.netPay).toBe(15313);
+    expect(recalc.netPay).toBe(14688);
     expect(recalc.quotas.find((q) => q.code === "EL")?.redeemedInMonth).toBe(0.5);
     expect(recalc.quotas.find((q) => q.code === "EL")?.remainingAfterMonth).toBe(9.5);
   });
@@ -201,12 +201,12 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     expect(result.paidLeaveDays).toBe(2);
     expect(result.unpaidDays).toBe(1);
     expect(result.dailyRate).toBe(625);
-    expect(result.netPay).toBe(15000);
+    expect(result.netPay).toBe(14375);
     // Input balances remained untouched
     expect(balances[0].used).toBe(5);
   });
 
-  it("uses 24-day divisor (dailyRate = 15000 / 24 = 625) and scales payable salary by workedDaysInMonth", () => {
+  it("uses 24-day divisor (dailyRate = 15000 / 24 = 625) and deducts LOP for unpaid days without exceeding monthly salary", () => {
     const cal = resolvePayrollMonthCalendar({
       monthKey: "2026-11",
       employee: BASE_EMP,
@@ -216,6 +216,9 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     for (const workedCount of [12, 20, 24]) {
       const workedDates = cal.scheduledWorkingDates.slice(0, workedCount);
       const absentDates = cal.scheduledWorkingDates.slice(workedCount);
+      const unpaidDays = cal.scheduledWorkingDays - workedCount;
+      const expectedNet = 15000 - 625 * unpaidDays;
+
       const attendanceDays: PayrollAttendanceDayInput[] = [
         ...makePresentAttendance(workedDates),
         ...absentDates.map((d, i) => ({
@@ -240,8 +243,8 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       expect(res.divisorDays).toBe(24);
       expect(res.dailyRate).toBe(625);
       expect(res.actualWorkedDays).toBe(workedCount);
-      expect(res.grossPay).toBe(625 * workedCount);
-      expect(res.netPay).toBe(625 * workedCount);
+      expect(res.grossPay).toBe(15000);
+      expect(res.netPay).toBe(expectedNet);
     }
   });
 

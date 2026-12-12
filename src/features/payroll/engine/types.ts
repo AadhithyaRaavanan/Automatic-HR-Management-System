@@ -12,12 +12,23 @@ export type PayrollRoundingMode =
 
 export type PayrollLeaveCode = "CL" | "SL" | "EL" | "LOP";
 
+export type PayrollSaturdayRule = "working" | "all_off" | "second_and_fourth_off";
+
+export type PayrollWeeklyOffWorkRule =
+  | "exclude_from_payable"
+  | "count_as_extra_day"
+  | "overtime_1_5x";
+
 export interface PayrollPolicyConfig {
   policyVersion: string;
   timezone: string;
   /** 0 = Sunday ... 6 = Saturday. Saturdays (6) are working days unless included here or declared a holiday. */
   weeklyOffDays: number[];
+  saturdayRule?: PayrollSaturdayRule;
   divisorMode: PayrollDivisorMode;
+  customDivisorDays?: number | null;
+  effectiveFrom?: string | null;
+  weeklyOffWorkRule?: PayrollWeeklyOffWorkRule;
   roundingMode: PayrollRoundingMode;
   /** 1..28 = day of following month; 0 = last working day of payroll month. Default: 7. */
   payoutDayOfMonth?: number;
@@ -240,4 +251,28 @@ export interface PayrollCalculationResult {
     leaveBalanceIds: string[];
     regularizationIds: string[];
   };
+}
+
+export type PayrollOverviewStatus =
+  | "Blocked"
+  | "Draft"
+  | "Preview"
+  | "Approved"
+  | "Published"
+  | "Paid";
+
+export interface PayrollMonthOverviewRow {
+  employeeId: string;
+  fullName: string;
+  department: string;
+  designation: string;
+  status: PayrollOverviewStatus;
+  issueCount: number;
+  primaryIssue: string;
+  payableDays: number;
+  scheduledDays: number;
+  netPay: number;
+  unresolvedDays: number;
+  unpaidDays: number;
+  needsReview: boolean;
 }

@@ -1333,3 +1333,47 @@ export function computePostPaymentRevisionDelta(params: {
     priorPaidVersion: latestPaidVersion,
   };
 }
+
+export function formatPayrollCalculationFormula(params: {
+  monthlySalary: number;
+  divisorDays: number;
+  dailyRate: number;
+  payableWorkingDays: number;
+  lopAmount?: number;
+  otherDeductions?: number;
+  netPay: number;
+  includeDailyRate?: boolean;
+}): string {
+  const {
+    monthlySalary,
+    divisorDays,
+    dailyRate,
+    payableWorkingDays,
+    lopAmount = 0,
+    otherDeductions = 0,
+    netPay,
+    includeDailyRate = true,
+  } = params;
+
+  if (!Number.isFinite(monthlySalary) || monthlySalary <= 0) {
+    return "How this was calculated: No active salary configured";
+  }
+
+  const salaryStr = formatInr(monthlySalary);
+  const dailyStr = formatInr(dailyRate);
+  const netStr = formatInr(netPay);
+  const daysStr = Number.isInteger(payableWorkingDays)
+    ? String(payableWorkingDays)
+    : String(Number(payableWorkingDays.toFixed(2)));
+
+  const deductionParts: string[] = [];
+  if (lopAmount > 0) deductionParts.push(`- ${formatInr(lopAmount)} LOP`);
+  if (otherDeductions > 0) deductionParts.push(`- ${formatInr(otherDeductions)} deductions`);
+  const deductionSuffix = deductionParts.length > 0 ? ` ${deductionParts.join(" ")}` : "";
+
+  if (!includeDailyRate) {
+    return `How this was calculated: ${salaryStr} for ${daysStr} payable days${deductionSuffix} = ${netStr}`;
+  }
+
+  return `How this was calculated: ${salaryStr} ÷ ${divisorDays} = ${dailyStr}/day × ${daysStr} payable days${deductionSuffix} = ${netStr}`;
+}
