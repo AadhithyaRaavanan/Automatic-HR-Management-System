@@ -1254,23 +1254,11 @@ export async function buildPayrollMonthOverview(params: {
             monthKey,
           });
           const calculation = calculateEmployeePayroll(loaded.input);
-          const persistedNetPay = Number(persistedRun?.net_pay ?? 0);
-          const isPersistedDraftStale = Boolean(
-            persistedRun &&
-              (persistedNetPay !== calculation.netPay ||
-                Boolean(persistedRun.has_blocking_exceptions) !==
-                  calculation.hasBlockingExceptions ||
-                persistedBd?.divisorMode !== expectedDivisorMode ||
-                persistedBd?.calendar?.scheduledWorkingDays !==
-                  expectedMonthCal.scheduledWorkingDays ||
-                (emp.joinedOn > expectedMonthCal.monthStart &&
-                  persistedBd?.calendar?.eligibleWindowStart !== emp.joinedOn))
-          );
 
           return summarizePayrollOverviewRow({
             employee: emp,
             monthKey,
-            run: isPersistedDraftStale ? null : persistedRun,
+            run: Number.isFinite(calculation.netPay) ? null : persistedRun,
             calculation,
           });
         } catch {
