@@ -154,10 +154,21 @@ export function calculateEmployeePayroll(
   // Full-precision daily rate & proration math BEFORE rounding
   const dailyRateRaw = divisorDays > 0 ? monthlySalary / divisorDays : 0;
 
-  const eligibleRatio =
+  const calendarRatio =
     calendar.calendarDays > 0
       ? calendar.eligibleCalendarDates.length / calendar.calendarDays
       : 0;
+  const eligibleWorkingRatio =
+    calendar.scheduledWorkingDays > 0
+      ? Math.min(1, calendar.eligibleWorkingDays / calendar.scheduledWorkingDays)
+      : 0;
+  // If the employee was eligible for every scheduled working day in the month
+  // (e.g., joined on Monday Nov 2 when Nov 1 was a Sunday), pay 100% without dropping a non-working day.
+  const eligibleRatio =
+    calendar.scheduledWorkingDays > 0 &&
+    calendar.eligibleWorkingDays >= calendar.scheduledWorkingDays
+      ? 1
+      : calendarRatio;
 
   const weeklyOffWorkRule = policy.weeklyOffWorkRule || "exclude_from_payable";
   const extraWeeklyOffDays =

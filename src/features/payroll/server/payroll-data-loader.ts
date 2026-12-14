@@ -73,6 +73,27 @@ export function isMissingPayrollTableError(error: unknown): boolean {
   );
 }
 
+export function resolveEmployeeJoinedOn(
+  empRow: any,
+  onbRow?: any,
+  profRow?: any
+): string {
+  const isoRegex = /^\d{4}-\d{2}-\d{2}$/;
+  const candidates = [
+    empRow?.joined_on,
+    empRow?.joining_date,
+    onbRow?.joining_date,
+    onbRow?.date_of_joining,
+    profRow?.effective_from,
+    empRow?.created_at ? String(empRow.created_at).slice(0, 10) : null,
+  ];
+  for (const raw of candidates) {
+    const val = typeof raw === "string" ? raw.trim().slice(0, 10) : "";
+    if (isoRegex.test(val)) return val;
+  }
+  return "2026-01-01";
+}
+
 export function extractOnboardingSalaryAmount(source: {
   employee?: any;
   onboarding?: any;
@@ -263,9 +284,15 @@ export async function loadActivePayrollPolicy(
     }
 
     if (error || !data) return {};
+    const rawPolicyVersion = String(data.policy_version || "").trim();
+    const isLegacyPolicy = !rawPolicyVersion || rawPolicyVersion < "2026.3.0";
+    const resolvedDivisorMode =
+      isLegacyPolicy && (data.divisor_mode === "30_days" || data.divisor_mode === "24_days")
+        ? "scheduled_working_days"
+        : data.divisor_mode || "scheduled_working_days";
     return {
-      policyVersion: data.policy_version,
-      divisorMode: data.divisor_mode || "scheduled_working_days",
+      policyVersion: isLegacyPolicy ? "2026.3.0" : rawPolicyVersion,
+      divisorMode: resolvedDivisorMode,
       customDivisorDays:
         typeof data.custom_divisor_days === "number" && data.custom_divisor_days > 0
           ? data.custom_divisor_days
@@ -520,7 +547,7 @@ export async function listOrgPayrollDirectory(
       email: e.email || "",
       department: normalizePayrollDepartmentLabel(deptObj?.name),
       designation: jobTitleObj?.title_name || "Team Member",
-      joinedOn: e.joined_on || "2026-01-01",
+      joinedOn: resolveEmployeeJoinedOn(e, onb, prof),
       status: e.status || "active",
       profile: {
         id: prof?.id || null,
@@ -680,11 +707,13 @@ export async function loadEmployeePayrollInput(params: {
     throw new Error("Target employee not found in this organization.");
   }
 
+  const profRowInitial = profRes?.data;
+  const onbRow = onbRes?.data;
   const employee: PayrollEmployeeInput = {
     id: empRow.id,
     full_name: empRow.full_name,
     email: empRow.email,
-    joined_on: empRow.joined_on,
+    joined_on: resolveEmployeeJoinedOn(empRow, onbRow, profRowInitial),
     status: empRow.status,
     timezone: empRow.timezone,
   };
@@ -702,8 +731,7 @@ export async function loadEmployeePayrollInput(params: {
     throw new Error(`Failed to load employee salary profile: ${profErr.message || "database error"}`);
   }
 
-  let profRow = profRes?.data;
-  const onbRow = onbRes?.data;
+  let profRow = profRowInitial;
   if (!profRow || Number(profRow.monthly_salary || 0) <= 0) {
     let auditRow: any = null;
     try {
@@ -982,9 +1010,40 @@ export function summarizePayrollOverviewRow(params: {
   const actionable = enrichPayrollExceptions(rawExceptions, monthKey, employee.employeeId);
   const grouped = groupPayrollExceptionsForDisplay(actionable, employee.fullName);
 
-  const issueCount = missingSalary
-    ? Math.max(1, grouped.length)
-    : grouped.length;
+  const unresolvedDays = Number(breakdown?.unresolvedDays ?? 0);
+  const unpaidDays = Number(
+    calculation ? calculation.unpaidDays : run?.unpaid_days ?? breakdown?.unpaidDays ?? 0
+  );
+  const payableDays = Number(
+    calculation
+      ? calculation.payableWorkingDays
+      : run?.payable_working_days ?? breakdown?.payableWorkingDays ?? 0
+  );
+  const scheduledDays = Number(breakdown?.calendar?.scheduledWorkingDays ?? 0);
+  const eligibleDays = Number(
+    breakdown?.calendar?.eligibleWorkingDays ?? scheduledDays
+  );
+  const netPay = missingSalary
+    ? 0
+    : Number(
+        typeof calculation?.netPay === "number" && Number.isFinite(calculation.netPay)
+          ? calculation.netPay
+          : run && !hadOnlyMissingSalaryBlocker
+          ? run.net_pay ?? 0
+          : breakdown?.netPay ?? 0
+      );
+
+  const isFinalizedStatus = Boolean(
+    run?.status === "PAID" ||
+      run?.status === "APPROVED" ||
+      (run && isPayslipPublishedToEmployee(run))
+  );
+  const zeroNetPayBlocker = !missingSalary && !isFinalizedStatus && netPay <= 0;
+
+  const issueCount =
+    missingSalary || zeroNetPayBlocker
+      ? Math.max(1, grouped.length)
+      : grouped.length;
 
   const isOpenPeriod = Boolean(
     breakdown?.calendar &&
@@ -995,6 +1054,7 @@ export function summarizePayrollOverviewRow(params: {
 
   const hasBlocker =
     missingSalary ||
+    zeroNetPayBlocker ||
     grouped.length > 0 ||
     (!hadOnlyMissingSalaryBlocker &&
       (run?.status === "NEEDS_REVIEW" ||
@@ -1016,37 +1076,19 @@ export function summarizePayrollOverviewRow(params: {
     status = "Draft";
   }
 
-  const unresolvedDays = Number(breakdown?.unresolvedDays ?? 0);
-  const unpaidDays = Number(
-    calculation ? calculation.unpaidDays : run?.unpaid_days ?? breakdown?.unpaidDays ?? 0
-  );
-  const payableDays = Number(
-    calculation
-      ? calculation.payableWorkingDays
-      : run?.payable_working_days ?? breakdown?.payableWorkingDays ?? 0
-  );
-  const scheduledDays = Number(breakdown?.calendar?.scheduledWorkingDays ?? 0);
-  const netPay = missingSalary
-    ? 0
-    : Number(
-        calculation
-          ? calculation.netPay
-          : run && !hadOnlyMissingSalaryBlocker
-          ? run.net_pay ?? 0
-          : breakdown?.netPay ?? 0
-      );
-
   let primaryIssue = "Ready";
   if (missingSalary) {
     primaryIssue = "Missing salary profile";
   } else if (grouped.length > 0) {
     primaryIssue = grouped[0].summary;
+  } else if (zeroNetPayBlocker) {
+    primaryIssue = "Zero net pay — review required";
   } else if (unresolvedDays > 0) {
     primaryIssue = `${unresolvedDays}d unresolved attendance`;
   }
 
   const needsReview =
-    hasBlocker || missingSalary || unresolvedDays > 0 || issueCount > 0;
+    hasBlocker || missingSalary || zeroNetPayBlocker || unresolvedDays > 0 || issueCount > 0;
 
   return {
     employeeId: employee.employeeId,
@@ -1058,6 +1100,7 @@ export function summarizePayrollOverviewRow(params: {
     primaryIssue,
     payableDays,
     scheduledDays,
+    eligibleDays,
     netPay,
     unresolvedDays,
     unpaidDays,
@@ -1084,6 +1127,62 @@ export async function buildPayrollMonthOverview(params: {
   if (employees.length === 0) {
     return { rows: [], migrationPending };
   }
+
+  const tempCal = resolvePayrollMonthCalendar({
+    monthKey,
+    employee: { id: "org", full_name: "Org", joined_on: `${monthKey}-01` },
+    holidays: [],
+  });
+
+  const [activePolicy, holRes, dayOffRes] = await Promise.all([
+    loadActivePayrollPolicy(db, organizationId).catch(() => ({} as Partial<PayrollPolicyConfig>)),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("holidays")
+          .select("id, date, name, is_active")
+          .eq("organization_id", organizationId)
+          .eq("is_active", true)
+          .gte("date", tempCal.monthStart)
+          .lte("date", tempCal.monthEnd)
+      )
+      .catch(() => ({ data: [] })),
+    Promise.resolve()
+      .then(() =>
+        db
+          .from("company_days_off")
+          .select("id, date, title")
+          .eq("organization_id", organizationId)
+          .gte("date", tempCal.monthStart)
+          .lte("date", tempCal.monthEnd)
+      )
+      .catch(() => ({ data: [] })),
+  ]);
+
+  const monthHolidays: PayrollHolidayInput[] = [
+    ...((holRes?.data as any[]) || []).map((h: any) => ({
+      id: h.id,
+      date: h.date,
+      name: h.name,
+      is_active: h.is_active !== false,
+      is_paid: true,
+    })),
+    ...((dayOffRes?.data as any[]) || []).map((d: any) => ({
+      id: d.id,
+      date: d.date,
+      name: d.title,
+      is_active: true,
+      is_paid: true,
+    })),
+  ];
+
+  const expectedMonthCal = resolvePayrollMonthCalendar({
+    monthKey,
+    employee: { id: "org", full_name: "Org", joined_on: `${monthKey}-01` },
+    holidays: monthHolidays,
+    policy: activePolicy,
+  });
+  const expectedDivisorMode = activePolicy.divisorMode || "scheduled_working_days";
 
   const latestRunByEmp = new Map<string, any>();
   try {
@@ -1120,20 +1219,32 @@ export async function buildPayrollMonthOverview(params: {
               String(persistedRun.status || "").toUpperCase()
             )
         );
-        const persistedSalary = persistedRun?.calculation_breakdown
-          ? resolveMonthlySalaryFromBreakdown(persistedRun.calculation_breakdown)
+        const persistedBd = persistedRun?.calculation_breakdown as
+          | PayrollCalculationResult
+          | undefined;
+        const persistedSalary = persistedBd
+          ? resolveMonthlySalaryFromBreakdown(persistedBd)
           : 0;
         const isDraftSalaryStale =
           !isFinalizedRun &&
           emp.profile.monthlySalary > 0 &&
           persistedSalary !== emp.profile.monthlySalary;
+        const isDraftPolicyOrWindowStale =
+          !isFinalizedRun &&
+          Boolean(persistedBd) &&
+          (persistedBd?.divisorMode !== expectedDivisorMode ||
+            persistedBd?.calendar?.scheduledWorkingDays !==
+              expectedMonthCal.scheduledWorkingDays ||
+            (emp.joinedOn > expectedMonthCal.monthStart &&
+              persistedBd?.calendar?.eligibleWindowStart !== emp.joinedOn));
+        const isDraftStale = isDraftSalaryStale || isDraftPolicyOrWindowStale;
 
-        if (persistedRun?.calculation_breakdown && !isDraftSalaryStale) {
+        if (persistedBd && !isDraftStale) {
           return summarizePayrollOverviewRow({
             employee: emp,
             monthKey,
             run: persistedRun,
-            calculation: persistedRun.calculation_breakdown,
+            calculation: undefined,
           });
         }
         try {
@@ -1147,7 +1258,7 @@ export async function buildPayrollMonthOverview(params: {
           return summarizePayrollOverviewRow({
             employee: emp,
             monthKey,
-            run: isDraftSalaryStale ? null : persistedRun,
+            run: isDraftStale ? null : persistedRun,
             calculation,
           });
         } catch {

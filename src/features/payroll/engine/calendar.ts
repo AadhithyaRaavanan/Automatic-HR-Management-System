@@ -6,7 +6,7 @@ import type {
 } from "./types";
 
 export const DEFAULT_PAYROLL_POLICY: PayrollPolicyConfig = {
-  policyVersion: "2026.2.0",
+  policyVersion: "2026.3.0",
   timezone: "Asia/Kolkata",
   weeklyOffDays: [0], // Sundays only; Saturdays remain working days by default
   divisorMode: "scheduled_working_days",

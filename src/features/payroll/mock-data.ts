@@ -1343,9 +1343,12 @@ export function computePostPaymentRevisionDelta(params: {
 
 export function formatPayrollCalculationFormula(params: {
   monthlySalary: number;
+  divisorMode?: string | null;
   divisorDays: number;
   dailyRate: number;
   payableWorkingDays: number;
+  scheduledWorkingDays?: number;
+  eligibleWorkingDays?: number;
   lopAmount?: number;
   otherDeductions?: number;
   netPay: number;
@@ -1353,9 +1356,12 @@ export function formatPayrollCalculationFormula(params: {
 }): string {
   const {
     monthlySalary,
+    divisorMode,
     divisorDays,
     dailyRate,
     payableWorkingDays,
+    scheduledWorkingDays,
+    eligibleWorkingDays,
     lopAmount = 0,
     otherDeductions = 0,
     netPay,
@@ -1380,6 +1386,23 @@ export function formatPayrollCalculationFormula(params: {
 
   if (!includeDailyRate) {
     return `How this was calculated: ${salaryStr} for ${daysStr} payable days${deductionSuffix} = ${netStr}`;
+  }
+
+  const isMidMonthProrated =
+    typeof eligibleWorkingDays === "number" &&
+    typeof scheduledWorkingDays === "number" &&
+    scheduledWorkingDays > 0 &&
+    eligibleWorkingDays < scheduledWorkingDays;
+
+  if (divisorMode === "30_days" || divisorMode === "calendar_days") {
+    if (isMidMonthProrated) {
+      return `How this was calculated: ${salaryStr} × ${eligibleWorkingDays}/${scheduledWorkingDays} eligible days (${dailyStr}/day on ${divisorDays}d basis)${deductionSuffix} = ${netStr}`;
+    }
+    return `How this was calculated: ${salaryStr} (${dailyStr}/day on ${divisorDays}d basis)${deductionSuffix} = ${netStr}`;
+  }
+
+  if (isMidMonthProrated) {
+    return `How this was calculated: ${salaryStr} ÷ ${divisorDays} = ${dailyStr}/day × ${eligibleWorkingDays}/${scheduledWorkingDays} eligible days${deductionSuffix} = ${netStr}`;
   }
 
   return `How this was calculated: ${salaryStr} ÷ ${divisorDays} = ${dailyStr}/day × ${daysStr} payable days${deductionSuffix} = ${netStr}`;
