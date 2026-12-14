@@ -529,6 +529,37 @@ describe("Payroll 7 critical fixes", () => {
     expect(maheshRow!.unpaidDays).toBe(4);
   });
 
+  it("10. Treats Saturday with status === 'present' (2026-12-05) as worked/present while keeping non-worked Saturday (2026-12-12) as weekend", () => {
+    const emp = {
+      id: "emp-sat-work",
+      full_name: "Sat Worker",
+      joined_on: "2026-12-01",
+    };
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: emp,
+      salaryProfile: { id: "p-sat", employee_id: emp.id, monthly_salary: 27000 },
+      attendanceDays: [
+        { id: "s1", work_date: "2026-12-05", status: "present", total_minutes: 480 },
+        { id: "s2", work_date: "2026-12-12", status: "weekend", total_minutes: 0 },
+      ],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-14",
+    });
+
+    const sat5 = calc.dailyReconciliations.find((d) => d.date === "2026-12-05");
+    const sat12 = calc.dailyReconciliations.find((d) => d.date === "2026-12-12");
+
+    expect(sat5?.attendanceStatus).toBe("present");
+    expect(sat5?.workedFraction).toBe(1);
+    expect(sat12?.attendanceStatus).toBe("weekend");
+    expect(sat12?.unpaidFraction).toBe(0);
+    expect(calc.actualWorkedDays).toBe(1);
+    expect(calc.unpaidDays).toBe(0);
+  });
+
   it("9. Syncs Month Overview with live ₹11,957 calculation for Nov 2026 Mahesh waran even when a stale NEEDS_REVIEW draft has net_pay: 0", async () => {
     const holidays = [
       { id: "h1", organization_id: "org-1", date: "2026-11-07", name: "H1", is_active: true, is_paid: true },
