@@ -95,49 +95,53 @@ describe("Auditable Balance Ledger expand/collapse toggle", () => {
     cleanup();
   });
 
-  it("defaults to expanded and toggles collapsed/expanded on /leave while keeping header and refresh button visible", () => {
+  it("defaults to collapsed and toggles expanded/collapsed on /leave while keeping header and refresh button visible", () => {
     renderWithQuery(<LeavePage />);
 
     expect(screen.getByText("Auditable Balance Ledger")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh auditable balance ledger" })).toBeInTheDocument();
+    expect(screen.getByText("1 entry")).toBeInTheDocument();
 
-    const toggleBtn = screen.getByRole("button", { name: /collapse/i });
-    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    const expandBtn = screen.getByRole("button", { name: /expand/i });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("December 2026 monthly credit")).not.toBeInTheDocument();
+
+    // Expand
+    fireEvent.click(expandBtn);
+    const collapseBtn = screen.getByRole("button", { name: /collapse/i });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("December 2026 monthly credit")).toBeInTheDocument();
 
-    // Collapse
-    fireEvent.click(toggleBtn);
+    // Collapse again
+    fireEvent.click(collapseBtn);
     expect(screen.getByRole("button", { name: /expand/i })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("December 2026 monthly credit")).not.toBeInTheDocument();
     expect(screen.getByText("1 entry")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh auditable balance ledger" })).toBeInTheDocument();
-
-    // Expand again
-    fireEvent.click(screen.getByRole("button", { name: /expand/i }));
-    expect(screen.getByRole("button", { name: /collapse/i })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("December 2026 monthly credit")).toBeInTheDocument();
   });
 
-  it("defaults to expanded and toggles collapsed/expanded on /hr/leave Ledger tab", () => {
+  it("defaults to collapsed and toggles expanded/collapsed on /hr/leave Ledger tab", () => {
     renderWithQuery(<HRLeavePage />);
 
     // Switch to the Auditable Balance Ledger tab
     fireEvent.click(screen.getByRole("button", { name: /balance ledger/i }));
 
     expect(screen.getByText("Immutable Organization Leave Ledger")).toBeInTheDocument();
-    const toggleBtn = screen.getByRole("button", { name: /collapse/i });
-    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("December 2026 monthly credit")).toBeInTheDocument();
-
-    // Collapse
-    fireEvent.click(toggleBtn);
-    expect(screen.getByRole("button", { name: /expand/i })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("December 2026 monthly credit")).not.toBeInTheDocument();
     expect(screen.getByText("1 Entry")).toBeInTheDocument();
 
-    // Expand again
-    fireEvent.click(screen.getByRole("button", { name: /expand/i }));
-    expect(screen.getByRole("button", { name: /collapse/i })).toHaveAttribute("aria-expanded", "true");
+    const expandBtn = screen.getByRole("button", { name: /expand/i });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("December 2026 monthly credit")).not.toBeInTheDocument();
+
+    // Expand
+    fireEvent.click(expandBtn);
+    const collapseBtn = screen.getByRole("button", { name: /collapse/i });
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("December 2026 monthly credit")).toBeInTheDocument();
+
+    // Collapse again
+    fireEvent.click(collapseBtn);
+    expect(screen.getByRole("button", { name: /expand/i })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("December 2026 monthly credit")).not.toBeInTheDocument();
   });
 });
