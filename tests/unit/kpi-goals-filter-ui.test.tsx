@@ -14,6 +14,7 @@ const { mockGoals } = vi.hoisted(() => ({
 
 vi.mock("@/lib/features", () => ({
   FEATURES: { KPI: true },
+  isKpiEnabledForUser: () => true,
 }));
 
 vi.mock("next/navigation", () => ({

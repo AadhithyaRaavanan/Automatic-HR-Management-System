@@ -197,8 +197,8 @@ function makeQuery(table: string) {
   return builder;
 }
 
-vi.mock("@/lib/supabase/admin", () => ({
-  supabaseAdmin: {
+vi.mock("@/lib/supabase/admin", () => {
+  const client = {
     auth: {
       getUser: async (token: string) => ({
         data: {
@@ -214,8 +214,13 @@ vi.mock("@/lib/supabase/admin", () => ({
       }),
     },
     from: (table: string) => makeQuery(table),
-  },
-}));
+  };
+  return {
+    supabaseAdmin: client,
+    getAdminClient: () => client,
+    getSupabaseAdminConfigError: () => null,
+  };
+});
 
 vi.mock("@supabase/ssr", () => ({
   createServerClient: () => ({
@@ -242,6 +247,20 @@ vi.mock("@/features/notifications/notify", () => ({
 vi.mock("@/features/notifications/recipients", () => ({
   getManagersOf: vi.fn(async () => []),
   getHrUsers: vi.fn(async () => []),
+}));
+
+vi.mock("@/lib/features", () => ({
+  FEATURES: {
+    KPI: true,
+    TASKS: true,
+    LOCATIONS: true,
+    SHIFTS: true,
+    AUDITS: true,
+  },
+  isKpiEnabledForUser: () => true,
+  isTasksEnabledForUser: () => true,
+  isKpiTasksTestUser: () => false,
+  isMfaBypassedForTestUser: () => false,
 }));
 
 import { computeKpi, evaluateMetricStatus, reconstructPeriodTasks } from "@/features/kpi/compute";
@@ -774,7 +793,11 @@ describe("KPI End-to-End Correctness, Security & Parity", () => {
     expect(detailHours.metricItem.value).toBe(
       empOverview.current.metrics.worked_hours_vs_target.value
     );
-    expect(exportCsv).toContain(`"Overall Score","${empOverview.current.overallScore}%"`);
+    const expectedScoreText =
+      empOverview.current.overallScore == null
+        ? "No data"
+        : `${empOverview.current.overallScore}%`;
+    expect(exportCsv).toContain(`"Overall Score","${expectedScoreText}"`);
     expect(exportCsv).toContain(`"Target Score","85%"`);
     expect(exportCsv).toContain("Leave Credit 4.0h");
   });
