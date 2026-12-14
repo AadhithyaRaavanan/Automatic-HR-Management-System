@@ -16,7 +16,7 @@ import {
   useZenXeaPolicyConfig,
 } from "@/features/leave/hooks/use-leave";
 import { ensureSeparateCategoryBalances } from "@/features/leave/leave-balances";
-import { Plus, RefreshCw, Calendar, Filter, CalendarDays } from "lucide-react";
+import { Plus, RefreshCw, Calendar, Filter, CalendarDays, ChevronDown, ChevronUp } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -27,6 +27,7 @@ function LeavePageContent() {
   const [applyModalOpen, setApplyModalOpen] = React.useState(false);
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
   const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [ledgerExpanded, setLedgerExpanded] = React.useState(true);
 
   const {
     data: rawBalances = [],
@@ -256,7 +257,7 @@ function LeavePageContent() {
 
       {/* Immutable Auditable Leave Balance Ledger */}
       <section className="space-y-3 min-w-0">
-        <div className="flex items-center justify-between border-b border-border-light/60 pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-light/60 pb-2.5">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -275,67 +276,98 @@ function LeavePageContent() {
               />
             </button>
             <h2 className="text-sm font-semibold text-text-primary">Auditable Balance Ledger</h2>
+            {!ledgerExpanded && (
+              <span className="text-[11px] font-medium text-text-tertiary px-2 py-0.5 rounded-full bg-card-subtle border border-border-light/60">
+                {ledgerEntries.length} {ledgerEntries.length === 1 ? "entry" : "entries"}
+              </span>
+            )}
           </div>
-          <span className="text-[11px] text-text-tertiary">
-            Immutable credits, adjustments, approved deductions &amp; reversals
-          </span>
+          <div className="flex items-center gap-2.5">
+            <span className="text-[11px] text-text-tertiary">
+              Immutable credits, adjustments, approved deductions &amp; reversals
+            </span>
+            <button
+              type="button"
+              aria-expanded={ledgerExpanded}
+              aria-controls="auditable-balance-ledger-body"
+              onClick={() => setLedgerExpanded((prev) => !prev)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-card/60 border border-border-light/80 text-[11px] font-medium text-text-secondary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
+            >
+              {ledgerExpanded ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  Collapse
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  Expand
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="bg-card border border-border-light rounded-2xl overflow-hidden shadow-sm">
-          {ledgerEntries.length === 0 ? (
-            <div className="p-5 text-xs text-text-tertiary text-center">
-              No ledger movements recorded yet. Monthly accruals, approvals, and cancellations appear here chronologically.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border-light/60 bg-card-subtle text-[10px] font-bold uppercase text-text-tertiary">
-                    <th className="py-2.5 px-4">Timestamp</th>
-                    <th className="py-2.5 px-4">Category</th>
-                    <th className="py-2.5 px-4">Entry Type</th>
-                    <th className="py-2.5 px-4">Delta</th>
-                    <th className="py-2.5 px-4">Balance Shift</th>
-                    <th className="py-2.5 px-4">Reason</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-light/40">
-                  {ledgerEntries.slice(0, 20).map((entry) => (
-                    <tr key={entry.id}>
-                      <td className="py-2.5 px-4 font-mono text-[11px] text-text-tertiary">
-                        {entry.recordedAt.slice(0, 16).replace("T", " ")}
-                      </td>
-                      <td className="py-2.5 px-4 font-bold text-text-primary">
-                        {entry.leaveTypeCode}
-                      </td>
-                      <td className="py-2.5 px-4 capitalize text-text-secondary">
-                        {entry.entryType.replace(/_/g, " ")}
-                      </td>
-                      <td
-                        className={cn(
-                          "py-2.5 px-4 font-bold",
-                          entry.delta > 0
-                            ? "text-emerald-600"
-                            : entry.delta < 0
-                            ? "text-rose-600"
-                            : "text-text-tertiary"
-                        )}
-                      >
-                        {entry.delta > 0 ? `+${entry.delta}d` : `${entry.delta}d`}
-                      </td>
-                      <td className="py-2.5 px-4 font-mono text-text-secondary">
-                        {entry.balanceBefore}d → {entry.balanceAfter}d
-                      </td>
-                      <td className="py-2.5 px-4 text-text-secondary max-w-sm truncate">
-                        {entry.reason}
-                      </td>
+        {ledgerExpanded && (
+          <div
+            id="auditable-balance-ledger-body"
+            className="bg-card border border-border-light rounded-2xl overflow-hidden shadow-sm"
+          >
+            {ledgerEntries.length === 0 ? (
+              <div className="p-5 text-xs text-text-tertiary text-center">
+                No ledger movements recorded yet. Monthly accruals, approvals, and cancellations appear here chronologically.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-border-light/60 bg-card-subtle text-[10px] font-bold uppercase text-text-tertiary">
+                      <th className="py-2.5 px-4">Timestamp</th>
+                      <th className="py-2.5 px-4">Category</th>
+                      <th className="py-2.5 px-4">Entry Type</th>
+                      <th className="py-2.5 px-4">Delta</th>
+                      <th className="py-2.5 px-4">Balance Shift</th>
+                      <th className="py-2.5 px-4">Reason</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+                  </thead>
+                  <tbody className="divide-y divide-border-light/40">
+                    {ledgerEntries.slice(0, 20).map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="py-2.5 px-4 font-mono text-[11px] text-text-tertiary">
+                          {entry.recordedAt.slice(0, 16).replace("T", " ")}
+                        </td>
+                        <td className="py-2.5 px-4 font-bold text-text-primary">
+                          {entry.leaveTypeCode}
+                        </td>
+                        <td className="py-2.5 px-4 capitalize text-text-secondary">
+                          {entry.entryType.replace(/_/g, " ")}
+                        </td>
+                        <td
+                          className={cn(
+                            "py-2.5 px-4 font-bold",
+                            entry.delta > 0
+                              ? "text-emerald-600"
+                              : entry.delta < 0
+                              ? "text-rose-600"
+                              : "text-text-tertiary"
+                          )}
+                        >
+                          {entry.delta > 0 ? `+${entry.delta}d` : `${entry.delta}d`}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-text-secondary">
+                          {entry.balanceBefore}d → {entry.balanceAfter}d
+                        </td>
+                        <td className="py-2.5 px-4 text-text-secondary max-w-sm truncate">
+                          {entry.reason}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Apply Leave Modal */}
