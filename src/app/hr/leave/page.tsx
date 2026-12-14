@@ -111,7 +111,7 @@ function HRLeaveWorkspace() {
     "queue" | "summary" | "history" | "ledger" | "late_arrivals"
   >("queue");
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [ledgerExpanded, setLedgerExpanded] = React.useState(true);
+  const [ledgerExpanded, setLedgerExpanded] = React.useState(false);
 
   // Modals
   const [assignOpen, setAssignOpen] = React.useState(false);

@@ -27,7 +27,7 @@ function LeavePageContent() {
   const [applyModalOpen, setApplyModalOpen] = React.useState(false);
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
   const [isRefreshing, setIsRefreshing] = React.useState(false);
-  const [ledgerExpanded, setLedgerExpanded] = React.useState(true);
+  const [ledgerExpanded, setLedgerExpanded] = React.useState(false);
 
   const {
     data: rawBalances = [],
