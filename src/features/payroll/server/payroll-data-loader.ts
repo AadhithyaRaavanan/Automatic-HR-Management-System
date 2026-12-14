@@ -960,16 +960,28 @@ export function summarizePayrollOverviewRow(params: {
       ? (run.calculation_breakdown as PayrollCalculationResult)
       : null);
 
-  const rawExceptions: PayrollException[] = Array.isArray(run?.exceptions)
+  const missingSalary = !(employee.profile.monthlySalary > 0);
+
+  const rawExceptionsBeforeFilter: PayrollException[] = Array.isArray(calculation?.exceptions)
+    ? calculation.exceptions
+    : Array.isArray(run?.exceptions)
     ? run.exceptions
     : Array.isArray(breakdown?.exceptions)
     ? breakdown.exceptions
     : [];
 
+  const rawExceptions = missingSalary
+    ? rawExceptionsBeforeFilter
+    : rawExceptionsBeforeFilter.filter((exc) => exc?.code !== "MISSING_SALARY_PROFILE");
+
+  const hadOnlyMissingSalaryBlocker =
+    !missingSalary &&
+    rawExceptionsBeforeFilter.some((exc) => exc?.code === "MISSING_SALARY_PROFILE") &&
+    rawExceptions.length === 0;
+
   const actionable = enrichPayrollExceptions(rawExceptions, monthKey, employee.employeeId);
   const grouped = groupPayrollExceptionsForDisplay(actionable, employee.fullName);
 
-  const missingSalary = employee.profile.monthlySalary <= 0;
   const issueCount = missingSalary
     ? Math.max(1, grouped.length)
     : grouped.length;
@@ -983,10 +995,11 @@ export function summarizePayrollOverviewRow(params: {
 
   const hasBlocker =
     missingSalary ||
-    run?.status === "NEEDS_REVIEW" ||
-    Boolean(run?.has_blocking_exceptions) ||
-    Boolean(breakdown?.hasBlockingExceptions) ||
-    grouped.length > 0;
+    grouped.length > 0 ||
+    (!hadOnlyMissingSalaryBlocker &&
+      (run?.status === "NEEDS_REVIEW" ||
+        Boolean(run?.has_blocking_exceptions) ||
+        Boolean(calculation?.hasBlockingExceptions ?? breakdown?.hasBlockingExceptions)));
 
   let status: PayrollOverviewStatus = "Draft";
   if (run?.status === "PAID") {
@@ -1004,14 +1017,24 @@ export function summarizePayrollOverviewRow(params: {
   }
 
   const unresolvedDays = Number(breakdown?.unresolvedDays ?? 0);
-  const unpaidDays = Number(run?.unpaid_days ?? breakdown?.unpaidDays ?? 0);
+  const unpaidDays = Number(
+    calculation ? calculation.unpaidDays : run?.unpaid_days ?? breakdown?.unpaidDays ?? 0
+  );
   const payableDays = Number(
-    run?.payable_working_days ?? breakdown?.payableWorkingDays ?? 0
+    calculation
+      ? calculation.payableWorkingDays
+      : run?.payable_working_days ?? breakdown?.payableWorkingDays ?? 0
   );
   const scheduledDays = Number(breakdown?.calendar?.scheduledWorkingDays ?? 0);
   const netPay = missingSalary
     ? 0
-    : Number(run ? run.net_pay ?? 0 : breakdown?.netPay ?? 0);
+    : Number(
+        calculation
+          ? calculation.netPay
+          : run && !hadOnlyMissingSalaryBlocker
+          ? run.net_pay ?? 0
+          : breakdown?.netPay ?? 0
+      );
 
   let primaryIssue = "Ready";
   if (missingSalary) {
@@ -1091,7 +1114,21 @@ export async function buildPayrollMonthOverview(params: {
     const chunkRows = await Promise.all(
       chunk.map(async (emp) => {
         const persistedRun = latestRunByEmp.get(emp.employeeId) || null;
-        if (persistedRun?.calculation_breakdown) {
+        const isFinalizedRun = Boolean(
+          persistedRun &&
+            ["APPROVED", "PAYOUT_PENDING", "PAID"].includes(
+              String(persistedRun.status || "").toUpperCase()
+            )
+        );
+        const persistedSalary = persistedRun?.calculation_breakdown
+          ? resolveMonthlySalaryFromBreakdown(persistedRun.calculation_breakdown)
+          : 0;
+        const isDraftSalaryStale =
+          !isFinalizedRun &&
+          emp.profile.monthlySalary > 0 &&
+          persistedSalary !== emp.profile.monthlySalary;
+
+        if (persistedRun?.calculation_breakdown && !isDraftSalaryStale) {
           return summarizePayrollOverviewRow({
             employee: emp,
             monthKey,
@@ -1110,7 +1147,7 @@ export async function buildPayrollMonthOverview(params: {
           return summarizePayrollOverviewRow({
             employee: emp,
             monthKey,
-            run: persistedRun,
+            run: isDraftSalaryStale ? null : persistedRun,
             calculation,
           });
         } catch {
