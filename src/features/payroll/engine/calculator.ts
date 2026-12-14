@@ -236,9 +236,18 @@ export function calculateEmployeePayroll(
 
 
   } else if (policy.divisorMode === "scheduled_working_days") {
+    const elapsedWorkingDays =
+      reconciled.actualWorkedDays +
+      reconciled.paidLeaveDays +
+      reconciled.unpaidDays +
+      reconciled.unresolvedDays;
+    const baseWorkingDays = calendar.isOpenPeriod
+      ? Math.min(calendar.eligibleWorkingDays, elapsedWorkingDays)
+      : calendar.eligibleWorkingDays;
     proratedBaseBeforeUnpaidRaw =
-      dailyRateRaw * (calendar.eligibleWorkingDays + extraWeeklyOffDays);
-    unpaidDeductionRaw = dailyRateRaw * reconciled.unpaidDays;
+      dailyRateRaw * (baseWorkingDays + extraWeeklyOffDays);
+    unpaidDeductionRaw =
+      dailyRateRaw * (reconciled.unpaidDays + reconciled.unresolvedDays);
   } else {
     // 30-day or calendar-day divisor: Sundays & declared paid holidays are non-deductible;
     // base is prorated by active employment window and only unpaid days are deducted at dailyRateRaw.
