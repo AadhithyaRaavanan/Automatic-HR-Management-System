@@ -820,4 +820,120 @@ describe("Payroll 7 critical fixes", () => {
       "How this was calculated: ₹5,000 ÷ 27 = ₹185/day × 10 payable days = ₹1,852"
     );
   });
+
+  it("13. Uses live calculation.netPay (2778) in Month Overview when a non-finalized draft has stale net_pay: 0 and stale 2026-12-12 exception", async () => {
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: { id: "emp-live-2778", full_name: "Mahesh waran", joined_on: "2026-11-02" },
+      holidays: [],
+      asOfDate: "2026-12-14",
+    });
+
+    // 27 scheduled working days, monthlySalary = 12500 -> 6 present days => Math.round((12500 / 27) * 6) = 2778
+    const elapsedDates = decCal.scheduledWorkingDates.filter((d) => d <= "2026-12-14");
+    const present6 = elapsedDates.slice(0, 6).map((d, i) => ({
+      id: `p6-${i}`,
+      organization_id: "org-1",
+      employee_id: "emp-live-2778",
+      work_date: d,
+      status: "present",
+      total_minutes: 480,
+    }));
+    const absentRest = elapsedDates
+      .slice(6)
+      .filter((d) => d !== "2026-12-12")
+      .map((d, i) => ({
+        id: `a-${i}`,
+        organization_id: "org-1",
+        employee_id: "emp-live-2778",
+        work_date: d,
+        status: "absent",
+        total_minutes: 0,
+      }));
+
+    const db = createMockOverviewDb({
+      employees: [
+        {
+          id: "emp-live-2778",
+          organization_id: "org-1",
+          full_name: "Mahesh waran",
+          email: "mahesh@zenxea.com",
+          joined_on: "2026-11-02",
+          status: "active",
+        },
+      ],
+      payroll_profiles: [
+        {
+          id: "pp-live-2778",
+          organization_id: "org-1",
+          employee_id: "emp-live-2778",
+          monthly_salary: 12500,
+          payment_method: "upi",
+          upi_id: "mahesh@upi",
+        },
+      ],
+      payroll_policies: [
+        {
+          organization_id: "org-1",
+          policy_version: "2026.3.0",
+          divisor_mode: "scheduled_working_days",
+          is_active: true,
+          effective_from: "2026-01-01",
+        },
+      ],
+      attendance_days: [
+        ...present6,
+        ...absentRest,
+        {
+          id: "sat-12",
+          organization_id: "org-1",
+          employee_id: "emp-live-2778",
+          work_date: "2026-12-12",
+          status: "weekend",
+          total_minutes: 0,
+        },
+      ],
+      payroll_runs: [
+        {
+          id: "run-stale-dec",
+          organization_id: "org-1",
+          employee_id: "emp-live-2778",
+          payroll_month: "2026-12",
+          run_version: 1,
+          status: "NEEDS_REVIEW",
+          has_blocking_exceptions: true,
+          net_pay: 0,
+          payable_working_days: 0,
+          exceptions: [
+            {
+              code: "MISSING_ATTENDANCE",
+              severity: "blocking",
+              date: "2026-12-12",
+              message: "Missing attendance record on scheduled working day 2026-12-12.",
+              sourceIds: ["2026-12-12"],
+            },
+          ],
+          calculation_breakdown: {
+            divisorMode: "scheduled_working_days",
+            monthlySalary: 12500,
+            netPay: 0,
+            calendar: { scheduledWorkingDays: 27 },
+          },
+        },
+      ],
+    });
+
+    const overview = await buildPayrollMonthOverview({
+      db,
+      organizationId: "org-1",
+      monthKey: "2026-12",
+    });
+
+    const row = overview.rows.find((r) => r.employeeId === "emp-live-2778");
+    expect(row).toBeDefined();
+    expect(row!.netPay).toBe(2778);
+    expect(row!.payableDays).toBe(6);
+    expect(row!.scheduledDays).toBe(27);
+    expect(row!.primaryIssue).not.toContain("2026-12-12");
+  });
 });
