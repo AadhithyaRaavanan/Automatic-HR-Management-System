@@ -404,6 +404,15 @@ function AttendanceCalendarContent() {
       }
     }
 
+    const effectiveNowMs = nowMs + (rawCalendarPayload.serverNowOffsetMs || 0);
+    const todayKey =
+      rawCalendarPayload.serverTodayKey ||
+      getEmployeeWorkDate(effectiveTz, new Date(effectiveNowMs), shiftStart, shiftEnd);
+    const joinedOn =
+      typeof targetEmployee?.joined_on === "string" && targetEmployee.joined_on.length >= 10
+        ? targetEmployee.joined_on.slice(0, 10)
+        : null;
+
     const built: CalendarDayRow[] = [];
     for (let i = 1; i <= daysInMonth; i++) {
       const d = new Date(selectedYear, selectedMonth - 1, i);
@@ -432,6 +441,8 @@ function AttendanceCalendarContent() {
         rawCalendarPayload.policy?.targetMinutes || DEFAULT_TARGET_MINUTES;
       const halfDayMinutes =
         rawCalendarPayload.policy?.halfDayMinutes || DEFAULT_HALF_DAY_MINUTES;
+      const isPastElapsedWorkday =
+        dateKey < todayKey && (!joinedOn || dateKey >= joinedOn);
       const dayStatus = resolveAttendanceDayStatus({
         totalMinutes,
         targetMinutes,
@@ -442,6 +453,7 @@ function AttendanceCalendarContent() {
         existingStatus: dbDay?.status || null,
         isHoliday: Boolean(dbHoliday),
         isWeekend: isSunday,
+        isPastElapsedWorkday,
       }) as AttendanceDayStatus | "unrecorded";
 
       const isNonWorkOrNoSession =
@@ -496,6 +508,7 @@ function AttendanceCalendarContent() {
     effectiveTz,
     targetEmployee?.shift_start_time,
     targetEmployee?.shift_end_time,
+    targetEmployee?.joined_on,
     nowMs,
   ]);
 
@@ -1089,7 +1102,10 @@ function AttendanceCalendarContent() {
                             </span>
                           </div>
                         </>
-                      ) : day.status === "present" || day.status === "half_day" || day.status === "leave" ? (
+                      ) : day.status === "present" ||
+                        day.status === "half_day" ||
+                        day.status === "leave" ||
+                        day.status === "absent" ? (
                         <>
                           {day.totalMinutes > 0 && (
                             <span className="text-[10px] font-mono font-semibold text-[#4D4D4D]">
@@ -1103,7 +1119,12 @@ function AttendanceCalendarContent() {
                                 statusDotClass[day.status]
                               )}
                             />
-                            <span className="text-[10px] font-medium text-[#808080] capitalize truncate">
+                            <span
+                              className={cn(
+                                "text-[10px] font-medium capitalize truncate",
+                                day.status === "absent" ? "text-[#FF1493]" : "text-[#808080]"
+                              )}
+                            >
                               {day.status.replace("_", " ")}
                             </span>
                           </div>
@@ -1135,7 +1156,7 @@ function AttendanceCalendarContent() {
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-[#FF1493]" />
-              Holiday
+              Absent / Holiday
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-[#808080]" />

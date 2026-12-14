@@ -21,6 +21,7 @@ export interface ResolveAttendanceDayStatusParams {
   existingStatus?: string | null;
   isHoliday?: boolean;
   isWeekend?: boolean;
+  isPastElapsedWorkday?: boolean;
 }
 
 /**
@@ -47,34 +48,40 @@ export function resolveAttendanceDayStatus(
       : DEFAULT_PRESENT_GRACE_MINUTES;
   const presentThreshold = Math.max(halfDay + 1, target - grace);
   const mins = Math.max(0, Number(params.totalMinutes) || 0);
+  const existingStatus = params.existingStatus
+    ? String(params.existingStatus).trim().toLowerCase()
+    : null;
 
-  if (params.isHoliday || params.existingStatus === "holiday") {
+  if (params.isHoliday || existingStatus === "holiday") {
     return "holiday";
   }
-  if (params.existingStatus === "leave") {
+  if (existingStatus === "leave") {
     return "leave";
   }
 
-  if (mins >= presentThreshold || (params.existingStatus === "present" && !params.hasOpenSession)) {
+  if (mins >= presentThreshold || (existingStatus === "present" && !params.hasOpenSession)) {
     return "present";
   }
   if (params.hasOpenSession) {
     return "unrecorded";
   }
-  if (mins >= halfDay || params.existingStatus === "half_day") {
+  if (mins >= halfDay || existingStatus === "half_day") {
     return "half_day";
   }
 
   if (params.isWeekend && !params.hasAnySession && mins === 0) {
     return "weekend";
   }
-  if (params.isWeekend || params.existingStatus === "weekend") {
+  if (params.isWeekend || existingStatus === "weekend") {
     return "weekend";
   }
   if (params.hasAnySession || mins > 0) {
     return "absent";
   }
-  if (params.existingStatus === "absent") {
+  if (existingStatus === "absent") {
+    return "absent";
+  }
+  if (params.isPastElapsedWorkday) {
     return "absent";
   }
 

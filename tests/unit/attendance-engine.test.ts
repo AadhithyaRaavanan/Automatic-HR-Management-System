@@ -245,6 +245,69 @@ describe("Phase 2: Attendance Engine & Timezone Logic Suite", () => {
         })
       ).toBe("weekend");
     });
+
+    it("resolves explicit ABSENT and past elapsed unrecorded workdays as absent, while leaving future/today unrecorded", () => {
+      // Explicit uppercase ABSENT status
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 0,
+          hasOpenSession: false,
+          hasAnySession: false,
+          existingStatus: "ABSENT",
+          isPastElapsedWorkday: false,
+        })
+      ).toBe("absent");
+
+      // Past elapsed scheduled working day with no punches, leave, holiday, or weekend
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 0,
+          hasOpenSession: false,
+          hasAnySession: false,
+          existingStatus: null,
+          isHoliday: false,
+          isWeekend: false,
+          isPastElapsedWorkday: true,
+        })
+      ).toBe("absent");
+
+      // Future or today unrecorded workday must remain unrecorded
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 0,
+          hasOpenSession: false,
+          hasAnySession: false,
+          existingStatus: null,
+          isHoliday: false,
+          isWeekend: false,
+          isPastElapsedWorkday: false,
+        })
+      ).toBe("unrecorded");
+
+      // Past Sunday or holiday remains weekend/holiday even if isPastElapsedWorkday is true
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 0,
+          hasOpenSession: false,
+          hasAnySession: false,
+          existingStatus: null,
+          isHoliday: false,
+          isWeekend: true,
+          isPastElapsedWorkday: true,
+        })
+      ).toBe("weekend");
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 0,
+          hasOpenSession: false,
+          hasAnySession: false,
+          existingStatus: null,
+          isHoliday: true,
+          isWeekend: false,
+          isPastElapsedWorkday: true,
+        })
+      ).toBe("holiday");
+    });
   });
 });
 
