@@ -767,8 +767,8 @@ export function PayrollRunsTab({
   );
 
   const isBlocked =
-    currentStatus === "NEEDS_REVIEW" ||
-    Boolean(run?.has_blocking_exceptions) ||
+    (!effectiveStale &&
+      (currentStatus === "NEEDS_REVIEW" || Boolean(run?.has_blocking_exceptions))) ||
     Boolean(activeCalc?.hasBlockingExceptions) ||
     groupedExceptions.length > 0 ||
     zeroNetPayBlocked;
@@ -1613,15 +1613,16 @@ export function PayrollRunsTab({
                 disabled={
                   busyAction !== null ||
                   effectiveStale ||
-                  Boolean(run.has_blocking_exceptions) ||
-                  isMonthNotClosed ||
-                  zeroNetPayBlocked
+                  isBlocked ||
+                  isMonthNotClosed
                 }
                 title={
                   isMonthNotClosed
                     ? `Approval is locked while month is open (as of ${formatPayrollDate(effectiveAsOfDate)}).`
                     : zeroNetPayBlocked
                     ? "Zero net pay cannot be approved — review required."
+                    : isBlocked
+                    ? "Resolve blocking exceptions before approving."
                     : undefined
                 }
                 className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
