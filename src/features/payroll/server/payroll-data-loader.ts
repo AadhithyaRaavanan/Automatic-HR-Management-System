@@ -73,6 +73,163 @@ export function isMissingPayrollTableError(error: unknown): boolean {
   );
 }
 
+export function extractOnboardingSalaryAmount(source: {
+  employee?: any;
+  onboarding?: any;
+  auditLog?: any;
+}): number {
+  const candidates = [
+    source.employee?.monthly_salary,
+    source.employee?.fixed_salary,
+    source.employee?.salary,
+    source.employee?.salary_inr,
+    source.onboarding?.monthly_salary,
+    source.onboarding?.fixed_salary,
+    source.onboarding?.salary,
+    source.onboarding?.salary_inr,
+    source.auditLog?.new_data?.salary_inr,
+    source.auditLog?.new_data?.monthly_salary,
+    source.auditLog?.new_data?.salary,
+  ];
+  for (const val of candidates) {
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 0) {
+      return Math.round(num);
+    }
+  }
+  return 0;
+}
+
+export async function syncEmployeePayrollSalaryProfile(params: {
+  db: any;
+  organizationId: string;
+  employeeId: string;
+  monthlySalary: number;
+  effectiveFrom?: string | null;
+  actorId?: string | null;
+  onboarding?: any | null;
+  preserveExistingPositive?: boolean;
+}): Promise<{ synced: boolean; profile: any | null }> {
+  const {
+    db,
+    organizationId,
+    employeeId,
+    effectiveFrom,
+    actorId,
+    onboarding,
+    preserveExistingPositive = false,
+  } = params;
+  const salary = Math.round(Number(params.monthlySalary || 0));
+  if (!organizationId || !employeeId || !Number.isFinite(salary) || salary <= 0) {
+    return { synced: false, profile: null };
+  }
+
+  try {
+    const existingRes = await db
+      .from("payroll_profiles")
+      .select("*")
+      .eq("organization_id", organizationId)
+      .eq("employee_id", employeeId)
+      .maybeSingle();
+
+    if (existingRes?.error && isMissingPayrollTableError(existingRes.error)) {
+      return { synced: false, profile: null };
+    }
+
+    const existing = existingRes?.data || null;
+    if (preserveExistingPositive && existing && Number(existing.monthly_salary || 0) > 0) {
+      return { synced: false, profile: existing };
+    }
+
+    const storedBankAcct = String(
+      existing?.masked_account ||
+        existing?.account_number_last4 ||
+        onboarding?.bank_account_number ||
+        ""
+    ).trim();
+    const storedBankName = String(existing?.bank_name || onboarding?.bank_name || "").trim();
+    const storedHolder = String(
+      existing?.account_holder || onboarding?.bank_account_holder || ""
+    ).trim();
+    const storedIfsc = String(existing?.ifsc_code || onboarding?.bank_ifsc || "")
+      .trim()
+      .toUpperCase();
+
+    const paymentMethod: PaymentMethodType = isSupportedPaymentMethod(existing?.payment_method)
+      ? existing.payment_method
+      : storedBankAcct
+      ? "net_banking"
+      : "upi";
+
+    let upiId = String(existing?.upi_id || "").trim();
+    if (paymentMethod === "upi" && !upiId) {
+      upiId = "upi-on-file@upi";
+    }
+
+    const effectiveDate =
+      typeof effectiveFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom.slice(0, 10))
+        ? effectiveFrom.slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+
+    const payload: Record<string, any> = {
+      organization_id: organizationId,
+      employee_id: employeeId,
+      monthly_salary: salary,
+      payment_method: paymentMethod,
+      upi_id: paymentMethod === "upi" ? upiId : upiId || null,
+      upi_id_masked:
+        existing?.upi_id_masked ||
+        (paymentMethod === "upi"
+          ? upiId === "upi-on-file@upi"
+            ? "UPI"
+            : maskUpiId(upiId)
+          : null),
+      bank_name: storedBankName || null,
+      account_holder: storedHolder || null,
+      account_number_last4: storedBankAcct
+        ? storedBankAcct.replace(/\D/g, "").slice(-4) || null
+        : existing?.account_number_last4 || null,
+      masked_account: storedBankAcct
+        ? maskBankAccount(storedBankAcct)
+        : existing?.masked_account || null,
+      ifsc_code: storedIfsc || null,
+      effective_from: existing?.effective_from || effectiveDate,
+      updated_by: actorId || existing?.updated_by || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const upsertRes = await db
+      .from("payroll_profiles")
+      .upsert(payload, { onConflict: "organization_id,employee_id" })
+      .select("*")
+      .maybeSingle();
+
+    if (upsertRes?.error) {
+      return { synced: false, profile: existing };
+    }
+    return { synced: true, profile: upsertRes?.data || payload };
+  } catch {
+    return { synced: false, profile: null };
+  }
+}
+
+export async function syncMissingPayrollProfilesFromOnboarding(params: {
+  db: any;
+  organizationId: string;
+  actorId?: string | null;
+}): Promise<{ syncedCount: number; syncedEmployeeIds: string[] }> {
+  const { db, organizationId, actorId } = params;
+  const dir = await listOrgPayrollDirectory(db, organizationId);
+  const syncedIds = dir.employees
+    .filter((e) => e.profile.monthlySalary > 0)
+    .map((e) => e.employeeId);
+  // listOrgPayrollDirectory automatically hydrates & persists missing profiles from onboarding/audit_logs
+  return {
+    syncedCount: syncedIds.length,
+    syncedEmployeeIds: syncedIds,
+  };
+}
+
 export async function loadActivePayrollPolicy(
   db: any,
   organizationId: string
@@ -253,9 +410,72 @@ export async function listOrgPayrollDirectory(
     }
   }
 
+  // Fallback & auto-hydration: for employees missing a positive payroll_profiles salary,
+  // check onboarding/employee/audit_logs salary_inr and persist into payroll_profiles idempotently.
+  const missingSalaryEmpIds = (empRows || [])
+    .filter((e: any) => Number(profileByEmpId.get(e.id)?.monthly_salary || 0) <= 0)
+    .map((e: any) => e.id)
+    .filter(Boolean);
+
+  const auditSalaryByEmpId = new Map<string, any>();
+  if (missingSalaryEmpIds.length > 0 && !migrationPending) {
+    try {
+      const auditRes = await db
+        .from("audit_logs")
+        .select("record_id, new_data, created_at")
+        .eq("organization_id", organizationId)
+        .eq("table_name", "employees")
+        .in("record_id", missingSalaryEmpIds)
+        .order("created_at", { ascending: false });
+      if (Array.isArray(auditRes?.data)) {
+        for (const a of auditRes.data) {
+          if (a?.record_id && !auditSalaryByEmpId.has(a.record_id)) {
+            const sal = extractOnboardingSalaryAmount({ auditLog: a });
+            if (sal > 0) {
+              auditSalaryByEmpId.set(a.record_id, a);
+            }
+          }
+        }
+      }
+    } catch {
+      // audit_logs fallback is best-effort
+    }
+  }
+
+  if (missingSalaryEmpIds.length > 0 && !migrationPending) {
+    await Promise.all(
+      (empRows || [])
+        .filter((e: any) => missingSalaryEmpIds.includes(e.id))
+        .map(async (e: any) => {
+          const onb = onboardingByEmpId.get(e.id);
+          const auditLog = auditSalaryByEmpId.get(e.id);
+          const fallbackSal = extractOnboardingSalaryAmount({
+            employee: e,
+            onboarding: onb,
+            auditLog,
+          });
+          if (fallbackSal > 0) {
+            const syncRes = await syncEmployeePayrollSalaryProfile({
+              db,
+              organizationId,
+              employeeId: e.id,
+              monthlySalary: fallbackSal,
+              effectiveFrom: e.joined_on || null,
+              onboarding: onb,
+              preserveExistingPositive: true,
+            });
+            if (syncRes.profile) {
+              profileByEmpId.set(e.id, syncRes.profile);
+            }
+          }
+        })
+    );
+  }
+
   const employees: DirectoryPayrollEmployee[] = (empRows || []).map((e: any) => {
     const prof = profileByEmpId.get(e.id);
     const onb = onboardingByEmpId.get(e.id);
+    const auditLog = auditSalaryByEmpId.get(e.id);
     const storedBankAcct = String(prof?.masked_account || onb?.bank_account_number || "");
     const storedBankName = String(prof?.bank_name || onb?.bank_name || "");
     const storedIfsc = String(prof?.ifsc_code || onb?.bank_ifsc || "");
@@ -279,9 +499,20 @@ export async function listOrgPayrollDirectory(
     const deptObj = Array.isArray(e.departments) ? e.departments[0] : e.departments;
     const jobTitleObj = Array.isArray(e.job_titles) ? e.job_titles[0] : e.job_titles;
     const profileSalary = Number(prof?.monthly_salary || 0);
-    const runFallback = profileSalary > 0 ? null : latestRunSalaryByEmpId.get(e.id);
+    const onboardingFallbackSalary =
+      profileSalary > 0
+        ? 0
+        : extractOnboardingSalaryAmount({ employee: e, onboarding: onb, auditLog });
+    const runFallback =
+      profileSalary > 0 || onboardingFallbackSalary > 0
+        ? null
+        : latestRunSalaryByEmpId.get(e.id);
     const resolvedMonthlySalary =
-      profileSalary > 0 ? profileSalary : runFallback?.monthlySalary || 0;
+      profileSalary > 0
+        ? profileSalary
+        : onboardingFallbackSalary > 0
+        ? onboardingFallbackSalary
+        : runFallback?.monthlySalary || 0;
 
     return {
       employeeId: e.id,
@@ -471,8 +702,54 @@ export async function loadEmployeePayrollInput(params: {
     throw new Error(`Failed to load employee salary profile: ${profErr.message || "database error"}`);
   }
 
-  const profRow = profRes?.data;
+  let profRow = profRes?.data;
   const onbRow = onbRes?.data;
+  if (!profRow || Number(profRow.monthly_salary || 0) <= 0) {
+    let auditRow: any = null;
+    try {
+      const auditRes = await db
+        .from("audit_logs")
+        .select("record_id, new_data, created_at")
+        .eq("organization_id", organizationId)
+        .eq("table_name", "employees")
+        .eq("record_id", employeeId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      auditRow = auditRes?.data || null;
+    } catch {
+      auditRow = null;
+    }
+    const fallbackSal = extractOnboardingSalaryAmount({
+      employee: empRow,
+      onboarding: onbRow,
+      auditLog: auditRow,
+    });
+    if (fallbackSal > 0) {
+      const syncRes = await syncEmployeePayrollSalaryProfile({
+        db,
+        organizationId,
+        employeeId,
+        monthlySalary: fallbackSal,
+        effectiveFrom: empRow.joined_on || null,
+        onboarding: onbRow,
+        preserveExistingPositive: true,
+      });
+      if (syncRes.profile) {
+        profRow = syncRes.profile;
+      } else {
+        salaryProfile = {
+          id: profRow?.id || `onb-${employeeId}`,
+          employee_id: employeeId,
+          monthly_salary: fallbackSal,
+          earnings: [],
+          fixed_deductions: [],
+          effective_from: empRow.joined_on || null,
+          effective_to: null,
+        };
+      }
+    }
+  }
   if (profRow) {
     const rawMonthlySalary = Number(profRow.monthly_salary || 0);
     if (rawMonthlySalary > 0) {

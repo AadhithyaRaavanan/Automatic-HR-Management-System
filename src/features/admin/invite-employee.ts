@@ -5,6 +5,7 @@ import { getSupabaseAdminConfigError } from "@/lib/supabase/admin-config";
 import { AuthenticatedCallerContext } from "@/features/auth/admin-guard";
 import { sendWelcomeCredentialsEmail } from "@/lib/email/resend";
 import { getSiteUrl } from "@/lib/site-url";
+import { syncEmployeePayrollSalaryProfile } from "@/features/payroll/server/payroll-data-loader";
 
 export interface InviteEmployeeInput {
   email: string;
@@ -942,6 +943,19 @@ export async function inviteSingleEmployee(
     }
   } catch (auditErr: any) {
     console.warn("[inviteSingleEmployee] Audit log warning:", auditErr?.message || auditErr);
+  }
+
+  // 6. Sync fixed monthly salary into payroll_profiles idempotently when provided during onboarding/EMS provisioning
+  const numericSalary = Number(salary);
+  if (Number.isFinite(numericSalary) && numericSalary > 0) {
+    await syncEmployeePayrollSalaryProfile({
+      db: supabaseAdmin,
+      organizationId: context.organizationId,
+      employeeId: invitedUserId,
+      monthlySalary: numericSalary,
+      effectiveFrom: verifiedEmployee?.joined_on || nowIso.slice(0, 10),
+      actorId: context.userId,
+    });
   }
 
   return {
