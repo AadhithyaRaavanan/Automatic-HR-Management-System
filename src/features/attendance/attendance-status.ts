@@ -54,20 +54,20 @@ export function resolveAttendanceDayStatus(
   if (params.existingStatus === "leave") {
     return "leave";
   }
-  if (params.isWeekend && !params.hasAnySession && mins === 0) {
-    return "weekend";
-  }
 
-  if (mins >= presentThreshold) {
+  if (mins >= presentThreshold || (params.existingStatus === "present" && !params.hasOpenSession)) {
     return "present";
   }
   if (params.hasOpenSession) {
     return "unrecorded";
   }
-  if (mins >= halfDay) {
+  if (mins >= halfDay || params.existingStatus === "half_day") {
     return "half_day";
   }
 
+  if (params.isWeekend && !params.hasAnySession && mins === 0) {
+    return "weekend";
+  }
   if (params.isWeekend || params.existingStatus === "weekend") {
     return "weekend";
   }

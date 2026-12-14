@@ -207,6 +207,44 @@ describe("Phase 2: Attendance Engine & Timezone Logic Suite", () => {
         })
       ).toBe("half_day");
     });
+
+    it("prioritizes actual present attendance over default weekend status on Saturdays (2026-12-05 vs 2026-12-12)", () => {
+      // Worked Saturday 2026-12-05 (08h 00m / 480m) -> Present even if isWeekend is true
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 480,
+          targetMinutes: 480,
+          halfDayMinutes: 240,
+          graceMinutes: 15,
+          hasOpenSession: false,
+          hasAnySession: true,
+          existingStatus: "present",
+          isWeekend: true,
+        })
+      ).toBe("present");
+
+      // Explicit present row without session minutes -> Present
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 0,
+          hasOpenSession: false,
+          hasAnySession: false,
+          existingStatus: "present",
+          isWeekend: true,
+        })
+      ).toBe("present");
+
+      // Non-worked Saturday 2026-12-12 with weekend status -> Weekend
+      expect(
+        resolveAttendanceDayStatus({
+          totalMinutes: 0,
+          hasOpenSession: false,
+          hasAnySession: false,
+          existingStatus: "weekend",
+          isWeekend: false,
+        })
+      ).toBe("weekend");
+    });
   });
 });
 
