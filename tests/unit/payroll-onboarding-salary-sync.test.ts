@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { calculateEmployeePayroll, resolvePayrollMonthCalendar } from "@/features/payroll/engine";
 import {
+  buildPayrollMonthOverview,
   extractOnboardingSalaryAmount,
   listOrgPayrollDirectory,
   loadEmployeePayrollInput,
+  summarizePayrollOverviewRow,
   syncEmployeePayrollSalaryProfile,
   syncMissingPayrollProfilesFromOnboarding,
 } from "@/features/payroll/server/payroll-data-loader";
@@ -299,6 +301,155 @@ describe("Onboarding / EMS salary sync into Payroll", () => {
       masked_account: "•••• •••• 4321",
       ifsc_code: "HDFC0001234",
       effective_from: "2026-11-25",
+    });
+  });
+
+  it("does not flag Missing salary profile or Blocked status in Month Overview when monthlySalary > 0 even with a stale NEEDS_REVIEW draft", async () => {
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-riya", full_name: "Riya", joined_on: "2026-11-01" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const staleZeroCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-riya", full_name: "Riya", joined_on: "2026-11-01" },
+      salaryProfile: null,
+      attendanceDays: novCal.scheduledWorkingDates.map((d, i) => ({
+        id: `att-r-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    expect(staleZeroCalc.hasBlockingExceptions).toBe(true);
+
+    // 1. Direct summarizePayrollOverviewRow filters stale MISSING_SALARY_PROFILE when profile.monthlySalary > 0
+    const row = summarizePayrollOverviewRow({
+      employee: {
+        employeeId: "emp-riya",
+        fullName: "Riya",
+        email: "riya@zenxea.com",
+        department: "Engineering",
+        designation: "Engineer",
+        joinedOn: "2026-11-01",
+        status: "active",
+        profile: {
+          id: "pp-riya",
+          monthlySalary: 30000,
+          paymentMethod: "upi",
+          upiId: "riya@upi",
+          upiIdMasked: "ri**@upi",
+          bankName: "",
+          accountHolder: "Riya",
+          maskedAccount: "",
+          ifsc: "",
+          updatedAt: "2026-12-14",
+        },
+      },
+      monthKey: "2026-11",
+      run: {
+        id: "run-stale-riya",
+        status: "NEEDS_REVIEW",
+        has_blocking_exceptions: true,
+        exceptions: staleZeroCalc.exceptions,
+        calculation_breakdown: staleZeroCalc,
+        net_pay: 0,
+        payable_working_days: 25,
+        unpaid_days: 0,
+      },
+    });
+    expect(row.status).not.toBe("Blocked");
+    expect(row.primaryIssue).not.toBe("Missing salary profile");
+    expect(row.primaryIssue).toBe("Ready");
+    expect(row.issueCount).toBe(0);
+
+    // 2. buildPayrollMonthOverview recomputes live when stale draft has 0 salary vs active payroll_profiles.monthly_salary = 30000
+    const db = createInMemoryPayrollDb({
+      employees: [
+        {
+          id: "emp-riya",
+          organization_id: "org-1",
+          full_name: "Riya",
+          email: "riya@zenxea.com",
+          joined_on: "2026-11-01",
+          status: "active",
+          timezone: "Asia/Kolkata",
+        },
+        {
+          id: "952a33f0-3af4-4a69-a382-26fef3b7fa11",
+          organization_id: "org-1",
+          full_name: "Aadhithya Raavanan",
+          email: "aadhithya@zenxea.com",
+          joined_on: "2026-11-01",
+          status: "active",
+          timezone: "Asia/Kolkata",
+        },
+      ],
+      payroll_profiles: [
+        {
+          id: "pp-riya",
+          organization_id: "org-1",
+          employee_id: "emp-riya",
+          monthly_salary: 30000,
+          payment_method: "upi",
+          upi_id: "upi-on-file@upi",
+          updated_at: "2026-12-14T00:00:00Z",
+        },
+      ],
+    });
+    db.tables.attendance_days = novCal.scheduledWorkingDates.map((d, i) => ({
+      id: `att-db-${i}`,
+      organization_id: "org-1",
+      employee_id: "emp-riya",
+      work_date: d,
+      status: "present",
+      total_minutes: 480,
+    }));
+    db.tables.payroll_runs = [
+      {
+        id: "run-stale-riya",
+        organization_id: "org-1",
+        employee_id: "emp-riya",
+        payroll_month: "2026-11",
+        run_version: 1,
+        status: "NEEDS_REVIEW",
+        has_blocking_exceptions: true,
+        exceptions: staleZeroCalc.exceptions,
+        calculation_breakdown: staleZeroCalc,
+        net_pay: 0,
+        payable_working_days: 25,
+        unpaid_days: 0,
+      },
+    ];
+
+    const overview = await buildPayrollMonthOverview({
+      db,
+      organizationId: "org-1",
+      monthKey: "2026-11",
+    });
+
+    const riyaRow = overview.rows.find((r) => r.employeeId === "emp-riya");
+    expect(riyaRow).toMatchObject({
+      status: "Draft",
+      primaryIssue: "Ready",
+      issueCount: 0,
+      netPay: 30000,
+      needsReview: false,
+    });
+
+    const aadhithyaRow = overview.rows.find(
+      (r) => r.employeeId === "952a33f0-3af4-4a69-a382-26fef3b7fa11"
+    );
+    expect(aadhithyaRow).toMatchObject({
+      status: "Blocked",
+      primaryIssue: "Missing salary profile",
+      netPay: 0,
     });
   });
 });
