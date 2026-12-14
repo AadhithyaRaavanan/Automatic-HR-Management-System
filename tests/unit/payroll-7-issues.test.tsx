@@ -1,0 +1,420 @@
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import {
+  calculateEmployeePayroll,
+  resolvePayrollMonthCalendar,
+} from "@/features/payroll/engine";
+import { formatPayrollCalculationFormula } from "@/features/payroll/mock-data";
+import { PayrollRunsTab } from "@/features/payroll/components/payroll-runs-tab";
+import {
+  buildPayrollMonthOverview,
+  loadActivePayrollPolicy,
+  resolveEmployeeJoinedOn,
+  summarizePayrollOverviewRow,
+} from "@/features/payroll/server/payroll-data-loader";
+import type { DirectoryPayrollEmployee } from "@/features/payroll/server/payroll-data-loader";
+
+function createMockOverviewDb(seed: {
+  employees: any[];
+  payroll_profiles: any[];
+  payroll_runs?: any[];
+  payroll_policies?: any[];
+  holidays?: any[];
+  attendance_days?: any[];
+}) {
+  const tables: Record<string, any[]> = {
+    employees: seed.employees,
+    payroll_profiles: seed.payroll_profiles,
+    payroll_runs: seed.payroll_runs || [],
+    payroll_policies: seed.payroll_policies || [],
+    holidays: seed.holidays || [],
+    attendance_days: seed.attendance_days || [],
+    onboarding_profiles: [],
+    audit_logs: [],
+    regularization_requests: [],
+    leave_requests: [],
+    leave_balances: [],
+    company_days_off: [],
+  };
+
+  function makeBuilder(tableName: string) {
+    const filters: Array<(row: any) => boolean> = [];
+    let limitCount: number | null = null;
+    const exec = () => {
+      let rows = [...(tables[tableName] || [])].filter((r) => filters.every((f) => f(r)));
+      if (limitCount !== null) rows = rows.slice(0, limitCount);
+      return rows;
+    };
+    const builder: any = {
+      select() {
+        return builder;
+      },
+      eq(c: string, v: any) {
+        filters.push((r) => r[c] === v);
+        return builder;
+      },
+      in(c: string, vs: any[]) {
+        filters.push((r) => vs.includes(r[c]));
+        return builder;
+      },
+      gte(c: string, v: any) {
+        filters.push((r) => String(r[c] || "") >= String(v));
+        return builder;
+      },
+      lte(c: string, v: any) {
+        filters.push((r) => String(r[c] || "") <= String(v));
+        return builder;
+      },
+      order() {
+        return builder;
+      },
+      limit(n: number) {
+        limitCount = n;
+        return builder;
+      },
+      async maybeSingle() {
+        return { data: exec()[0] || null, error: null };
+      },
+      then(resolve: any) {
+        return Promise.resolve({ data: exec(), error: null }).then(resolve);
+      },
+    };
+    return builder;
+  }
+
+  return {
+    from: (tableName: string) => makeBuilder(tableName),
+  };
+}
+
+describe("Payroll 7 critical fixes", () => {
+  it("1. Pays full ₹5,000 (not ₹4,833) for Nov 2 joiner with 23/23d worked and Sunday+holiday overlap", () => {
+    const holidays = [
+      { id: "h1", date: "2026-11-07", name: "Holiday 1", is_active: true, is_paid: true },
+      { id: "h2", date: "2026-11-08", name: "Sunday Holiday Overlap", is_active: true, is_paid: true },
+      { id: "h3", date: "2026-11-09", name: "Holiday 2", is_active: true, is_paid: true },
+    ];
+    const emp = { id: "emp-james", full_name: "James Aathithyan", joined_on: "2026-11-02" };
+    const cal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: emp,
+      holidays,
+      asOfDate: "2026-12-08",
+    });
+
+    // Nov 8 is Sunday + Holiday: deduplicated once, so 23 scheduled working days and 23 eligible working days
+    expect(cal.scheduledWorkingDays).toBe(23);
+    expect(cal.eligibleWorkingDays).toBe(23);
+
+    const attendance = cal.scheduledWorkingDates.map((d, i) => ({
+      id: `a-${i}`,
+      work_date: d,
+      status: "present",
+      total_minutes: 480,
+    }));
+
+    const resDefault = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: emp,
+      salaryProfile: { id: "p-j", employee_id: "emp-james", monthly_salary: 5000 },
+      attendanceDays: attendance,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays,
+      asOfDate: "2026-12-08",
+    });
+    expect(resDefault.netPay).toBe(5000);
+    expect(resDefault.grossPay).toBe(5000);
+
+    // Even under legacy 30_days policy, joining on first working day Nov 2 pays full ₹5,000
+    const res30 = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: emp,
+      salaryProfile: { id: "p-j", employee_id: "emp-james", monthly_salary: 5000 },
+      attendanceDays: attendance,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays,
+      policy: { divisorMode: "30_days" },
+      asOfDate: "2026-12-08",
+    });
+    expect(res30.netPay).toBe(5000);
+  });
+
+  it("2. Formula explanation text reconciles cleanly with computed Net Pay without contradictory math", () => {
+    const formula30 = formatPayrollCalculationFormula({
+      monthlySalary: 5000,
+      divisorMode: "30_days",
+      divisorDays: 30,
+      dailyRate: 166.67,
+      payableWorkingDays: 23,
+      scheduledWorkingDays: 23,
+      eligibleWorkingDays: 23,
+      netPay: 5000,
+    });
+    expect(formula30).not.toContain("× 23 payable days");
+    expect(formula30).toContain("= ₹5,000");
+
+    const formulaMid = formatPayrollCalculationFormula({
+      monthlySalary: 25000,
+      divisorMode: "scheduled_working_days",
+      divisorDays: 25,
+      dailyRate: 1000,
+      payableWorkingDays: 11,
+      scheduledWorkingDays: 25,
+      eligibleWorkingDays: 11,
+      netPay: 11000,
+    });
+    expect(formulaMid).toContain("11/25 eligible days = ₹11,000");
+  });
+
+  it("3. Marks ₹0 Net Pay on non-finalized row as Blocked (never Ready) and disables Approve", () => {
+    const emp: DirectoryPayrollEmployee = {
+      employeeId: "emp-mahesh",
+      fullName: "Mahesh waran",
+      email: "mahesh@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-11-01",
+      status: "active",
+      profile: {
+        id: "p-m",
+        monthlySalary: 15000,
+        paymentMethod: "upi",
+        upiId: "m@upi",
+        upiIdMasked: "m@upi",
+        bankName: "",
+        accountHolder: "Mahesh",
+        maskedAccount: "",
+        ifsc: "",
+        updatedAt: "2026-12-01",
+      },
+    };
+
+    const row = summarizePayrollOverviewRow({
+      employee: emp,
+      monthKey: "2026-11",
+      run: {
+        id: "run-zero",
+        status: "DRAFT",
+        has_blocking_exceptions: false,
+        exceptions: [],
+        net_pay: 0,
+        payable_working_days: 0,
+        unpaid_days: 23,
+      },
+    });
+
+    expect(row.status).toBe("Blocked");
+    expect(row.primaryIssue).toBe("Zero net pay — review required");
+    expect(row.needsReview).toBe(true);
+    expect(row.issueCount).toBe(1);
+  });
+
+  it("4. Resolves start date accurately and excludes pre-join dates from missing attendance errors", () => {
+    expect(
+      resolveEmployeeJoinedOn(
+        { id: "e1", joined_on: null, created_at: "2026-11-15T10:00:00Z" },
+        { joining_date: "2026-11-10" }
+      )
+    ).toBe("2026-11-10");
+
+    const akash = { id: "emp-akash", full_name: "Akash Kumar", joined_on: "2026-11-10" };
+    const cal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: akash,
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: akash,
+      salaryProfile: { id: "p-ak", employee_id: "emp-akash", monthly_salary: 15000 },
+      attendanceDays: cal.eligibleWorkingDates.map((d, i) => ({
+        id: `ak-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    expect(calc.hasBlockingExceptions).toBe(false);
+    expect(calc.exceptions).toHaveLength(0);
+    expect(calc.unpaidDays).toBe(0);
+    expect(calc.unresolvedDays).toBe(0);
+  });
+
+  it("5 & 6. Normalizes legacy 30_days policy, refreshes stale drafts to consistent denominators, and preserves PAID runs", async () => {
+    const holidays = [
+      { id: "h1", organization_id: "org-1", date: "2026-11-07", name: "H1", is_active: true },
+      { id: "h2", organization_id: "org-1", date: "2026-11-09", name: "H2", is_active: true },
+    ];
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "e1", full_name: "Emp 1", joined_on: "2026-11-01" },
+      holidays: holidays.map((h) => ({ ...h, is_paid: true })),
+    });
+    expect(novCal.scheduledWorkingDays).toBe(23);
+
+    const db = createMockOverviewDb({
+      employees: [
+        { id: "emp-draft", organization_id: "org-1", full_name: "Draft Emp", email: "d@z.com", joined_on: "2026-11-01", status: "active" },
+        { id: "emp-paid", organization_id: "org-1", full_name: "KPI Tasks Test Employee", email: "p@z.com", joined_on: "2026-11-01", status: "active" },
+      ],
+      payroll_profiles: [
+        { id: "pp1", organization_id: "org-1", employee_id: "emp-draft", monthly_salary: 23000, payment_method: "upi", upi_id: "d@upi" },
+        { id: "pp2", organization_id: "org-1", employee_id: "emp-paid", monthly_salary: 35000, payment_method: "upi", upi_id: "p@upi" },
+      ],
+      payroll_policies: [
+        {
+          organization_id: "org-1",
+          policy_version: "2026.1.0",
+          divisor_mode: "30_days",
+          is_active: true,
+          effective_from: "2026-01-01",
+        },
+      ],
+      holidays,
+      attendance_days: novCal.scheduledWorkingDates.flatMap((d, i) => [
+        { id: `ad-${i}`, organization_id: "org-1", employee_id: "emp-draft", work_date: d, status: "present", total_minutes: 480 },
+        { id: `ap-${i}`, organization_id: "org-1", employee_id: "emp-paid", work_date: d, status: "present", total_minutes: 480 },
+      ]),
+      payroll_runs: [
+        {
+          id: "run-draft-stale",
+          organization_id: "org-1",
+          employee_id: "emp-draft",
+          payroll_month: "2026-11",
+          run_version: 1,
+          status: "DRAFT",
+          net_pay: 19000,
+          payable_working_days: 20,
+          calculation_breakdown: {
+            divisorMode: "30_days",
+            monthlySalary: 23000,
+            calendar: { scheduledWorkingDays: 25 },
+          },
+        },
+        {
+          id: "run-paid-locked",
+          organization_id: "org-1",
+          employee_id: "emp-paid",
+          payroll_month: "2026-11",
+          run_version: 1,
+          status: "PAID",
+          net_pay: 32813,
+          payable_working_days: 23,
+          calculation_breakdown: {
+            divisorMode: "24_days",
+            monthlySalary: 35000,
+            calendar: { scheduledWorkingDays: 25 },
+          },
+        },
+      ],
+    });
+
+    const policy = await loadActivePayrollPolicy(db, "org-1");
+    expect(policy.divisorMode).toBe("scheduled_working_days");
+
+    const overview = await buildPayrollMonthOverview({
+      db,
+      organizationId: "org-1",
+      monthKey: "2026-11",
+    });
+
+    const draftRow = overview.rows.find((r) => r.employeeId === "emp-draft");
+    expect(draftRow).toMatchObject({
+      scheduledDays: 23,
+      payableDays: 23,
+      netPay: 23000,
+    });
+
+    const paidRow = overview.rows.find((r) => r.employeeId === "emp-paid");
+    expect(paidRow).toMatchObject({
+      status: "Paid",
+      netPay: 32813,
+    });
+  });
+
+  it("7. Renders Payable / Sched header and Eligible days sublabel for mid-month joiners in Month Overview", () => {
+    const emp: DirectoryPayrollEmployee = {
+      employeeId: "emp-mid",
+      fullName: "Akash Kumar",
+      email: "akash@zenxea.com",
+      department: "Engineering",
+      designation: "Engineer",
+      joinedOn: "2026-11-16",
+      status: "active",
+      profile: {
+        id: "p-ak",
+        monthlySalary: 25000,
+        paymentMethod: "upi",
+        upiId: "a@upi",
+        upiIdMasked: "a@upi",
+        bankName: "",
+        accountHolder: "Akash",
+        maskedAccount: "",
+        ifsc: "",
+        updatedAt: "2026-11-16",
+      },
+    };
+    const cal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-mid", full_name: "Akash Kumar", joined_on: "2026-11-16" },
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-mid", full_name: "Akash Kumar", joined_on: "2026-11-16" },
+      salaryProfile: { id: "p-ak", employee_id: "emp-mid", monthly_salary: 25000 },
+      attendanceDays: cal.eligibleWorkingDates.map((d, i) => ({
+        id: `a-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-08",
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(PayrollRunsTab, {
+        employee: emp,
+        organizationId: "org-1",
+        currentUserId: "admin-1",
+        userRole: "admin",
+        initialMonthKey: "2026-11",
+        initialLiveCalculation: calc,
+        initialOverviewRows: [
+          {
+            employeeId: "emp-mid",
+            fullName: "Akash Kumar",
+            department: "Engineering",
+            designation: "Engineer",
+            status: "Draft",
+            issueCount: 0,
+            primaryIssue: "Ready",
+            payableDays: cal.eligibleWorkingDays,
+            scheduledDays: cal.scheduledWorkingDays,
+            eligibleDays: cal.eligibleWorkingDays,
+            netPay: calc.netPay,
+            unresolvedDays: 0,
+            unpaidDays: 0,
+            needsReview: false,
+          },
+        ],
+      })
+    );
+
+    expect(html).toContain("Payable / Sched");
+    expect(html).toContain(`Eligible: ${cal.eligibleWorkingDays}d`);
+  });
+});

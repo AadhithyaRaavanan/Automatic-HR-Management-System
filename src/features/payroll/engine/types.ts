@@ -271,6 +271,7 @@ export interface PayrollMonthOverviewRow {
   primaryIssue: string;
   payableDays: number;
   scheduledDays: number;
+  eligibleDays?: number;
   netPay: number;
   unresolvedDays: number;
   unpaidDays: number;

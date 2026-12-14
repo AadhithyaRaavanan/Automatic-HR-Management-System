@@ -759,11 +759,19 @@ export function PayrollRunsTab({
         activeCalc.calendar.monthEnd >= effectiveAsOfDate)
   );
 
+  const zeroNetPayBlocked = Boolean(
+    !isImmutable &&
+      effectiveMonthlySalary > 0 &&
+      activeCalc &&
+      activeCalc.netPay <= 0
+  );
+
   const isBlocked =
     currentStatus === "NEEDS_REVIEW" ||
     Boolean(run?.has_blocking_exceptions) ||
     Boolean(activeCalc?.hasBlockingExceptions) ||
-    groupedExceptions.length > 0;
+    groupedExceptions.length > 0 ||
+    zeroNetPayBlocked;
 
   return (
     <div className="space-y-3">
@@ -1165,9 +1173,12 @@ export function PayrollRunsTab({
                     <div className="px-3 py-2 rounded-xl bg-card-subtle/60 border border-border-light/80 text-[11px] text-text-secondary font-medium tabular-nums">
                       {formatPayrollCalculationFormula({
                         monthlySalary: effectiveMonthlySalary,
+                        divisorMode: activeCalc.divisorMode,
                         divisorDays: effectiveDivisorDays,
                         dailyRate: effectiveDailyRate,
                         payableWorkingDays: activeCalc.payableWorkingDays,
+                        scheduledWorkingDays: activeCalc.calendar.scheduledWorkingDays,
+                        eligibleWorkingDays: activeCalc.calendar.eligibleWorkingDays,
                         lopAmount,
                         otherDeductions,
                         netPay: activeCalc.netPay,
@@ -1603,11 +1614,14 @@ export function PayrollRunsTab({
                   busyAction !== null ||
                   effectiveStale ||
                   Boolean(run.has_blocking_exceptions) ||
-                  isMonthNotClosed
+                  isMonthNotClosed ||
+                  zeroNetPayBlocked
                 }
                 title={
                   isMonthNotClosed
                     ? `Approval is locked while month is open (as of ${formatPayrollDate(effectiveAsOfDate)}).`
+                    : zeroNetPayBlocked
+                    ? "Zero net pay cannot be approved — review required."
                     : undefined
                 }
                 className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
@@ -1741,7 +1755,12 @@ export function PayrollRunsTab({
                     <th className="py-2 px-4">Employee</th>
                     <th className="py-2 px-3">Status</th>
                     <th className="py-2 px-3">Primary Issue</th>
-                    <th className="py-2 px-3 text-right">Days</th>
+                    <th
+                      className="py-2 px-3 text-right"
+                      title="Payable working days out of scheduled working days in the period"
+                    >
+                      Payable / Sched
+                    </th>
                     <th className="py-2 px-4 text-right">Net Pay</th>
                   </tr>
                 </thead>
@@ -1783,8 +1802,22 @@ export function PayrollRunsTab({
                           {row.primaryIssue}
                           {row.issueCount > 1 ? ` (+${row.issueCount - 1})` : ""}
                         </td>
-                        <td className="py-2 px-3 text-right tabular-nums text-text-secondary">
-                          {row.payableDays}/{row.scheduledDays}d
+                        <td
+                          className="py-2 px-3 text-right tabular-nums text-text-secondary"
+                          title={`${row.payableDays} payable of ${row.scheduledDays} scheduled working days${
+                            row.eligibleDays !== undefined && row.eligibleDays < row.scheduledDays
+                              ? ` (${row.eligibleDays}d eligible)`
+                              : ""
+                          }`}
+                        >
+                          <div>
+                            {row.payableDays}/{row.scheduledDays}d
+                          </div>
+                          {row.eligibleDays !== undefined && row.eligibleDays < row.scheduledDays && (
+                            <div className="text-[10px] text-text-tertiary">
+                              Eligible: {row.eligibleDays}d
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-4 text-right tabular-nums font-bold text-text-primary">
                           {formatInr(row.netPay)}
