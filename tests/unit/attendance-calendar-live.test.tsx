@@ -209,4 +209,50 @@ describe("/attendance Details & SESSION INTERVALS live open session sync", () =>
     expect(directoryRead).toHaveBeenCalledTimes(1);
   });
 
+  it("renders Absent on past elapsed working days and explicit ABSENT rows, without marking future days Absent", async () => {
+    vi.setSystemTime(new Date("2026-11-10T05:00:00.000Z")); // 2026-11-10 IST
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        targetEmployee: {
+          id: "emp-1",
+          full_name: "Riya Kumari",
+          timezone: "Asia/Kolkata",
+          joined_on: "2026-11-01",
+        },
+        serverTodayKey: "2026-11-10",
+        days: [
+          { work_date: "2026-11-06", status: "ABSENT", total_minutes: 0, is_late: false, locked: false },
+          { work_date: "2026-11-07", status: "present", total_minutes: 480, is_late: false, locked: false },
+        ],
+        sessions: [],
+        liveSessions: [],
+        holidays: [{ date: "2026-11-05", name: "Org Holiday", region: "IN" }],
+        birthdays: [],
+        accessibleEmployees: [],
+      }),
+    } as Response);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AttendanceCalendarPage />
+      </QueryClientProvider>
+    );
+
+    // Past elapsed working days (Nov 2,3,4,6,9 = 5 days; Nov 1 & 8 are Sunday, Nov 5 is Holiday, Nov 7 is Present)
+    await waitFor(() => {
+      expect(screen.getAllByText(/^absent$/i)).toHaveLength(5);
+    });
+
+    // Clicking a future day (2026-11-12) must not show an Absent status pill
+    fireEvent.click(screen.getByRole("button", { name: /^12$/ }));
+    await waitFor(() => {
+      expect(screen.getByText("Details for 2026-11-12")).toBeTruthy();
+    });
+    expect(screen.getAllByText(/^absent$/i)).toHaveLength(5);
+  });
+
 });
