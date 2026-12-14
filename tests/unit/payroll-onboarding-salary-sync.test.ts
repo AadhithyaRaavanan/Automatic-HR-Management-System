@@ -259,4 +259,46 @@ describe("Onboarding / EMS salary sync into Payroll", () => {
     expect(backfill.syncedCount).toBe(1);
     expect(backfill.syncedEmployeeIds).toContain("emp-onb-1");
   });
+
+  it("preserves existing payout details on payroll_profiles when updating monthly_salary from /ems/employees/new", async () => {
+    const db = createInMemoryPayrollDb({
+      payroll_profiles: [
+        {
+          id: "pp-existing",
+          organization_id: "org-1",
+          employee_id: "emp-ems-1",
+          monthly_salary: 20000,
+          payment_method: "net_banking",
+          bank_name: "HDFC Bank",
+          account_holder: "Riya Kumari",
+          account_number_last4: "4321",
+          masked_account: "•••• •••• 4321",
+          ifsc_code: "HDFC0001234",
+          effective_from: "2026-11-25",
+        },
+      ],
+    });
+
+    const res = await syncEmployeePayrollSalaryProfile({
+      db,
+      organizationId: "org-1",
+      employeeId: "emp-ems-1",
+      monthlySalary: 32000,
+      effectiveFrom: "2026-11-25",
+      actorId: "admin-1",
+    });
+
+    expect(res.synced).toBe(true);
+    expect(db.tables.payroll_profiles).toHaveLength(1);
+    expect(db.tables.payroll_profiles[0]).toMatchObject({
+      employee_id: "emp-ems-1",
+      monthly_salary: 32000,
+      payment_method: "net_banking",
+      bank_name: "HDFC Bank",
+      account_holder: "Riya Kumari",
+      masked_account: "•••• •••• 4321",
+      ifsc_code: "HDFC0001234",
+      effective_from: "2026-11-25",
+    });
+  });
 });

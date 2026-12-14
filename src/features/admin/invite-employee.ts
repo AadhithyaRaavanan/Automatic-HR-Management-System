@@ -946,7 +946,10 @@ export async function inviteSingleEmployee(
   }
 
   // 6. Sync fixed monthly salary into payroll_profiles idempotently when provided during onboarding/EMS provisioning
-  const numericSalary = Number(salary);
+  const numericSalary =
+    salary !== null && salary !== undefined
+      ? Number(String(salary).replace(/[₹,\s]/g, ""))
+      : 0;
   if (Number.isFinite(numericSalary) && numericSalary > 0) {
     await syncEmployeePayrollSalaryProfile({
       db: supabaseAdmin,

@@ -201,11 +201,12 @@ export function PayProfilesTab({
     setDrafts((prev) => {
       const next: Record<string, string> = {};
       for (const emp of listEmployees) {
-        if (prev[emp.employeeId] !== undefined) {
+        const currentSaved =
+          emp.profile.monthlySalary > 0 ? String(emp.profile.monthlySalary) : "";
+        if (prev[emp.employeeId] !== undefined && !(prev[emp.employeeId] === "" && currentSaved !== "")) {
           next[emp.employeeId] = prev[emp.employeeId];
         } else {
-          next[emp.employeeId] =
-            emp.profile.monthlySalary > 0 ? String(emp.profile.monthlySalary) : "";
+          next[emp.employeeId] = currentSaved;
         }
       }
       return next;
