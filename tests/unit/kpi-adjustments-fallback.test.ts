@@ -15,6 +15,7 @@ vi.mock("@/lib/features", () => ({
   FEATURES: {
     KPI: true,
   },
+  isKpiEnabledForUser: () => true,
 }));
 
 vi.mock("@/features/kpi/auth-helper", () => ({
@@ -116,7 +117,17 @@ function setupMockDb(options: MockDbOptions = {}) {
         return { data: matched[0] ?? null, error: null };
       }
 
-      if (table === "attendance_days" || table === "attendance_sessions" || table === "leave_applications" || table === "holidays") {
+      if (
+        table === "attendance_days" ||
+        table === "attendance_sessions" ||
+        table === "leave_applications" ||
+        table === "leave_requests" ||
+        table === "holidays" ||
+        table === "company_days_off" ||
+        table === "regularization_requests" ||
+        table === "tasks" ||
+        table === "task_events"
+      ) {
         return { data: [], error: null };
       }
 
@@ -131,6 +142,14 @@ function setupMockDb(options: MockDbOptions = {}) {
       },
       gte: () => chain,
       lte: () => chain,
+      gt: () => chain,
+      lt: () => chain,
+      neq: () => chain,
+      in: () => chain,
+      or: () => chain,
+      is: () => chain,
+      not: () => chain,
+      ilike: () => chain,
       order: (_col: string, opts?: { ascending?: boolean }) => {
         state.orderAsc = opts?.ascending !== false;
         return chain;

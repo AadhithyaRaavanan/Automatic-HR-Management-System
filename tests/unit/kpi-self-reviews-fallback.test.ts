@@ -24,6 +24,7 @@ vi.mock("@/lib/features", () => ({
 vi.mock("@/features/kpi/auth-helper", () => ({
   getKpiCallerContext: (...args: any[]) => mockGetKpiCallerContext(...args),
   verifyEmployeeAccess: (...args: any[]) => mockVerifyEmployeeAccess(...args),
+  canViewSelfReviewOfTarget: (...args: any[]) => mockVerifyEmployeeAccess(...args),
 }));
 
 vi.mock("@/lib/supabase/admin", () => ({
