@@ -46,9 +46,14 @@ export async function POST(request: NextRequest) {
 
     const { data: empRows, error: empErr } = await db
       .from("employees")
-      .select("id, full_name, email, status")
+      .select("id, full_name, email, joined_on, status")
       .eq("organization_id", auth.context.organizationId)
       .eq("status", "active");
+
+    const joinedOnByEmp = new Map<string, string>();
+    for (const r of empRows || []) {
+      if (r?.id && r?.joined_on) joinedOnByEmp.set(r.id, String(r.joined_on).slice(0, 10));
+    }
 
     let directoryRefs: BulkSalaryEmployeeRef[] = Array.isArray(empRows)
       ? empRows.map((r: any) => ({
@@ -167,6 +172,7 @@ export async function POST(request: NextRequest) {
         upiId = "upi-on-file@upi";
       }
 
+      const monthStartFallback = `${new Date().toISOString().slice(0, 7)}-01`;
       const upsertPayload = {
         organization_id: auth.context.organizationId,
         employee_id: empId,
@@ -179,6 +185,7 @@ export async function POST(request: NextRequest) {
         account_number_last4: existing?.account_number_last4 || null,
         masked_account: existing?.masked_account || null,
         ifsc_code: existing?.ifsc_code || null,
+        effective_from: existing?.effective_from || joinedOnByEmp.get(empId) || monthStartFallback,
         updated_by: auth.context.userId,
         updated_at: new Date().toISOString(),
       };

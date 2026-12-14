@@ -75,8 +75,7 @@ export function isMissingPayrollTableError(error: unknown): boolean {
 
 export function resolveEmployeeJoinedOn(
   empRow: any,
-  onbRow?: any,
-  profRow?: any
+  onbRow?: any
 ): string {
   const isoRegex = /^\d{4}-\d{2}-\d{2}$/;
   const candidates = [
@@ -84,7 +83,6 @@ export function resolveEmployeeJoinedOn(
     empRow?.joining_date,
     onbRow?.joining_date,
     onbRow?.date_of_joining,
-    profRow?.effective_from,
     empRow?.created_at ? String(empRow.created_at).slice(0, 10) : null,
   ];
   for (const raw of candidates) {
@@ -187,10 +185,11 @@ export async function syncEmployeePayrollSalaryProfile(params: {
       upiId = "upi-on-file@upi";
     }
 
+    const currentMonthStart = `${new Date().toISOString().slice(0, 7)}-01`;
     const effectiveDate =
       typeof effectiveFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom.slice(0, 10))
         ? effectiveFrom.slice(0, 10)
-        : new Date().toISOString().slice(0, 10);
+        : currentMonthStart;
 
     const payload: Record<string, any> = {
       organization_id: organizationId,
@@ -547,7 +546,7 @@ export async function listOrgPayrollDirectory(
       email: e.email || "",
       department: normalizePayrollDepartmentLabel(deptObj?.name),
       designation: jobTitleObj?.title_name || "Team Member",
-      joinedOn: resolveEmployeeJoinedOn(e, onb, prof),
+      joinedOn: resolveEmployeeJoinedOn(e, onb),
       status: e.status || "active",
       profile: {
         id: prof?.id || null,
@@ -725,7 +724,7 @@ export async function loadEmployeePayrollInput(params: {
     id: empRow.id,
     full_name: empRow.full_name,
     email: empRow.email,
-    joined_on: resolveEmployeeJoinedOn(empRow, onbRow, profRowInitial),
+    joined_on: resolveEmployeeJoinedOn(empRow, onbRow),
     status: empRow.status,
     timezone: empRow.timezone,
     expected_office_days: Array.isArray(empRow.expected_office_days)
