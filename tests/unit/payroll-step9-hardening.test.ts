@@ -1168,7 +1168,8 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     expect(recalc.payableWorkingDays).toBeLessThanOrEqual(elapsedWorking.length);
     expect(recalc.unresolvedDays).toBe(1);
     expect(recalc.unpaidDays).toBe(0);
-    expect(recalc.grossPay).toBe(35000);
+    expect(recalc.grossPay).toBe(9074);
+    expect(recalc.netPay).toBe(7778);
 
     const updatedDraft = await upsertPayrollDraftSnapshot({
       db,
@@ -1180,8 +1181,8 @@ describe("Payroll v4 Calculation, Overdue Payout & UTR Verification Hardening", 
     expect(updatedDraft.ok).toBe(true);
     if (updatedDraft.ok) {
       expect(updatedDraft.data.actual_worked_days).toBe(loggedElapsedMinusOne.length);
-      expect(updatedDraft.data.gross_pay).toBe(35000);
-      expect(updatedDraft.data.net_pay).toBe(33704);
+      expect(updatedDraft.data.gross_pay).toBe(9074);
+      expect(updatedDraft.data.net_pay).toBe(7778);
       expect(updatedDraft.data.unpaid_days).toBe(0);
     }
   });

@@ -1181,6 +1181,7 @@ export function PayrollRunsTab({
                         payableWorkingDays: activeCalc.payableWorkingDays,
                         scheduledWorkingDays: activeCalc.calendar.scheduledWorkingDays,
                         eligibleWorkingDays: activeCalc.calendar.eligibleWorkingDays,
+                        isOpenPeriod: activeCalc.calendar.isOpenPeriod,
                         lopAmount,
                         otherDeductions,
                         netPay: activeCalc.netPay,

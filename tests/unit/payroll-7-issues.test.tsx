@@ -757,4 +757,67 @@ describe("Payroll 7 critical fixes", () => {
       )
     ).toBe("2026-11-03");
   });
+
+  it("12. Computes accurate open-period EARNED SO FAR (10 of 27 days = ₹1,852) and reconciles formula for Dec 2026 with 10 worked + 2 LOP days on ₹5,000", () => {
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: { id: "emp-riya-dec", full_name: "Riya", joined_on: "2026-11-25" },
+      holidays: [],
+      asOfDate: "2026-12-14",
+    });
+    expect(decCal.isOpenPeriod).toBe(true);
+    expect(decCal.scheduledWorkingDays).toBe(27);
+    expect(decCal.eligibleWorkingDays).toBe(27);
+
+    const elapsedDates = decCal.scheduledWorkingDates.filter((d) => d <= "2026-12-14");
+    expect(elapsedDates).toHaveLength(12);
+
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: { id: "emp-riya-dec", full_name: "Riya", joined_on: "2026-11-25" },
+      salaryProfile: { id: "p-riya-dec", employee_id: "emp-riya-dec", monthly_salary: 5000 },
+      attendanceDays: [
+        ...elapsedDates.slice(0, 10).map((d, i) => ({
+          id: `rw-${i}`,
+          work_date: d,
+          status: "present",
+          total_minutes: 480,
+        })),
+        ...elapsedDates.slice(10, 12).map((d, i) => ({
+          id: `ra-${i}`,
+          work_date: d,
+          status: "absent",
+          total_minutes: 0,
+        })),
+      ],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      policy: { divisorMode: "scheduled_working_days" },
+      asOfDate: "2026-12-14",
+    });
+
+    expect(calc.actualWorkedDays).toBe(10);
+    expect(calc.payableWorkingDays).toBe(10);
+    expect(calc.unpaidDays).toBe(2);
+    expect(calc.lopAmount).toBe(370);
+    expect(calc.grossPay).toBe(2222);
+    expect(calc.netPay).toBe(1852);
+
+    const formula = formatPayrollCalculationFormula({
+      monthlySalary: 5000,
+      divisorMode: calc.divisorMode,
+      divisorDays: calc.divisorDays,
+      dailyRate: Math.round(calc.dailyRate),
+      payableWorkingDays: calc.payableWorkingDays,
+      scheduledWorkingDays: calc.calendar.scheduledWorkingDays,
+      eligibleWorkingDays: calc.calendar.eligibleWorkingDays,
+      isOpenPeriod: calc.calendar.isOpenPeriod,
+      lopAmount: calc.lopAmount,
+      netPay: calc.netPay,
+    });
+    expect(formula).toBe(
+      "How this was calculated: ₹5,000 ÷ 27 = ₹185/day × 10 payable days = ₹1,852"
+    );
+  });
 });

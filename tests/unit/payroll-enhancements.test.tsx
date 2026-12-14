@@ -131,7 +131,7 @@ describe("Payroll 5 enhancements", () => {
     );
 
     expect(html).toContain(
-      "How this was calculated: ₹15,000 ÷ 25 = ₹600/day × 18 payable days - ₹4,200 LOP = ₹10,800"
+      "How this was calculated: ₹15,000 ÷ 25 = ₹600/day × 18 payable days = ₹10,800"
     );
     expect(html).toContain("Month Overview — November 2026");
     expect(html).toContain("Needs review (1)");
