@@ -1237,35 +1237,8 @@ export async function buildPayrollMonthOverview(params: {
         const persistedBd = persistedRun?.calculation_breakdown as
           | PayrollCalculationResult
           | undefined;
-        const persistedSalary = persistedBd
-          ? resolveMonthlySalaryFromBreakdown(persistedBd)
-          : 0;
-        const isDraftSalaryStale =
-          !isFinalizedRun &&
-          emp.profile.monthlySalary > 0 &&
-          persistedSalary !== emp.profile.monthlySalary;
-        const isDraftPolicyOrWindowStale =
-          !isFinalizedRun &&
-          Boolean(persistedBd) &&
-          (persistedBd?.divisorMode !== expectedDivisorMode ||
-            persistedBd?.calendar?.scheduledWorkingDays !==
-              expectedMonthCal.scheduledWorkingDays ||
-            (emp.joinedOn > expectedMonthCal.monthStart &&
-              persistedBd?.calendar?.eligibleWindowStart !== emp.joinedOn));
-        const isDraftZeroOrMissingSalStale =
-          !isFinalizedRun &&
-          emp.profile.monthlySalary > 0 &&
-          (Number(persistedRun?.net_pay ?? 0) <= 0 ||
-            Boolean(
-              Array.isArray(persistedBd?.exceptions) &&
-                persistedBd.exceptions.some((e: any) => e?.code === "MISSING_SALARY_PROFILE")
-            ));
-        const isDraftStale =
-          isDraftSalaryStale ||
-          isDraftPolicyOrWindowStale ||
-          isDraftZeroOrMissingSalStale;
 
-        if (persistedBd && !isDraftStale) {
+        if (isFinalizedRun && persistedBd) {
           return summarizePayrollOverviewRow({
             employee: emp,
             monthKey,
@@ -1273,6 +1246,7 @@ export async function buildPayrollMonthOverview(params: {
             calculation: undefined,
           });
         }
+
         try {
           const loaded = await loadEmployeePayrollInput({
             db,
@@ -1281,10 +1255,23 @@ export async function buildPayrollMonthOverview(params: {
             monthKey,
           });
           const calculation = calculateEmployeePayroll(loaded.input);
+          const persistedNetPay = Number(persistedRun?.net_pay ?? 0);
+          const isPersistedDraftStale = Boolean(
+            persistedRun &&
+              (persistedNetPay !== calculation.netPay ||
+                Boolean(persistedRun.has_blocking_exceptions) !==
+                  calculation.hasBlockingExceptions ||
+                persistedBd?.divisorMode !== expectedDivisorMode ||
+                persistedBd?.calendar?.scheduledWorkingDays !==
+                  expectedMonthCal.scheduledWorkingDays ||
+                (emp.joinedOn > expectedMonthCal.monthStart &&
+                  persistedBd?.calendar?.eligibleWindowStart !== emp.joinedOn))
+          );
+
           return summarizePayrollOverviewRow({
             employee: emp,
             monthKey,
-            run: isDraftStale ? null : persistedRun,
+            run: isPersistedDraftStale ? null : persistedRun,
             calculation,
           });
         } catch {

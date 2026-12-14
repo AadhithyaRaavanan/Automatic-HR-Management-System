@@ -528,4 +528,113 @@ describe("Payroll 7 critical fixes", () => {
     expect(maheshRow!.netPay).toBeGreaterThan(0);
     expect(maheshRow!.unpaidDays).toBe(4);
   });
+
+  it("9. Syncs Month Overview with live ₹11,957 calculation for Nov 2026 Mahesh waran even when a stale NEEDS_REVIEW draft has net_pay: 0", async () => {
+    const holidays = [
+      { id: "h1", organization_id: "org-1", date: "2026-11-07", name: "H1", is_active: true, is_paid: true },
+      { id: "h2", organization_id: "org-1", date: "2026-11-09", name: "H2", is_active: true, is_paid: true },
+    ];
+    const maheshEmp = {
+      id: "b3699b5f-6f5c-4a4c-9304-aba4cb505800",
+      full_name: "Mahesh waran",
+      joined_on: "2026-11-03", // 22d eligible of 23d scheduled
+    };
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: maheshEmp,
+      holidays,
+      asOfDate: "2026-12-14",
+    });
+    expect(novCal.scheduledWorkingDays).toBe(23);
+    expect(novCal.eligibleWorkingDays).toBe(22);
+
+    const attendanceDays = novCal.eligibleWorkingDates.map((d, i) => ({
+      id: `m-nov-${i}`,
+      organization_id: "org-1",
+      employee_id: maheshEmp.id,
+      work_date: d,
+      status: "present",
+      total_minutes: 480,
+    }));
+
+    const liveCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: maheshEmp,
+      salaryProfile: {
+        id: "p-mahesh",
+        employee_id: maheshEmp.id,
+        monthly_salary: 12500,
+      },
+      attendanceDays,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays,
+      asOfDate: "2026-12-14",
+    });
+    expect(liveCalc.netPay).toBe(11957);
+    expect(liveCalc.hasBlockingExceptions).toBe(false);
+
+    const db = createMockOverviewDb({
+      employees: [
+        {
+          id: maheshEmp.id,
+          organization_id: "org-1",
+          full_name: "Mahesh waran",
+          email: "mahesh@zenxea.com",
+          joined_on: "2026-11-03",
+          status: "active",
+        },
+      ],
+      payroll_profiles: [
+        {
+          id: "p-mahesh",
+          organization_id: "org-1",
+          employee_id: maheshEmp.id,
+          monthly_salary: 12500,
+          payment_method: "upi",
+          upi_id: "mahesh@upi",
+        },
+      ],
+      holidays,
+      attendance_days: attendanceDays,
+      payroll_runs: [
+        {
+          id: "run-nov-stale-zero",
+          organization_id: "org-1",
+          employee_id: maheshEmp.id,
+          payroll_month: "2026-11",
+          run_version: 1,
+          status: "NEEDS_REVIEW",
+          has_blocking_exceptions: true,
+          net_pay: 0,
+          payable_working_days: 0,
+          unpaid_days: 22,
+          calculation_breakdown: {
+            divisorMode: "scheduled_working_days",
+            monthlySalary: 12500,
+            netPay: 0,
+            calendar: { scheduledWorkingDays: 23, eligibleWindowStart: "2026-11-03" },
+          },
+        },
+      ],
+    });
+
+    const overview = await buildPayrollMonthOverview({
+      db,
+      organizationId: "org-1",
+      monthKey: "2026-11",
+    });
+
+    const row = overview.rows.find((r) => r.employeeId === maheshEmp.id);
+    expect(row).toMatchObject({
+      status: "Draft",
+      primaryIssue: "Ready",
+      issueCount: 0,
+      payableDays: 22,
+      scheduledDays: 23,
+      eligibleDays: 22,
+      netPay: 11957,
+      needsReview: false,
+    });
+  });
 });
