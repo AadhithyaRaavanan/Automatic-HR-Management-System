@@ -40,6 +40,8 @@ import {
   XCircle,
   Ban,
   Search,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -109,6 +111,7 @@ function HRLeaveWorkspace() {
     "queue" | "summary" | "history" | "ledger" | "late_arrivals"
   >("queue");
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [ledgerExpanded, setLedgerExpanded] = React.useState(true);
 
   // Modals
   const [assignOpen, setAssignOpen] = React.useState(false);
@@ -640,7 +643,12 @@ function HRLeaveWorkspace() {
         {/* TAB 4: Auditable Balance Ledger */}
         {activeTab === "ledger" && (
           <div className="bg-card border border-border-light rounded-2xl overflow-hidden shadow-sm">
-            <div className="p-4 border-b border-border-light/60 flex items-center justify-between">
+            <div
+              className={cn(
+                "p-4 flex items-center justify-between gap-2",
+                ledgerExpanded && "border-b border-border-light/60"
+              )}
+            >
               <div>
                 <h3 className="text-xs font-extrabold text-text-primary">
                   Immutable Organization Leave Ledger
@@ -649,12 +657,34 @@ function HRLeaveWorkspace() {
                   Append-only record of monthly accruals, HR adjustments, approved deductions, and cancellation reversals.
                 </p>
               </div>
-              <span className="text-xs text-text-tertiary font-medium">
-                {ledgerEntries.length} Entries
-              </span>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <span className="text-xs text-text-tertiary font-medium">
+                  {ledgerEntries.length} {ledgerEntries.length === 1 ? "Entry" : "Entries"}
+                </span>
+                <button
+                  type="button"
+                  aria-expanded={ledgerExpanded}
+                  aria-controls="hr-auditable-balance-ledger-body"
+                  onClick={() => setLedgerExpanded((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-card/60 border border-border-light/80 text-[11px] font-medium text-text-secondary hover:text-text-primary hover:bg-card-subtle transition-colors cursor-pointer"
+                >
+                  {ledgerExpanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      Collapse
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      Expand
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
+            {ledgerExpanded && (
+              <div id="hr-auditable-balance-ledger-body" className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="border-b border-border-light/60 bg-card-subtle text-[11px] font-bold text-text-tertiary uppercase tracking-wider">
                     <th className="py-3 px-4">Recorded At</th>
@@ -717,6 +747,7 @@ function HRLeaveWorkspace() {
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         )}
 
