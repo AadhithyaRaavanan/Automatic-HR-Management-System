@@ -55,6 +55,7 @@ export async function POST(request: NextRequest) {
       revalidatePath("/ems/employees");
       revalidatePath("/employees");
       revalidatePath("/admin/users");
+      revalidatePath("/payroll");
     } catch {
       // Skip cache revalidation when invoked outside an active Next.js static generation store
     }
