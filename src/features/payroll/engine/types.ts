@@ -43,6 +43,7 @@ export interface PayrollEmployeeInput {
   exit_date?: string | null;
   status?: string;
   timezone?: string | null;
+  expected_office_days?: number[] | null;
 }
 
 export interface PayrollEarningsComponent {

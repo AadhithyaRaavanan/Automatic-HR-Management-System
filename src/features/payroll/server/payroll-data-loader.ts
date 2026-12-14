@@ -604,14 +604,26 @@ export async function loadEmployeePayrollInput(params: {
     holRes,
     dayOffRes,
   ] = await Promise.all([
-    Promise.resolve().then(() =>
-      db
+    Promise.resolve().then(async () => {
+      const ext = await db
         .from("employees")
-        .select("id, full_name, email, joined_on, status, timezone")
+        .select("id, full_name, email, joined_on, status, timezone, expected_office_days")
         .eq("id", employeeId)
         .eq("organization_id", organizationId)
-        .maybeSingle()
-    ),
+        .maybeSingle();
+      if (
+        ext?.error &&
+        /column .* does not exist|schema cache/i.test(String(ext.error.message || ""))
+      ) {
+        return db
+          .from("employees")
+          .select("id, full_name, email, joined_on, status, timezone")
+          .eq("id", employeeId)
+          .eq("organization_id", organizationId)
+          .maybeSingle();
+      }
+      return ext;
+    }),
     loadActivePayrollPolicy(db, organizationId),
     Promise.resolve().then(() =>
       db
@@ -716,6 +728,9 @@ export async function loadEmployeePayrollInput(params: {
     joined_on: resolveEmployeeJoinedOn(empRow, onbRow, profRowInitial),
     status: empRow.status,
     timezone: empRow.timezone,
+    expected_office_days: Array.isArray(empRow.expected_office_days)
+      ? empRow.expected_office_days
+      : null,
   };
 
   let salaryProfile: PayrollSalaryProfileInput | null = null;
@@ -1237,7 +1252,18 @@ export async function buildPayrollMonthOverview(params: {
               expectedMonthCal.scheduledWorkingDays ||
             (emp.joinedOn > expectedMonthCal.monthStart &&
               persistedBd?.calendar?.eligibleWindowStart !== emp.joinedOn));
-        const isDraftStale = isDraftSalaryStale || isDraftPolicyOrWindowStale;
+        const isDraftZeroOrMissingSalStale =
+          !isFinalizedRun &&
+          emp.profile.monthlySalary > 0 &&
+          (Number(persistedRun?.net_pay ?? 0) <= 0 ||
+            Boolean(
+              Array.isArray(persistedBd?.exceptions) &&
+                persistedBd.exceptions.some((e: any) => e?.code === "MISSING_SALARY_PROFILE")
+            ));
+        const isDraftStale =
+          isDraftSalaryStale ||
+          isDraftPolicyOrWindowStale ||
+          isDraftZeroOrMissingSalStale;
 
         if (persistedBd && !isDraftStale) {
           return summarizePayrollOverviewRow({

@@ -102,10 +102,19 @@ export function resolvePayrollMonthCalendar(params: {
   const safeTimezone = isValidTimezone(effectiveTimezone)
     ? effectiveTimezone
     : DEFAULT_PAYROLL_POLICY.timezone;
-  const weeklyOffDays =
+  const baseWeeklyOffDays =
     params.policy?.weeklyOffDays && params.policy.weeklyOffDays.length > 0
       ? params.policy.weeklyOffDays
       : DEFAULT_PAYROLL_POLICY.weeklyOffDays;
+  const empOfficeDays = Array.isArray(params.employee.expected_office_days)
+    ? params.employee.expected_office_days.filter(
+        (d) => Number.isInteger(d) && d >= 0 && d <= 6
+      )
+    : null;
+  const weeklyOffDays =
+    !params.policy?.weeklyOffDays && empOfficeDays && empOfficeDays.length > 0
+      ? [0, 1, 2, 3, 4, 5, 6].filter((d) => !empOfficeDays.includes(d))
+      : baseWeeklyOffDays;
 
   const calendarDays = getDaysInMonth(parsed.year, parsed.month);
   const monthStart = formatIsoDate(parsed.year, parsed.month, 1);

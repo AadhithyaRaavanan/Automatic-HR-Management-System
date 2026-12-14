@@ -322,13 +322,13 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
       attendanceStatus = "unrecorded";
     }
 
-    if (attendanceStatus === "holiday") {
+    if (attendanceStatus === "holiday" || attendanceStatus === "weekend") {
       dailyReconciliations.push({
         date,
         isScheduledWorkingDay: false,
         isPaidNonWorkingDay: true,
         isEligibleDay: true,
-        attendanceStatus: "holiday",
+        attendanceStatus,
         workedFraction: 0,
         paidLeaveFraction: 0,
         unpaidFraction: 0,
@@ -341,7 +341,11 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
           leaveRequestIds: [],
           holidayIds: [],
         },
-        notes: ["Declared holiday from attendance record (excluded from scheduled working days / LOP)"],
+        notes: [
+          attendanceStatus === "holiday"
+            ? "Declared holiday from attendance record (excluded from scheduled working days / LOP)"
+            : "Weekend from attendance record (excluded from scheduled working days / LOP)",
+        ],
       });
       continue;
     }

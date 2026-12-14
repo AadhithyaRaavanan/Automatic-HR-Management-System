@@ -417,4 +417,115 @@ describe("Payroll 7 critical fixes", () => {
     expect(html).toContain("Payable / Sched");
     expect(html).toContain(`Eligible: ${cal.eligibleWorkingDays}d`);
   });
+
+  it("8. Handles Mahesh waran Dec 2026 mixed present, absent, weekend (2026-12-12), and missing (2026-12-14) days without dropping netPay to ₹0", async () => {
+    const maheshEmp = {
+      id: "b3699b5f-6f5c-4a4c-9304-aba4cb505800",
+      full_name: "Mahesh waran",
+      joined_on: "2026-11-02",
+      expected_office_days: [1, 2, 3, 4, 5], // Mon-Fri (Sat 2026-12-12 & Sun 2026-12-06/13 off)
+    };
+
+    const attendanceDays = [
+      // Present Dec 1..4, 7
+      { id: "m1", work_date: "2026-12-01", status: "present", total_minutes: 480 },
+      { id: "m2", work_date: "2026-12-02", status: "present", total_minutes: 480 },
+      { id: "m3", work_date: "2026-12-03", status: "present", total_minutes: 480 },
+      { id: "m4", work_date: "2026-12-04", status: "present", total_minutes: 480 },
+      { id: "m5", work_date: "2026-12-07", status: "present", total_minutes: 480 },
+      // Weekends Dec 5, 6, 12, 13
+      { id: "w1", work_date: "2026-12-05", status: "weekend", total_minutes: 0 },
+      { id: "w2", work_date: "2026-12-06", status: "weekend", total_minutes: 0 },
+      { id: "w3", work_date: "2026-12-12", status: "weekend", total_minutes: 0 },
+      { id: "w4", work_date: "2026-12-13", status: "weekend", total_minutes: 0 },
+      // Absent Dec 8..11 (4 days)
+      { id: "a1", work_date: "2026-12-08", status: "absent", total_minutes: 0 },
+      { id: "a2", work_date: "2026-12-09", status: "absent", total_minutes: 0 },
+      { id: "a3", work_date: "2026-12-10", status: "absent", total_minutes: 0 },
+      { id: "a4", work_date: "2026-12-11", status: "absent", total_minutes: 0 },
+      // 2026-12-14 is unrecorded/missing
+    ];
+
+    const calc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: maheshEmp,
+      salaryProfile: {
+        id: "p-mahesh",
+        employee_id: maheshEmp.id,
+        monthly_salary: 12500,
+      },
+      attendanceDays,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-14",
+    });
+
+    // Saturday 2026-12-12 is a weekend, never flagged as missing attendance or unpaid LOP
+    expect(calc.exceptions.some((e) => e.date === "2026-12-12")).toBe(false);
+    expect(calc.unpaidDays).toBe(4);
+    expect(calc.unresolvedDays).toBe(1);
+    expect(calc.netPay).toBeGreaterThan(0);
+
+    // Even when a stale NEEDS_REVIEW draft with net_pay: 0 exists, buildPayrollMonthOverview recomputes it live
+    const db = createMockOverviewDb({
+      employees: [
+        {
+          id: maheshEmp.id,
+          organization_id: "org-1",
+          full_name: "Mahesh waran",
+          email: "mahesh@zenxea.com",
+          joined_on: "2026-11-02",
+          status: "active",
+          expected_office_days: [1, 2, 3, 4, 5],
+        },
+      ],
+      payroll_profiles: [
+        {
+          id: "p-mahesh",
+          organization_id: "org-1",
+          employee_id: maheshEmp.id,
+          monthly_salary: 12500,
+          payment_method: "upi",
+          upi_id: "mahesh@upi",
+        },
+      ],
+      attendance_days: attendanceDays.map((a) => ({
+        ...a,
+        organization_id: "org-1",
+        employee_id: maheshEmp.id,
+      })),
+      payroll_runs: [
+        {
+          id: "run-stale-zero",
+          organization_id: "org-1",
+          employee_id: maheshEmp.id,
+          payroll_month: "2026-12",
+          run_version: 1,
+          status: "NEEDS_REVIEW",
+          has_blocking_exceptions: true,
+          net_pay: 0,
+          payable_working_days: 0,
+          unpaid_days: 23,
+          calculation_breakdown: {
+            divisorMode: "scheduled_working_days",
+            monthlySalary: 12500,
+            netPay: 0,
+            calendar: { scheduledWorkingDays: 23 },
+          },
+        },
+      ],
+    });
+
+    const overview = await buildPayrollMonthOverview({
+      db,
+      organizationId: "org-1",
+      monthKey: "2026-12",
+    });
+
+    const maheshRow = overview.rows.find((r) => r.employeeId === maheshEmp.id);
+    expect(maheshRow).toBeDefined();
+    expect(maheshRow!.netPay).toBeGreaterThan(0);
+    expect(maheshRow!.unpaidDays).toBe(4);
+  });
 });
