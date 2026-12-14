@@ -178,7 +178,14 @@ export function resolvePayrollMonthCalendar(params: {
       ? params.employee.exit_date
       : monthEnd;
 
-  const eligibleWindowStart = joinedOn > monthStart ? joinedOn : monthStart;
+  // Mid-month proration applies ONLY in the employee's joining month (joined_on inside [monthStart, monthEnd]);
+  // all subsequent months evaluate from monthStart (the 1st of the month).
+  const isJoiningMonth = joinedOn > monthStart && joinedOn <= monthEnd;
+  const eligibleWindowStart = isJoiningMonth
+    ? joinedOn
+    : joinedOn > monthEnd
+    ? joinedOn
+    : monthStart;
   const eligibleWindowEnd = exitDate < monthEnd ? exitDate : monthEnd;
 
   const hasValidWindow =

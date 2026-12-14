@@ -668,4 +668,93 @@ describe("Payroll 7 critical fixes", () => {
       needsReview: false,
     });
   });
+
+  it("11. Applies mid-month proration ONLY in the joining month (2026-11) and evaluates subsequent months (2026-12) from the 1st even if effective_from was edited on 2026-12-14", () => {
+    const holidays = [
+      { id: "h1", date: "2026-11-07", name: "H1", is_active: true, is_paid: true },
+      { id: "h2", date: "2026-11-09", name: "H2", is_active: true, is_paid: true },
+    ];
+    const emp = {
+      id: "emp-prorate-join",
+      full_name: "Mahesh waran",
+      joined_on: "2026-11-03",
+    };
+
+    // a) Joining month (2026-11): prorated from 2026-11-03 (22/23 eligible days = ₹11,957 on ₹12,500)
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: emp,
+      holidays,
+      asOfDate: "2026-12-14",
+    });
+    expect(novCal.eligibleWindowStart).toBe("2026-11-03");
+    expect(novCal.eligibleWorkingDays).toBe(22);
+    expect(novCal.scheduledWorkingDays).toBe(23);
+
+    const novCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: emp,
+      salaryProfile: {
+        id: "p-join",
+        employee_id: emp.id,
+        monthly_salary: 12500,
+        effective_from: "2026-12-14",
+      },
+      attendanceDays: novCal.eligibleWorkingDates.map((d, i) => ({
+        id: `n-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays,
+      asOfDate: "2026-12-14",
+    });
+    expect(novCalc.netPay).toBe(11957);
+
+    // b) Following month (2026-12): evaluated from 2026-12-01 (27 scheduled working days),
+    // even when payroll_profiles.effective_from is 2026-12-14
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: emp,
+      holidays: [],
+      asOfDate: "2026-12-31",
+    });
+    expect(decCal.eligibleWindowStart).toBe("2026-12-01");
+    expect(decCal.scheduledWorkingDays).toBe(27);
+    expect(decCal.eligibleWorkingDays).toBe(27);
+
+    const decCalc = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: emp,
+      salaryProfile: {
+        id: "p-join",
+        employee_id: emp.id,
+        monthly_salary: 12500,
+        effective_from: "2026-12-14",
+      },
+      attendanceDays: decCal.scheduledWorkingDates.map((d, i) => ({
+        id: `d-${i}`,
+        work_date: d,
+        status: "present",
+        total_minutes: 480,
+      })),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-31",
+    });
+    expect(decCalc.calendar.eligibleWindowStart).toBe("2026-12-01");
+    expect(decCalc.calendar.eligibleWorkingDays).toBe(27);
+    expect(decCalc.netPay).toBe(12500);
+
+    // resolveEmployeeJoinedOn never falls back to payroll_profiles.effective_from
+    expect(
+      resolveEmployeeJoinedOn(
+        { id: "e-no-join", joined_on: null, created_at: "2026-11-03T09:00:00Z" },
+        null
+      )
+    ).toBe("2026-11-03");
+  });
 });

@@ -180,6 +180,7 @@ export async function PUT(request: NextRequest) {
         ? maskPayoutLinkContact({ email: payoutLinkEmail, phone: payoutLinkPhone })
         : null;
 
+    const monthStartFallback = `${new Date().toISOString().slice(0, 7)}-01`;
     const baseUpsertRow = {
       organization_id: auth.context.organizationId,
       employee_id: employeeId,
@@ -192,6 +193,7 @@ export async function PUT(request: NextRequest) {
       account_number_last4: last4,
       masked_account: accountMasked,
       ifsc_code: ifsc || null,
+      effective_from: existing?.effective_from || monthStartFallback,
       updated_by: auth.context.userId,
       updated_at: new Date().toISOString(),
     };
