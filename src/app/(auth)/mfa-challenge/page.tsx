@@ -13,7 +13,8 @@ import { cn } from "@/lib/utils";
 function MfaChallengeForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectPath = sanitizeRedirectPath(searchParams.get("redirect"), "/");
+  const rawRedirectPath = sanitizeRedirectPath(searchParams.get("redirect"), "/");
+  const redirectPath = rawRedirectPath.startsWith("/mfa-challenge") ? "/" : rawRedirectPath;
 
   const [totpCode, setTotpCode] = React.useState("");
   const [isLoading, setIsLoading] = React.useState(false);
@@ -32,18 +33,31 @@ function MfaChallengeForm() {
   const [demoRecoveryCode, setDemoRecoveryCode] = React.useState<string | null>(null);
 
   const isDemoMode = isDemoModeEnabled();
-  const supabase = createClient();
+  const supabase = React.useMemo(() => createClient(), []);
+  const factorsLoadedRef = React.useRef(false);
 
-  // Load user's enrolled TOTP factor and email
+  // Load user's enrolled TOTP factor and email once on mount
   React.useEffect(() => {
+    if (factorsLoadedRef.current) return;
+    factorsLoadedRef.current = true;
     async function loadFactors() {
       try {
         const { data: userData } = await supabase.auth.getUser();
-        if (userData?.user?.email) {
+        if (!userData?.user) {
+          window.location.replace("/login");
+          return;
+        }
+        if (userData.user.email) {
           setUserEmail(userData.user.email);
           const [local, domain] = userData.user.email.split("@");
           const masked = local.length <= 2 ? `${local[0]}***@${domain}` : `${local.slice(0, 3)}***@${domain}`;
           setMaskedEmail(masked);
+        }
+
+        const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+        if (aalData?.currentLevel === "aal2") {
+          window.location.replace(redirectPath);
+          return;
         }
 
         const { data, error } = await supabase.auth.mfa.listFactors();
@@ -59,14 +73,16 @@ function MfaChallengeForm() {
               await supabase.auth.mfa.unenroll({ factorId: f.id }).catch(() => {});
             }
           }
-          window.location.href = redirectPath || "/";
+          if (aalData?.nextLevel !== "aal2") {
+            window.location.replace(redirectPath);
+          }
         }
       } catch (err: any) {
         toast.error("Failed to load two-factor credentials.");
       }
     }
     loadFactors();
-  }, [supabase, redirectPath, router]);
+  }, [supabase, redirectPath]);
 
   const handleVerifyTotp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,8 +110,16 @@ function MfaChallengeForm() {
         return;
       }
 
+      if ((data as any)?.access_token && (data as any)?.refresh_token) {
+        await supabase.auth.setSession({
+          access_token: (data as any).access_token,
+          refresh_token: (data as any).refresh_token,
+        }).catch(() => {});
+      }
+      await supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => {});
+
       toast.success("Two-Factor Authentication verified successfully!");
-      window.location.href = redirectPath;
+      window.location.replace(redirectPath);
     } catch {
       toast.error("Verification failed. Please try again.");
     } finally {
@@ -122,19 +146,26 @@ function MfaChallengeForm() {
 
       if (data.bypassed) {
         toast.success("Two-Factor Authentication verified successfully!");
-        window.location.href = redirectPath;
+        window.location.replace(redirectPath);
         return;
       }
 
       if (data.code) {
         setTotpCode(data.code);
-        const { error } = await supabase.auth.mfa.challengeAndVerify({
+        const { data: verifyData, error } = await supabase.auth.mfa.challengeAndVerify({
           factorId,
           code: data.code,
         });
         if (error) throw error;
+        if ((verifyData as any)?.access_token && (verifyData as any)?.refresh_token) {
+          await supabase.auth.setSession({
+            access_token: (verifyData as any).access_token,
+            refresh_token: (verifyData as any).refresh_token,
+          }).catch(() => {});
+        }
+        await supabase.auth.mfa.getAuthenticatorAssuranceLevel().catch(() => {});
         toast.success("Two-Factor Authentication verified successfully!");
-        window.location.href = redirectPath;
+        window.location.replace(redirectPath);
         return;
       }
 

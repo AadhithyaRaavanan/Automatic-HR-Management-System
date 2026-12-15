@@ -16,10 +16,17 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Modal } from "@/components/ui/modal";
+import {
+  PayrollStatusBadge,
+  PayrollStatusLegend,
+  normalizeUnifiedPayrollStatus,
+  type UnifiedPayrollStatus,
+} from "@/features/payroll/components/payroll-status-badge";
 import {
   PayrollRunStatus,
   PostPaymentRevisionDelta,
@@ -56,10 +63,15 @@ interface PayrollRunsTabProps {
   userRole?: string | null;
   onNavigateToProfile?: () => void;
   initialMonthKey?: string;
+  onMonthKeyChange?: (monthKey: string) => void;
   initialLiveCalculation?: PayrollCalculationResult | null;
   initialRun?: PersistedPayrollRunRow | null;
   initialOverviewRows?: PayrollMonthOverviewRow[];
   initialInnerTab?: "summary" | "leave" | "notifications" | "audit";
+  onInnerTabChange?: (tab: "summary" | "leave" | "notifications" | "audit") => void;
+  initialDrawerOpen?: boolean;
+  drawerOpen?: boolean;
+  onDrawerOpenChange?: (open: boolean) => void;
   initialRevisions?: PayrollRevisionSummaryItem[];
 }
 
@@ -125,25 +137,88 @@ export function PayrollRunsTab({
   userRole,
   onNavigateToProfile,
   initialMonthKey = "2026-11",
+  onMonthKeyChange,
   initialLiveCalculation = null,
   initialRun = null,
   initialOverviewRows,
   initialInnerTab = "summary",
+  onInnerTabChange,
+  initialDrawerOpen,
+  drawerOpen: controlledDrawerOpen,
+  onDrawerOpenChange,
   initialRevisions = [],
 }: PayrollRunsTabProps) {
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>(initialMonthKey);
+  React.useEffect(() => {
+    setSelectedMonthKey(initialMonthKey);
+  }, [initialMonthKey]);
+
+  const handleMonthChange = React.useCallback(
+    (nextMonth: string) => {
+      setSelectedMonthKey(nextMonth);
+      onMonthKeyChange?.(nextMonth);
+    },
+    [onMonthKeyChange]
+  );
+
   const [innerTab, setInnerTab] = React.useState<"summary" | "leave" | "notifications" | "audit">(
     initialInnerTab
   );
+  React.useEffect(() => {
+    setInnerTab(initialInnerTab);
+  }, [initialInnerTab]);
+
+  const handleInnerTabChange = React.useCallback(
+    (nextTab: "summary" | "leave" | "notifications" | "audit") => {
+      setInnerTab(nextTab);
+      onInnerTabChange?.(nextTab);
+    },
+    [onInnerTabChange]
+  );
+
+  const [internalDrawerOpen, setInternalDrawerOpen] = React.useState<boolean>(() =>
+    Boolean(
+      initialDrawerOpen ??
+        (initialLiveCalculation || initialRun || initialInnerTab !== "summary")
+    )
+  );
+  const isDrawerOpen =
+    controlledDrawerOpen !== undefined ? controlledDrawerOpen : internalDrawerOpen;
+  const setDrawerOpen = React.useCallback(
+    (open: boolean) => {
+      if (controlledDrawerOpen === undefined) {
+        setInternalDrawerOpen(open);
+      }
+      onDrawerOpenChange?.(open);
+    },
+    [controlledDrawerOpen, onDrawerOpenChange]
+  );
+
+  React.useEffect(() => {
+    if (!isDrawerOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDrawerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isDrawerOpen, setDrawerOpen]);
+
   const [leaveTableExpanded, setLeaveTableExpanded] = React.useState(false);
   const isAdminOrHr = canManagePayroll(userRole);
   const [loading, setLoading] = React.useState(!initialLiveCalculation);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
+  const [recalculatingEmployeeId, setRecalculatingEmployeeId] = React.useState<string | null>(null);
   const [overviewRows, setOverviewRows] = React.useState<PayrollMonthOverviewRow[]>(
     initialOverviewRows || []
   );
   const [overviewLoading, setOverviewLoading] = React.useState(false);
+  const [overviewError, setOverviewError] = React.useState<string | null>(null);
   const [needsReviewOnly, setNeedsReviewOnly] = React.useState(false);
+  const [statusFilter, setStatusFilter] = React.useState<UnifiedPayrollStatus | null>(null);
+  const [selectedRowIds, setSelectedRowIds] = React.useState<Set<string>>(() => new Set());
+  const [bulkApproveConfirmOpen, setBulkApproveConfirmOpen] = React.useState(false);
   const [compareRevisionId, setCompareRevisionId] = React.useState<string>("");
 
   const [run, setRun] = React.useState<PersistedPayrollRunRow | null>(initialRun);
@@ -273,6 +348,7 @@ export function PayrollRunsTab({
   const fetchOverview = React.useCallback(async () => {
     if (!isAdminOrHr) return;
     setOverviewLoading(true);
+    setOverviewError(null);
     try {
       const headers: Record<string, string> = {};
       if (organizationId) headers["x-organization-id"] = organizationId;
@@ -285,11 +361,15 @@ export function PayrollRunsTab({
         }
       );
       const data = await res.json().catch(() => null);
-      if (res.ok && Array.isArray(data?.overview)) {
+      if (!res.ok) {
+        setOverviewError(data?.error || "Failed to load month payroll overview.");
+        return;
+      }
+      if (Array.isArray(data?.overview)) {
         setOverviewRows(data.overview);
       }
     } catch {
-      // keep existing overview rows if network fails
+      setOverviewError("Network error while loading month payroll overview.");
     } finally {
       setOverviewLoading(false);
     }
@@ -398,6 +478,7 @@ export function PayrollRunsTab({
         maskedPaymentDestination: data.maskedPaymentDestination ?? maskedDest,
       });
       toast.success(`Saved ${monthLabel} draft for ${employee.fullName}.`);
+      await fetchOverview();
     } catch {
       toast.error("Network error during payroll calculation.");
     } finally {
@@ -439,6 +520,142 @@ export function PayrollRunsTab({
       await fetchRunState({ forceFresh: true });
     } catch {
       toast.error("Network error during batch calculation.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRecalculateEmployee = async (targetEmployeeId: string) => {
+    setRecalculatingEmployeeId(targetEmployeeId);
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      const res = await fetch("/api/payroll/runs", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify({
+          action: "calculate",
+          employeeId: targetEmployeeId,
+          monthKey: selectedMonthKey,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(data?.error || "Failed to recalculate payroll.");
+        return;
+      }
+      runCacheRef.current.clear();
+      await fetchOverview();
+      if (targetEmployeeId === employee.employeeId) {
+        await fetchRunState({ forceFresh: true });
+      }
+      toast.success(`Recalculated ${monthLabel} payroll.`);
+    } catch {
+      toast.error("Network error during recalculation.");
+    } finally {
+      setRecalculatingEmployeeId(null);
+    }
+  };
+
+  const handleBulkRecalculate = async () => {
+    const targetIds = Array.from(selectedRowIds);
+    if (targetIds.length === 0) {
+      await handleBatchCalculate();
+      return;
+    }
+    setBusyAction("bulk-recalculate");
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      let okCount = 0;
+      for (const empId of targetIds) {
+        const res = await fetch("/api/payroll/runs", {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: JSON.stringify({
+            action: "calculate",
+            employeeId: empId,
+            monthKey: selectedMonthKey,
+          }),
+        });
+        if (res.ok) okCount++;
+      }
+      runCacheRef.current.clear();
+      await fetchOverview();
+      await fetchRunState({ forceFresh: true });
+      setSelectedRowIds(new Set());
+      toast.success(`Recalculated ${okCount} of ${targetIds.length} selected employee(s).`);
+    } catch {
+      toast.error("Network error during bulk recalculation.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBulkApproveReady = async () => {
+    const readyCandidates = overviewRows.filter(
+      (r) =>
+        normalizeUnifiedPayrollStatus(r.status) === "Ready" &&
+        !r.needsReview &&
+        r.netPay > 0 &&
+        (selectedRowIds.size === 0 || selectedRowIds.has(r.employeeId))
+    );
+    if (readyCandidates.length === 0) {
+      setBulkApproveConfirmOpen(false);
+      return;
+    }
+    setBusyAction("bulk-approve");
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      let approvedCount = 0;
+      let skippedCount = 0;
+      for (const row of readyCandidates) {
+        const calcRes = await fetch("/api/payroll/runs", {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: JSON.stringify({
+            action: "calculate",
+            employeeId: row.employeeId,
+            monthKey: selectedMonthKey,
+          }),
+        });
+        const calcData = await calcRes.json().catch(() => null);
+        const runId = calcData?.run?.id;
+        if (!calcRes.ok || !runId) {
+          skippedCount++;
+          continue;
+        }
+        const appRes = await fetch("/api/payroll/runs", {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+          body: JSON.stringify({
+            action: "approve",
+            runId,
+            employeeId: row.employeeId,
+            monthKey: selectedMonthKey,
+          }),
+        });
+        if (appRes.ok) {
+          approvedCount++;
+        } else {
+          skippedCount++;
+        }
+      }
+      runCacheRef.current.clear();
+      await fetchOverview();
+      await fetchRunState({ forceFresh: true });
+      setSelectedRowIds(new Set());
+      setBulkApproveConfirmOpen(false);
+      toast.success(
+        `Approved ${approvedCount} Ready payroll run(s)${skippedCount > 0 ? ` (${skippedCount} skipped)` : ""}.`
+      );
+    } catch {
+      toast.error("Network error during bulk approval.");
     } finally {
       setBusyAction(null);
     }
@@ -710,10 +927,116 @@ export function PayrollRunsTab({
     [overviewRows]
   );
 
-  const visibleOverviewRows = React.useMemo(
-    () => (needsReviewOnly ? overviewRows.filter((r) => r.needsReview) : overviewRows),
-    [needsReviewOnly, overviewRows]
-  );
+  const visibleOverviewRows = React.useMemo(() => {
+    return overviewRows.filter((r) => {
+      if (needsReviewOnly && !r.needsReview) return false;
+      if (statusFilter) {
+        const normalized = normalizeUnifiedPayrollStatus(r.status);
+        const mapped = normalized === "Preview" ? "Draft" : normalized;
+        if (mapped !== statusFilter) return false;
+      }
+      return true;
+    });
+  }, [needsReviewOnly, statusFilter, overviewRows]);
+
+  const overviewSummary = React.useMemo(() => {
+    const counts = {
+      Ready: 0,
+      Blocked: 0,
+      Approved: 0,
+      Published: 0,
+      Paid: 0,
+      Draft: 0,
+      Stale: 0,
+      Preview: 0,
+    };
+    let totalNetPay = 0;
+    for (const row of overviewRows) {
+      const normalized = normalizeUnifiedPayrollStatus(row.status);
+      counts[normalized] = (counts[normalized] || 0) + 1;
+      totalNetPay += Number(row.netPay || 0);
+    }
+    const readyRows = overviewRows.filter(
+      (r) =>
+        normalizeUnifiedPayrollStatus(r.status) === "Ready" &&
+        !r.needsReview &&
+        r.netPay > 0
+    );
+    const selectedReadyRows =
+      selectedRowIds.size > 0
+        ? readyRows.filter((r) => selectedRowIds.has(r.employeeId))
+        : readyRows;
+    return {
+      counts,
+      totalNetPay,
+      readyRows,
+      selectedReadyRows,
+    };
+  }, [overviewRows, selectedRowIds]);
+
+  const toggleRowSelected = (empId: string) => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(empId)) next.delete(empId);
+      else next.add(empId);
+      return next;
+    });
+  };
+
+  const toggleAllVisibleSelected = () => {
+    const allSelected =
+      visibleOverviewRows.length > 0 &&
+      visibleOverviewRows.every((r) => selectedRowIds.has(r.employeeId));
+    if (allSelected) {
+      setSelectedRowIds(new Set());
+    } else {
+      setSelectedRowIds(new Set(visibleOverviewRows.map((r) => r.employeeId)));
+    }
+  };
+
+  const getOverviewActionableProblem = (row: PayrollMonthOverviewRow) => {
+    const normalized = normalizeUnifiedPayrollStatus(row.status);
+    const issue = row.primaryIssue || "";
+    const hasProblem = normalized === "Blocked" || row.needsReview || row.issueCount > 0;
+    if (!hasProblem) {
+      return {
+        hasProblem: false,
+        explanation: issue && issue !== "Ready" ? issue : "All checks passed",
+        actionType: null as "salary" | "attendance" | "recalculate" | null,
+        actionLabel: null as string | null,
+      };
+    }
+    if (/salary|profile/i.test(issue)) {
+      return {
+        hasProblem: true,
+        explanation: `${issue} — No active monthly salary configured.`,
+        actionType: "salary" as const,
+        actionLabel: "Set Salary",
+      };
+    }
+    if (/zero net pay/i.test(issue)) {
+      return {
+        hasProblem: true,
+        explanation: "Net pay is ₹0 despite active salary — verify attendance/LOP.",
+        actionType: "recalculate" as const,
+        actionLabel: "Recalculate",
+      };
+    }
+    if (/attendance|missing|unresolved/i.test(issue)) {
+      return {
+        hasProblem: true,
+        explanation: `${issue} — review attendance before approval.`,
+        actionType: "attendance" as const,
+        actionLabel: "Review Attendance",
+      };
+    }
+    return {
+      hasProblem: true,
+      explanation: issue || "Review required before approval.",
+      actionType: "recalculate" as const,
+      actionLabel: "Recalculate",
+    };
+  };
 
   const scheduleDisplay = getPayrollScheduleDisplay({
     status: currentStatus,
@@ -773,129 +1096,606 @@ export function PayrollRunsTab({
     groupedExceptions.length > 0 ||
     zeroNetPayBlocked;
 
+  const drawerTabs = React.useMemo(
+    () =>
+      [
+        { key: "summary", label: "Summary" },
+        { key: "leave", label: "Leave" },
+        ...(isPayslipPublished ? [{ key: "notifications" as const, label: "Notifications" }] : []),
+        { key: "audit", label: "Audit" },
+      ] as Array<{ key: "summary" | "leave" | "notifications" | "audit"; label: string }>,
+    [isPayslipPublished]
+  );
+
+  const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = drawerTabs.findIndex((t) => t.key === innerTab);
+    if (idx === -1) return;
+    let nextIdx: number | null = null;
+    if (e.key === "ArrowRight") nextIdx = (idx + 1) % drawerTabs.length;
+    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + drawerTabs.length) % drawerTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = drawerTabs.length - 1;
+    if (nextIdx !== null) {
+      e.preventDefault();
+      const nextTab = drawerTabs[nextIdx];
+      handleInnerTabChange(nextTab.key);
+      const targetBtn = document.getElementById(`payroll-tab-${nextTab.key}`);
+      targetBtn?.focus();
+    }
+  };
+
+  const renderOverviewProblemCell = (row: PayrollMonthOverviewRow) => {
+    const problem = getOverviewActionableProblem(row);
+    const isRowRecalculating = recalculatingEmployeeId === row.employeeId;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] text-text-secondary">
+          {problem.explanation}
+          {row.issueCount > 1 ? ` (+${row.issueCount - 1})` : ""}
+        </span>
+        {problem.actionType === "salary" && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectEmployee?.(row.employeeId);
+              onNavigateToProfile?.();
+            }}
+            className="px-2 py-0.5 rounded-md bg-brand-purple/10 text-brand-purple hover:bg-brand-purple/20 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+          >
+            {problem.actionLabel}
+          </button>
+        )}
+        {problem.actionType === "recalculate" && (
+          <button
+            type="button"
+            disabled={isRowRecalculating || busyAction !== null}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleRecalculateEmployee(row.employeeId);
+            }}
+            className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 hover:bg-amber-200 text-[10px] font-bold cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            {isRowRecalculating ? "Recalculating…" : problem.actionLabel}
+          </button>
+        )}
+        {problem.actionType === "attendance" && (
+          <Link
+            href={`/attendance?employeeId=${encodeURIComponent(row.employeeId)}`}
+            onClick={(e) => e.stopPropagation()}
+            className="px-2 py-0.5 rounded-md bg-sky-50 text-sky-800 border border-sky-200 hover:bg-sky-100 text-[10px] font-bold whitespace-nowrap"
+          >
+            {problem.actionLabel}
+          </Link>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="space-y-3">
-      {/* Main Period Calculation & Lifecycle Card */}
-      <div className="rounded-2xl bg-card border border-border-light shadow-sm overflow-hidden flex flex-col">
-        {/* Compact Header with Merged Employee Selector, Period Selector & Primary Actions */}
-        <div className="px-4 py-3.5 sm:px-5 border-b border-border-light flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm sm:text-base font-extrabold text-text-primary">
-                Period Calculation
-              </h2>
-              {(() => {
-                const combinedStatusLabel =
-                  currentStatus === "PAID"
-                    ? "Paid"
-                    : isPayslipPublished
-                    ? "Published"
-                    : currentStatus === "APPROVED"
-                    ? "Approved"
-                    : isMonthNotClosed
-                    ? isBlocked
-                      ? "Preview · Blocked"
-                      : "Preview · Ready"
-                    : isBlocked
-                    ? "Draft · Blocked"
-                    : "Draft · Ready";
-                const combinedBadgeStyle =
-                  currentStatus === "PAID" || isPayslipPublished
-                    ? LIFECYCLE_BADGE_STYLES[currentStatus]
-                    : isBlocked
-                    ? "bg-amber-50 text-amber-800 border-amber-200"
-                    : isMonthNotClosed
-                    ? "bg-amber-50/80 text-amber-800 border-amber-200"
-                    : LIFECYCLE_BADGE_STYLES[currentStatus];
-                return (
-                  <span
-                    title={
-                      isMonthNotClosed
-                        ? `Provisional preview, approval locked until the month closes (as of ${formatPayrollDate(effectiveAsOfDate)})`
-                        : undefined
-                    }
-                    className={cn(
-                      "px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wide border",
-                      combinedBadgeStyle
-                    )}
-                  >
-                    {combinedStatusLabel}
+    <div className="space-y-4">
+      {/* Overview-First Primary Landing View */}
+      {isAdminOrHr && (
+        <div className="space-y-3">
+          <div className="rounded-2xl bg-card border border-border-light shadow-sm overflow-hidden">
+            <div className="px-4 py-3.5 sm:px-5 border-b border-border-light flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-extrabold text-text-primary">
+                  Month Overview — {monthLabel}
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-card-subtle text-text-secondary border border-border-light tabular-nums">
+                  {needsReviewOnly || statusFilter
+                    ? `${visibleOverviewRows.length} of ${overviewRows.length} employees`
+                    : `${overviewRows.length} employees`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <PayrollPeriodSelector
+                  value={selectedMonthKey}
+                  onChange={handleMonthChange}
+                  monthId="payroll-overview-month"
+                  yearId="payroll-overview-year"
+                />
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={needsReviewOnly}
+                  aria-pressed={needsReviewOnly}
+                  aria-label="Filter employees needing review"
+                  onClick={() => setNeedsReviewOnly((prev) => !prev)}
+                  className={cn(
+                    "px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all cursor-pointer inline-flex items-center gap-1.5 tabular-nums",
+                    needsReviewOnly
+                      ? "bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300/60 shadow-xs"
+                      : "bg-card-subtle text-text-secondary border-border-light hover:text-text-primary hover:border-amber-300"
+                  )}
+                >
+                  <span>
+                    {needsReviewOnly
+                      ? `Needs review (${needsReviewCount}) · Filtered`
+                      : `Needs review (${needsReviewCount})`}
                   </span>
-                );
-              })()}
+                </button>
+                {needsReviewOnly && (
+                  <button
+                    type="button"
+                    onClick={() => setNeedsReviewOnly(false)}
+                    className="px-2.5 py-1.5 rounded-full text-[11px] font-semibold bg-card-subtle text-text-secondary border border-border-light hover:text-text-primary transition-colors cursor-pointer"
+                  >
+                    Show all ({overviewRows.length})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleBatchCalculate}
+                  disabled={busyAction !== null}
+                  className="px-3 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                >
+                  {busyAction === "batch" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                  ) : (
+                    <Layers className="w-3.5 h-3.5 text-blue-600" />
+                  )}
+                  <span>Batch Calculate</span>
+                </button>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {employees && employees.length > 0 && onSelectEmployee && (
-              <select
-                aria-label="Select employee for period calculation"
-                value={selectedEmployeeId || employee.employeeId}
-                onChange={(e) => onSelectEmployee(e.target.value)}
-                className="max-w-[230px] px-2.5 py-1.5 rounded-xl bg-card-subtle border border-border-light text-xs font-bold text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-purple/25"
+            <div className="px-4 py-2 sm:px-5 border-b border-border-light bg-card-subtle/30">
+              <PayrollStatusLegend
+                activeStatus={statusFilter}
+                onSelectStatus={setStatusFilter}
+              />
+            </div>
+
+            {/* Skeleton Loading, Error & Empty States */}
+            {overviewLoading && overviewRows.length === 0 ? (
+              <div aria-busy="true" aria-label="Loading month payroll overview" className="p-4 space-y-2.5">
+                <div className="hidden md:block space-y-2">
+                  {[0, 1, 2, 3, 4].map((idx) => (
+                    <div key={idx} className="h-11 rounded-xl bg-card-subtle animate-pulse" />
+                  ))}
+                </div>
+                <div className="md:hidden space-y-2.5">
+                  {[0, 1, 2].map((idx) => (
+                    <div key={idx} className="h-24 rounded-xl bg-card-subtle animate-pulse" />
+                  ))}
+                </div>
+              </div>
+            ) : overviewError && overviewRows.length === 0 ? (
+              <div
+                role="alert"
+                className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-rose-50/70 text-rose-900 text-xs"
               >
-                {employees.map((emp) => (
-                  <option key={emp.employeeId} value={emp.employeeId}>
-                    {emp.fullName} · {emp.designation || emp.department} ·{" "}
-                    {emp.profile.monthlySalary > 0
-                      ? `${formatInr(emp.profile.monthlySalary)}/mo`
-                      : "No salary"}
-                  </option>
-                ))}
-              </select>
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Unable to load {monthLabel} overview:</strong> {overviewError}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchOverview()}
+                  className="px-3 py-1.5 rounded-lg bg-card border border-rose-200 text-rose-800 font-bold hover:bg-rose-100/50 inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : overviewRows.length === 0 ? (
+              <div className="p-8 text-center space-y-2.5">
+                <p className="text-xs font-semibold text-text-secondary">
+                  No payroll overview rows calculated for {monthLabel} yet.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleBatchCalculate}
+                  disabled={busyAction !== null}
+                  className="px-3.5 py-1.5 rounded-xl bg-brand-purple text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Batch Calculate</span>
+                </button>
+              </div>
+            ) : visibleOverviewRows.length === 0 ? (
+              <div className="p-4 text-xs text-text-secondary flex items-center justify-between gap-2">
+                <span>
+                  {statusFilter
+                    ? `No employees with ${statusFilter} status in ${monthLabel}.`
+                    : `No employees flagged for review in ${monthLabel}.`}
+                </span>
+                {(needsReviewOnly || statusFilter) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNeedsReviewOnly(false);
+                      setStatusFilter(null);
+                    }}
+                    className="text-xs font-bold text-brand-purple hover:underline cursor-pointer"
+                  >
+                    Show all ({overviewRows.length})
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-border-light bg-card-subtle/40 text-[10px] font-bold uppercase text-text-tertiary">
+                        <th className="py-2.5 pl-4 pr-2 w-8">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all employees"
+                            checked={
+                              visibleOverviewRows.length > 0 &&
+                              visibleOverviewRows.every((r) => selectedRowIds.has(r.employeeId))
+                            }
+                            onChange={toggleAllVisibleSelected}
+                            className="rounded border-border-light cursor-pointer"
+                          />
+                        </th>
+                        <th className="py-2.5 px-3">Employee</th>
+                        <th className="py-2.5 px-3">Status</th>
+                        <th className="py-2.5 px-3">Primary Issue</th>
+                        <th
+                          className="py-2.5 px-3 text-right"
+                          title="Payable working days out of scheduled working days in the period"
+                        >
+                          Payable / Sched
+                        </th>
+                        <th className="py-2.5 px-4 text-right">Net Pay</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-light/70">
+                      {visibleOverviewRows.map((row) => {
+                        const isSelected = isDrawerOpen && row.employeeId === employee.employeeId;
+                        const isChecked = selectedRowIds.has(row.employeeId);
+                        return (
+                          <tr
+                            key={row.employeeId}
+                            onClick={() => {
+                              onSelectEmployee?.(row.employeeId);
+                              setDrawerOpen(true);
+                            }}
+                            className={cn(
+                              "cursor-pointer transition-colors hover:bg-card-subtle/60",
+                              isSelected && "bg-brand-purple/5"
+                            )}
+                          >
+                            <td
+                              className="py-2.5 pl-4 pr-2"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                aria-label={`Select ${row.fullName}`}
+                                checked={isChecked}
+                                onChange={() => toggleRowSelected(row.employeeId)}
+                                className="rounded border-border-light cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-text-primary">{row.fullName}</div>
+                              <div className="text-[10px] text-text-secondary">
+                                {row.department} · {row.designation}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <PayrollStatusBadge status={row.status} />
+                            </td>
+                            <td className="py-2.5 px-3">{renderOverviewProblemCell(row)}</td>
+                            <td
+                              className="py-2.5 px-3 text-right tabular-nums text-text-secondary"
+                              title={`${row.payableDays} payable of ${row.scheduledDays} scheduled working days${
+                                row.eligibleDays !== undefined && row.eligibleDays < row.scheduledDays
+                                  ? ` (${row.eligibleDays}d eligible)`
+                                  : ""
+                              }`}
+                            >
+                              <div>
+                                {row.payableDays}/{row.scheduledDays}d
+                              </div>
+                              {row.eligibleDays !== undefined && row.eligibleDays < row.scheduledDays && (
+                                <div className="text-[10px] text-text-tertiary">
+                                  Eligible: {row.eligibleDays}d
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-right tabular-nums font-bold text-text-primary">
+                              {formatInr(row.netPay)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Responsive Mobile Cards (< md) */}
+                <div className="md:hidden divide-y divide-border-light/70">
+                  {visibleOverviewRows.map((row) => {
+                    const isChecked = selectedRowIds.has(row.employeeId);
+                    return (
+                      <div
+                        key={row.employeeId}
+                        onClick={() => {
+                          onSelectEmployee?.(row.employeeId);
+                          setDrawerOpen(true);
+                        }}
+                        className="p-3.5 space-y-2.5 hover:bg-card-subtle/50 cursor-pointer"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${row.fullName}`}
+                              checked={isChecked}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleRowSelected(row.employeeId)}
+                              className="mt-1 rounded border-border-light cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-text-primary truncate">
+                                {row.fullName}
+                              </div>
+                              <div className="text-[10px] text-text-secondary truncate">
+                                {row.department} · {row.designation}
+                              </div>
+                            </div>
+                          </div>
+                          <PayrollStatusBadge status={row.status} />
+                        </div>
+
+                        <div className="flex items-center justify-between text-xs pt-1 border-t border-border-light/50">
+                          <div className="text-text-secondary tabular-nums">
+                            <span className="font-semibold">
+                              {row.payableDays}/{row.scheduledDays}d
+                            </span>
+                            {row.eligibleDays !== undefined && row.eligibleDays < row.scheduledDays && (
+                              <span className="text-[10px] text-text-tertiary ml-1.5">
+                                (Eligible: {row.eligibleDays}d)
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-extrabold text-text-primary tabular-nums">
+                            {formatInr(row.netPay)}
+                          </div>
+                        </div>
+
+                        {(normalizeUnifiedPayrollStatus(row.status) === "Blocked" || row.needsReview) && (
+                          <div className="pt-1">{renderOverviewProblemCell(row)}</div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
-
-            <PayrollPeriodSelector
-              value={selectedMonthKey}
-              onChange={setSelectedMonthKey}
-              monthId="payroll-run-month"
-              yearId="payroll-run-year"
-            />
-
-            <button
-              type="button"
-              onClick={handleBatchCalculate}
-              disabled={busyAction !== null}
-              className="px-3 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
-            >
-              {busyAction === "batch" ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-              ) : (
-                <Layers className="w-3.5 h-3.5 text-blue-600" />
-              )}
-              <span>Batch Calculate</span>
-            </button>
           </div>
-        </div>
 
-        {/* Internal Card Tabs */}
-        <div className="px-4 sm:px-5 pt-2.5 border-b border-border-light flex items-center gap-1.5 bg-card-subtle/40">
-          {(
-            [
-              { key: "summary", label: "Summary" },
-              { key: "leave", label: "Leave" },
-              ...(isPayslipPublished ? [{ key: "notifications" as const, label: "Notifications" }] : []),
-              { key: "audit", label: "Audit" },
-            ] as Array<{ key: "summary" | "leave" | "notifications" | "audit"; label: string }>
-          ).map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setInnerTab(tab.key)}
-              className={cn(
-                "px-3 py-1.5 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer",
-                innerTab === tab.key
-                  ? "border-brand-purple text-brand-purple bg-card"
-                  : "border-transparent text-text-secondary hover:text-text-primary"
-              )}
+          {/* Sticky Bulk-Action Bar */}
+          {overviewRows.length > 0 && (
+            <div
+              role="region"
+              aria-label="Bulk payroll summary and actions"
+              className="sticky bottom-3 z-20 rounded-2xl bg-card/95 backdrop-blur-md border border-border-light shadow-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
             >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+                <div>
+                  <span className="text-[10px] uppercase tracking-wider font-bold text-text-tertiary block">
+                    Total Net Pay
+                  </span>
+                  <span className="text-sm font-extrabold text-text-primary tabular-nums">
+                    {formatInr(overviewSummary.totalNetPay)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                  <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-bold">
+                    Ready: {overviewSummary.counts.Ready}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold">
+                    Blocked: {overviewSummary.counts.Blocked}
+                  </span>
+                  {overviewSummary.counts.Approved > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                      Approved: {overviewSummary.counts.Approved}
+                    </span>
+                  )}
+                  {overviewSummary.counts.Paid > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                      Paid: {overviewSummary.counts.Paid}
+                    </span>
+                  )}
+                </div>
+              </div>
 
-        {/* Card Body */}
-        <div className="p-4 sm:p-5 space-y-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleBulkRecalculate}
+                  disabled={busyAction !== null}
+                  className="px-3 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {busyAction === "bulk-recalculate" || busyAction === "batch" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-brand-purple" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5 text-brand-purple" />
+                  )}
+                  <span>
+                    {selectedRowIds.size > 0
+                      ? `Recalculate Selected (${selectedRowIds.size})`
+                      : "Recalculate Selected"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setBulkApproveConfirmOpen(true)}
+                  disabled={
+                    busyAction !== null ||
+                    overviewSummary.selectedReadyRows.length === 0 ||
+                    isMonthNotClosed
+                  }
+                  title={
+                    isMonthNotClosed
+                      ? `Approval locked until ${monthLabel} closes.`
+                      : overviewSummary.selectedReadyRows.length === 0
+                      ? "No Ready employees to approve (Blocked rows are excluded)."
+                      : `Approve ${overviewSummary.selectedReadyRows.length} Ready run(s)`
+                  }
+                  className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Approve Ready ({overviewSummary.selectedReadyRows.length})</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Slide-Over Detail Drawer (Period Calculation, Leave & Audit) */}
+      {isDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]"
+          onClick={() => setDrawerOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payroll-drawer-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-3xl h-full bg-card border-l border-border-light shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Compact Header with Merged Employee Selector, Period Selector & Close Button */}
+            <div className="px-4 py-3.5 sm:px-5 border-b border-border-light flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    id="payroll-drawer-title"
+                    className="text-sm sm:text-base font-extrabold text-text-primary"
+                  >
+                    Period Calculation
+                  </h2>
+                  {(() => {
+                    const combinedStatusLabel =
+                      currentStatus === "PAID"
+                        ? "Paid"
+                        : isPayslipPublished
+                        ? "Published"
+                        : currentStatus === "APPROVED"
+                        ? "Approved"
+                        : isMonthNotClosed
+                        ? isBlocked
+                          ? "Preview · Blocked"
+                          : "Preview · Ready"
+                        : isBlocked
+                        ? "Draft · Blocked"
+                        : "Draft · Ready";
+                    const unifiedStatusKey =
+                      currentStatus === "PAID"
+                        ? "Paid"
+                        : isPayslipPublished
+                        ? "Published"
+                        : currentStatus === "APPROVED"
+                        ? "Approved"
+                        : effectiveStale
+                        ? "Stale"
+                        : isBlocked
+                        ? "Blocked"
+                        : "Ready";
+                    return (
+                      <PayrollStatusBadge
+                        status={unifiedStatusKey}
+                        label={combinedStatusLabel}
+                        title={
+                          isMonthNotClosed
+                            ? `Provisional preview, approval locked until the month closes (as of ${formatPayrollDate(effectiveAsOfDate)})`
+                            : undefined
+                        }
+                      />
+                    );
+                  })()}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {employees && employees.length > 0 && onSelectEmployee && (
+                  <select
+                    aria-label="Select employee for period calculation"
+                    value={selectedEmployeeId || employee.employeeId}
+                    onChange={(e) => onSelectEmployee(e.target.value)}
+                    className="max-w-[220px] px-2.5 py-1.5 rounded-xl bg-card-subtle border border-border-light text-xs font-bold text-text-primary focus:outline-none focus:ring-2 focus:ring-brand-purple/25"
+                  >
+                    {employees.map((emp) => (
+                      <option key={emp.employeeId} value={emp.employeeId}>
+                        {emp.fullName} · {emp.designation || emp.department} ·{" "}
+                        {emp.profile.monthlySalary > 0
+                          ? `${formatInr(emp.profile.monthlySalary)}/mo`
+                          : "No salary"}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <PayrollPeriodSelector
+                  value={selectedMonthKey}
+                  onChange={handleMonthChange}
+                  monthId="payroll-run-month"
+                  yearId="payroll-run-year"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="Close period calculation drawer"
+                  className="p-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-text-secondary hover:text-text-primary cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Internal Card Tabs */}
+            <div
+              role="tablist"
+              aria-label="Employee payroll details"
+              onKeyDown={handleTabListKeyDown}
+              className="px-4 sm:px-5 pt-2.5 border-b border-border-light flex items-center gap-1.5 bg-card-subtle/40 shrink-0"
+            >
+              {drawerTabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  id={`payroll-tab-${tab.key}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={innerTab === tab.key}
+                  aria-controls={`payroll-tabpanel-${tab.key}`}
+                  onClick={() => handleInnerTabChange(tab.key)}
+                  className={cn(
+                    "px-3 py-1.5 rounded-t-lg text-xs font-bold border-b-2 transition-colors cursor-pointer",
+                    innerTab === tab.key
+                      ? "border-brand-purple text-brand-purple bg-card"
+                      : "border-transparent text-text-secondary hover:text-text-primary"
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Card Body */}
+            <div
+              role="tabpanel"
+              id={`payroll-tabpanel-${innerTab}`}
+              aria-labelledby={`payroll-tab-${innerTab}`}
+              className="p-4 sm:p-5 space-y-3.5 overflow-y-auto flex-1"
+            >
           {/* Scheduled Payout Callout (only shown when an actual payout date or settlement is scheduled) */}
           {activeCalc && scheduleDisplay.showPayoutDate && (
             <div
@@ -1198,6 +1998,7 @@ export function PayrollRunsTab({
                         </div>
                         <button
                           type="button"
+                          aria-expanded={leaveTableExpanded}
                           onClick={() => setLeaveTableExpanded((prev) => !prev)}
                           className="inline-flex items-center gap-1 text-[11px] font-bold text-brand-purple hover:underline cursor-pointer"
                         >
@@ -1686,153 +2487,47 @@ export function PayrollRunsTab({
               )}
           </div>
         </div>
-      </div>
-
-      {/* Month Overview Table + Needs Review Filter */}
-      {isAdminOrHr && (overviewRows.length > 0 || overviewLoading) && (
-        <div className="rounded-2xl bg-card border border-border-light shadow-sm overflow-hidden">
-          <div className="px-4 py-3 sm:px-5 border-b border-border-light flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h3 className="text-xs sm:text-sm font-extrabold text-text-primary">
-                Month Overview — {monthLabel}
-              </h3>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-card-subtle text-text-secondary border border-border-light tabular-nums">
-                {needsReviewOnly
-                  ? `${visibleOverviewRows.length} of ${overviewRows.length} employees`
-                  : `${overviewRows.length} employees`}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={needsReviewOnly}
-                aria-pressed={needsReviewOnly}
-                onClick={() => setNeedsReviewOnly((prev) => !prev)}
-                className={cn(
-                  "px-3 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer inline-flex items-center gap-1.5 tabular-nums",
-                  needsReviewOnly
-                    ? "bg-amber-500 text-white border-amber-600 ring-2 ring-amber-300/60 shadow-xs"
-                    : "bg-card-subtle text-text-secondary border-border-light hover:text-text-primary hover:border-amber-300"
-                )}
-              >
-                <span>
-                  {needsReviewOnly
-                    ? `Needs review (${needsReviewCount}) · Filtered`
-                    : `Needs review (${needsReviewCount})`}
-                </span>
-              </button>
-              {needsReviewOnly && (
-                <button
-                  type="button"
-                  onClick={() => setNeedsReviewOnly(false)}
-                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-card-subtle text-text-secondary border border-border-light hover:text-text-primary transition-colors cursor-pointer"
-                >
-                  Show all ({overviewRows.length})
-                </button>
-              )}
-            </div>
           </div>
-
-          {overviewLoading && overviewRows.length === 0 ? (
-            <div className="p-4 text-xs text-text-secondary">Loading month overview…</div>
-          ) : visibleOverviewRows.length === 0 ? (
-            <div className="p-4 text-xs text-text-secondary flex items-center justify-between gap-2">
-              <span>No employees flagged for review in {monthLabel}.</span>
-              {needsReviewOnly && (
-                <button
-                  type="button"
-                  onClick={() => setNeedsReviewOnly(false)}
-                  className="text-xs font-bold text-brand-purple hover:underline cursor-pointer"
-                >
-                  Show all ({overviewRows.length})
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border-light bg-card-subtle/40 text-[10px] font-bold uppercase text-text-tertiary">
-                    <th className="py-2 px-4">Employee</th>
-                    <th className="py-2 px-3">Status</th>
-                    <th className="py-2 px-3">Primary Issue</th>
-                    <th
-                      className="py-2 px-3 text-right"
-                      title="Payable working days out of scheduled working days in the period"
-                    >
-                      Payable / Sched
-                    </th>
-                    <th className="py-2 px-4 text-right">Net Pay</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-light/70">
-                  {visibleOverviewRows.map((row) => {
-                    const isSelected = row.employeeId === employee.employeeId;
-                    return (
-                      <tr
-                        key={row.employeeId}
-                        onClick={() => onSelectEmployee?.(row.employeeId)}
-                        className={cn(
-                          "cursor-pointer transition-colors hover:bg-card-subtle/60",
-                          isSelected && "bg-brand-purple/5"
-                        )}
-                      >
-                        <td className="py-2 px-4">
-                          <div className="font-bold text-text-primary">{row.fullName}</div>
-                          <div className="text-[10px] text-text-secondary">
-                            {row.department} · {row.designation}
-                          </div>
-                        </td>
-                        <td className="py-2 px-3">
-                          <span
-                            className={cn(
-                              "px-2 py-0.5 rounded-full text-[10px] font-extrabold border",
-                              row.status === "Paid" || row.status === "Published"
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : row.status === "Blocked"
-                                ? "bg-amber-50 text-amber-800 border-amber-200"
-                                : row.status === "Approved"
-                                ? "bg-blue-50 text-blue-700 border-blue-200"
-                                : "bg-card-subtle text-text-secondary border-border-light"
-                            )}
-                          >
-                            {row.status}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-[11px] text-text-secondary">
-                          {row.primaryIssue}
-                          {row.issueCount > 1 ? ` (+${row.issueCount - 1})` : ""}
-                        </td>
-                        <td
-                          className="py-2 px-3 text-right tabular-nums text-text-secondary"
-                          title={`${row.payableDays} payable of ${row.scheduledDays} scheduled working days${
-                            row.eligibleDays !== undefined && row.eligibleDays < row.scheduledDays
-                              ? ` (${row.eligibleDays}d eligible)`
-                              : ""
-                          }`}
-                        >
-                          <div>
-                            {row.payableDays}/{row.scheduledDays}d
-                          </div>
-                          {row.eligibleDays !== undefined && row.eligibleDays < row.scheduledDays && (
-                            <div className="text-[10px] text-text-tertiary">
-                              Eligible: {row.eligibleDays}d
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2 px-4 text-right tabular-nums font-bold text-text-primary">
-                          {formatInr(row.netPay)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
         </div>
       )}
+
+      {/* Bulk Approve Ready Confirmation Modal */}
+      <Modal
+        open={bulkApproveConfirmOpen}
+        onOpenChange={setBulkApproveConfirmOpen}
+        title={`Approve Ready Payroll Runs — ${monthLabel}`}
+        description={`Only ${overviewSummary.selectedReadyRows.length} Ready employee(s) will be approved. ${overviewSummary.counts.Blocked} Blocked employee(s) are automatically excluded.`}
+        className="max-w-md"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 text-blue-950 space-y-1">
+            <p className="font-bold">
+              Confirm approval for {overviewSummary.selectedReadyRows.length} Ready run(s)
+            </p>
+            <p className="text-blue-900/80">
+              Blocked rows ({overviewSummary.counts.Blocked}) are never included in bulk approval.
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setBulkApproveConfirmOpen(false)}
+              className="px-4 py-2 rounded-xl bg-card-subtle border border-border-light text-xs font-bold text-text-primary cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkApproveReady}
+              disabled={busyAction !== null || overviewSummary.selectedReadyRows.length === 0}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {busyAction === "bulk-approve" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Confirm Approve ({overviewSummary.selectedReadyRows.length})</span>
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Auditable Revision Modal */}
       <Modal

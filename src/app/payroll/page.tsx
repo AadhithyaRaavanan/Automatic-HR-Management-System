@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { cn } from "@/lib/utils";
 import { canManagePayroll } from "@/features/payroll/mock-data";
@@ -49,6 +49,8 @@ function findScrollableAncestor(node: HTMLElement | null): HTMLElement | null {
 
 function PayrollWorkspace() {
   const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const { userId, userRole, organizationId, isLoaded } = useAppSession();
   const isAdminOrHr = canManagePayroll(userRole);
   const workspaceRef = React.useRef<HTMLDivElement | null>(null);
@@ -60,7 +62,16 @@ function PayrollWorkspace() {
   } | null>(null);
 
   const tabParam = searchParams.get("tab");
-  const empParam = searchParams.get("employee_id");
+  const empParam = searchParams.get("employee") || searchParams.get("employee_id");
+  const rawMonthParam = searchParams.get("month");
+  const monthParam = /^\d{4}-\d{2}$/.test(rawMonthParam || "") ? rawMonthParam! : "2026-11";
+  const rawDetailTabParam = searchParams.get("detailTab");
+  const detailTabParam: "summary" | "leave" | "notifications" | "audit" =
+    rawDetailTabParam === "leave" ||
+    rawDetailTabParam === "notifications" ||
+    rawDetailTabParam === "audit"
+      ? rawDetailTabParam
+      : "summary";
 
   const [activeTab, setActiveTab] = React.useState<PayrollTab>(() => {
     if (tabParam === "profiles" || tabParam === "runs" || tabParam === "my_payslips") {
@@ -68,6 +79,11 @@ function PayrollWorkspace() {
     }
     return isAdminOrHr ? "runs" : "my_payslips";
   });
+  const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>(monthParam);
+  const [drawerOpen, setDrawerOpen] = React.useState<boolean>(() => Boolean(empParam));
+  const [detailTab, setDetailTab] = React.useState<"summary" | "leave" | "notifications" | "audit">(
+    detailTabParam
+  );
   const didResolveInitialTabRef = React.useRef(false);
 
   const handleTabChange = React.useCallback(
@@ -130,6 +146,47 @@ function PayrollWorkspace() {
       setActiveTab("runs");
     }
   }, [isLoaded, isAdminOrHr, tabParam]);
+
+  // Sync URL query state (?month=YYYY-MM&employee=<id>&tab=...) for back/forward & refresh
+  React.useEffect(() => {
+    if (!isLoaded || !pathname) return;
+    const next = new URLSearchParams(searchParams.toString());
+    next.set("tab", activeTab);
+    if (activeTab === "runs") {
+      next.set("month", selectedMonthKey);
+      if (drawerOpen && selectedEmployeeId) {
+        next.set("employee", selectedEmployeeId);
+        next.delete("employee_id");
+        if (detailTab !== "summary") {
+          next.set("detailTab", detailTab);
+        } else {
+          next.delete("detailTab");
+        }
+      } else {
+        next.delete("employee");
+        next.delete("employee_id");
+        next.delete("detailTab");
+      }
+    } else {
+      next.delete("employee");
+      next.delete("employee_id");
+      next.delete("detailTab");
+    }
+    const nextStr = next.toString();
+    if (nextStr !== searchParams.toString()) {
+      router.replace(`${pathname}?${nextStr}`, { scroll: false });
+    }
+  }, [
+    isLoaded,
+    pathname,
+    router,
+    searchParams,
+    activeTab,
+    selectedMonthKey,
+    drawerOpen,
+    selectedEmployeeId,
+    detailTab,
+  ]);
 
   const loadDirectory = React.useCallback(async () => {
     if (!isLoaded || !isAdminOrHr) return;
@@ -377,11 +434,21 @@ function PayrollWorkspace() {
                   employee={selectedEmployee}
                   employees={employees}
                   selectedEmployeeId={selectedEmployeeId}
-                  onSelectEmployee={setSelectedEmployeeId}
+                  onSelectEmployee={(id) => {
+                    setSelectedEmployeeId(id);
+                    setDrawerOpen(true);
+                  }}
                   organizationId={organizationId}
                   currentUserId={userId}
                   userRole={userRole}
                   onNavigateToProfile={() => handleTabChange("profiles")}
+                  initialMonthKey={selectedMonthKey}
+                  onMonthKeyChange={setSelectedMonthKey}
+                  initialDrawerOpen={drawerOpen}
+                  drawerOpen={drawerOpen}
+                  onDrawerOpenChange={setDrawerOpen}
+                  initialInnerTab={detailTab}
+                  onInnerTabChange={setDetailTab}
                 />
               ) : (
                 <div className="rounded-2xl bg-card border border-border-light shadow-sm p-8 text-center text-xs text-text-secondary">

@@ -119,6 +119,15 @@ export async function POST(request: NextRequest) {
     let response = NextResponse.json({ success: true });
 
     // 4. Supabase Auth Integration
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+    const isHttpsRequest = forwardedProto === "https" || request.nextUrl.protocol === "https:";
+    const normalizeCookieOptions = (options?: any) => ({
+      ...options,
+      path: options?.path ?? "/",
+      sameSite: options?.sameSite ?? "lax",
+      secure: isHttpsRequest ? (options?.secure ?? false) : false,
+    });
+
     const supabase = createServerClient<Database>(
       process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dummy-project.supabase.co",
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "dummy-anon-key",
@@ -130,7 +139,7 @@ export async function POST(request: NextRequest) {
           setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
             cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
             cookiesToSet.forEach(({ name, value, options }) =>
-              response.cookies.set(name, value, options)
+              response.cookies.set(name, value, normalizeCookieOptions(options))
             );
           },
         },
@@ -204,9 +213,12 @@ export async function POST(request: NextRequest) {
         ]);
       }
 
-      const errorMessage = isDemoModeEnabled()
-        ? `Demo Login: ${authError?.message || "Authentication failed. Please verify Supabase URL & keys in Vercel."}`
-        : "Invalid email or password. Please verify your credentials and try again.";
+      const errorMessage =
+        isDemoModeEnabled() && password === "DemoPassword123!"
+          ? `Demo preset credentials did not match this Supabase instance (${authError?.message || "Invalid login credentials"}). Ensure SUPABASE_SERVICE_ROLE_KEY is set in .env.local to auto-provision demo accounts, or sign in with your registered password.`
+          : isDemoModeEnabled()
+          ? `Demo Login: ${authError?.message || "Authentication failed. Please verify Supabase URL & keys."}`
+          : "Invalid email or password. Please verify your credentials and try again.";
 
       return NextResponse.json(
         { error: errorMessage },
@@ -324,12 +336,14 @@ export async function POST(request: NextRequest) {
     const createSuccessResponse = (payload: any) => {
       const res = NextResponse.json(payload);
       response.cookies.getAll().forEach((cookie) => {
-        res.cookies.set(cookie);
+        const { name, value, ...rest } = cookie as any;
+        res.cookies.set(name, value, normalizeCookieOptions(rest));
       });
       if (userRole) {
         res.cookies.set("remotehr_role", userRole, {
           path: "/",
           sameSite: "lax",
+          secure: isHttpsRequest,
           maxAge: 60 * 60 * 24 * 30, // 30 days
         });
       }

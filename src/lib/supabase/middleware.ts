@@ -34,7 +34,7 @@ export async function updateSession(request: NextRequest) {
     pathname.startsWith("/_next") ||
     pathname.startsWith("/api") ||
     pathname === "/favicon.ico" ||
-    /\.(svg|png|jpg|jpeg|gif|webp|woff|woff2|ttf|eot|ico)$/i.test(pathname)
+    /\.(svg|png|jpg|jpeg|gif|webp|woff|woff2|ttf|eot|ico|mp3|wav|ogg)$/i.test(pathname)
   ) {
     return NextResponse.next();
   }
@@ -56,6 +56,9 @@ export async function updateSession(request: NextRequest) {
     },
   });
 
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  const isHttpsRequest = forwardedProto === "https" || request.nextUrl.protocol === "https:";
+
   // Standard @supabase/ssr server client with native chunked cookie assembly
   const supabase = createServerClient<Database>(
     process.env.NEXT_PUBLIC_SUPABASE_URL || "https://dummy-project.supabase.co",
@@ -73,7 +76,12 @@ export async function updateSession(request: NextRequest) {
             },
           });
           cookiesToSet.forEach(({ name, value, options }) =>
-            response.cookies.set(name, value, options)
+            response.cookies.set(name, value, {
+              ...options,
+              path: options?.path ?? "/",
+              sameSite: options?.sameSite ?? "lax",
+              secure: isHttpsRequest ? (options?.secure ?? false) : false,
+            })
           );
         },
       },
@@ -366,12 +374,16 @@ export async function updateSession(request: NextRequest) {
     //   and user has NO verified factor -> /mfa-setup
     if (aal !== "aal2" && !isMfaBypassedForTestUser(userEmail)) {
       let hasEnrolledFactor = false;
+      let effectiveAal = aal;
       try {
         const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
         hasEnrolledFactor = aalData?.nextLevel === "aal2";
+        if (aalData?.currentLevel) {
+          effectiveAal = aalData.currentLevel;
+        }
       } catch {}
 
-      if (hasEnrolledFactor) {
+      if (effectiveAal !== "aal2" && hasEnrolledFactor) {
         if (
           !pathname.startsWith("/mfa-challenge") &&
           !pathname.startsWith("/mfa-setup") &&
