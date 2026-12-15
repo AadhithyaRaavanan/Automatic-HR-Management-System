@@ -309,4 +309,95 @@ describe("Payroll Overview-First UX, Drawer, Unified Statuses & URL Sync", () =>
     expect(screen.getAllByText("Akash Kumar").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("Riya Kumari")).not.toBeInTheDocument();
   });
+
+  it("refreshes Month Overview from Blocked to Ready and enables Approve Ready after inline Recalculate", async () => {
+    const blockedRow: PayrollMonthOverviewRow = {
+      employeeId: "emp-1",
+      fullName: "Riya Kumari",
+      department: "Technology",
+      designation: "Tech Intern",
+      status: "Blocked",
+      issueCount: 1,
+      primaryIssue: "Missing attendance record on scheduled working day 2026-10-15.",
+      payableDays: 24,
+      scheduledDays: 25,
+      netPay: 4800,
+      unresolvedDays: 1,
+      unpaidDays: 0,
+      needsReview: true,
+    };
+
+    const resolvedDraftRow: PayrollMonthOverviewRow = {
+      ...blockedRow,
+      status: "Draft",
+      issueCount: 0,
+      primaryIssue: "Ready",
+      payableDays: 25,
+      scheduledDays: 25,
+      netPay: 5000,
+      unresolvedDays: 0,
+      needsReview: false,
+    };
+
+    let overviewCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/payroll/overview")) {
+          overviewCalls++;
+          return {
+            ok: true,
+            json: async () => ({
+              overview: overviewCalls === 1 ? [blockedRow] : [resolvedDraftRow],
+            }),
+          } as Response;
+        }
+        if (url.includes("/api/payroll/runs") && init?.method === "POST") {
+          return {
+            ok: true,
+            json: async () => ({
+              run: { id: "run-1", status: "DRAFT", net_pay: 5000 },
+              liveCalculation: null,
+            }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          json: async () => ({ run: null, liveCalculation: null, revisions: [], exceptions: [] }),
+        } as Response;
+      })
+    );
+
+    render(
+      <PayrollRunsTab
+        employee={emp1}
+        employees={[emp1]}
+        selectedEmployeeId="emp-1"
+        onSelectEmployee={vi.fn()}
+        userRole="admin"
+        initialMonthKey="2026-10"
+        initialDrawerOpen={false}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Missing attendance record on scheduled working day 2026-10-15/i).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getAllByRole("link", { name: "Review Attendance" }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("button", { name: /Approve Ready \(0\)/i })).toBeDisabled();
+
+    // Click Recalculate Selected in the sticky bulk-action bar (triggers batch calculate & overview refresh)
+    fireEvent.click(screen.getByRole("button", { name: "Recalculate Selected" }));
+
+    await waitFor(() => {
+      const bulkBar = screen.getByRole("region", { name: "Bulk payroll summary and actions" });
+      expect(bulkBar).toHaveTextContent("Ready: 1");
+      expect(bulkBar).toHaveTextContent("Blocked: 0");
+      expect(bulkBar).toHaveTextContent("₹5,000");
+    });
+
+    expect(screen.queryByText(/Missing attendance record on scheduled working day 2026-10-15/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Approve Ready \(1\)/i })).not.toBeDisabled();
+  });
 });

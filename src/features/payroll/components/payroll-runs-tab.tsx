@@ -127,6 +127,13 @@ const LIFECYCLE_STATUS_LABELS: Record<PayrollRunStatus, string> = {
   RECONCILIATION_REQUIRED: "Needs Reconciliation",
 };
 
+function getOverviewDisplayStatus(row: PayrollMonthOverviewRow): UnifiedPayrollStatus {
+  if (row.status === "Draft" && !row.needsReview && row.issueCount === 0 && row.netPay > 0) {
+    return "Ready";
+  }
+  return normalizeUnifiedPayrollStatus(row.status);
+}
+
 export function PayrollRunsTab({
   employee,
   employees,
@@ -597,7 +604,7 @@ export function PayrollRunsTab({
   const handleBulkApproveReady = async () => {
     const readyCandidates = overviewRows.filter(
       (r) =>
-        normalizeUnifiedPayrollStatus(r.status) === "Ready" &&
+        getOverviewDisplayStatus(r) === "Ready" &&
         !r.needsReview &&
         r.netPay > 0 &&
         (selectedRowIds.size === 0 || selectedRowIds.has(r.employeeId))
@@ -706,6 +713,7 @@ export function PayrollRunsTab({
         maskedPaymentDestination: maskedDest,
       });
       toast.success(`Approved ${monthLabel} payroll for ${employee.fullName}.`);
+      await fetchOverview();
     } catch {
       toast.error("Network error while approving payroll.");
     } finally {
@@ -931,8 +939,8 @@ export function PayrollRunsTab({
     return overviewRows.filter((r) => {
       if (needsReviewOnly && !r.needsReview) return false;
       if (statusFilter) {
-        const normalized = normalizeUnifiedPayrollStatus(r.status);
-        const mapped = normalized === "Preview" ? "Draft" : normalized;
+        const displayStatus = getOverviewDisplayStatus(r);
+        const mapped = displayStatus === "Preview" ? "Draft" : displayStatus;
         if (mapped !== statusFilter) return false;
       }
       return true;
@@ -952,13 +960,13 @@ export function PayrollRunsTab({
     };
     let totalNetPay = 0;
     for (const row of overviewRows) {
-      const normalized = normalizeUnifiedPayrollStatus(row.status);
-      counts[normalized] = (counts[normalized] || 0) + 1;
+      const displayStatus = getOverviewDisplayStatus(row);
+      counts[displayStatus] = (counts[displayStatus] || 0) + 1;
       totalNetPay += Number(row.netPay || 0);
     }
     const readyRows = overviewRows.filter(
       (r) =>
-        normalizeUnifiedPayrollStatus(r.status) === "Ready" &&
+        getOverviewDisplayStatus(r) === "Ready" &&
         !r.needsReview &&
         r.netPay > 0
     );
@@ -1386,7 +1394,7 @@ export function PayrollRunsTab({
                               </div>
                             </td>
                             <td className="py-2.5 px-3">
-                              <PayrollStatusBadge status={row.status} />
+                              <PayrollStatusBadge status={getOverviewDisplayStatus(row)} />
                             </td>
                             <td className="py-2.5 px-3">{renderOverviewProblemCell(row)}</td>
                             <td
@@ -1448,7 +1456,7 @@ export function PayrollRunsTab({
                               </div>
                             </div>
                           </div>
-                          <PayrollStatusBadge status={row.status} />
+                          <PayrollStatusBadge status={getOverviewDisplayStatus(row)} />
                         </div>
 
                         <div className="flex items-center justify-between text-xs pt-1 border-t border-border-light/50">

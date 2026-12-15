@@ -442,4 +442,55 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     expect(res.payoutDayOfMonth).toBe(7);
     expect(res.expectedPayoutDate).toBe("2026-12-07");
   });
+
+  it("7. Open-period cutoff (2026-12 as of 2026-12-15) flags only <= asOfDate missing days and clears completely when resolved", () => {
+    const asOfDate = "2026-12-15";
+    const decCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-12",
+      employee: BASE_EMP,
+      holidays: [],
+      asOfDate,
+    });
+    const elapsedDates = decCal.eligibleWorkingDates.filter((d) => d <= asOfDate);
+    // Leave 2026-12-15 unrecorded while all earlier elapsed days are present
+    const earlierDates = elapsedDates.filter((d) => d !== "2026-12-15");
+
+    const withTodayMissing = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: BASE_EMP,
+      salaryProfile: BASE_PROFILE,
+      attendanceDays: makePresentAttendance(earlierDates),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate,
+    });
+
+    const missingDates = withTodayMissing.exceptions
+      .filter((e) => e.code === "MISSING_ATTENDANCE")
+      .map((e) => e.date);
+    expect(missingDates).toEqual(["2026-12-15"]);
+    // Future dates (>= 2026-12-16) must never appear as MISSING_ATTENDANCE
+    expect(missingDates.some((d) => d > asOfDate)).toBe(false);
+
+    // Completed past month (2026-10) with all scheduled working days present has zero blockers
+    const octCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-10",
+      employee: BASE_EMP,
+      holidays: [],
+      asOfDate,
+    });
+    const octResolved = calculateEmployeePayroll({
+      monthKey: "2026-10",
+      employee: BASE_EMP,
+      salaryProfile: BASE_PROFILE,
+      attendanceDays: makePresentAttendance(octCal.eligibleWorkingDates),
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate,
+    });
+    expect(octResolved.hasBlockingExceptions).toBe(false);
+    expect(octResolved.exceptions.filter((e) => e.code === "MISSING_ATTENDANCE")).toHaveLength(0);
+  });
 });
