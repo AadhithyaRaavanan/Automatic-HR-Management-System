@@ -9,6 +9,7 @@ import {
   AttendanceSessionItem,
 } from "../hooks/use-attendance-today";
 import { calculateElapsedSeconds } from "@/lib/date/timezone";
+import { createClient } from "@/lib/supabase/client";
 import {
   DEFAULT_MAX_BREAK_MINUTES,
   computeBreakElapsedMs,
@@ -78,6 +79,60 @@ function parseActiveSessionBreaks(rawNote: string | null) {
 
 export function AttendanceProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
+  const supabase = React.useMemo(() => createClient(), []);
+  const [hasAuthenticatedSession, setHasAuthenticatedSession] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    const evaluateSession = async (session: any) => {
+      if (!session?.access_token) {
+        if (active) setHasAuthenticatedSession(false);
+        return;
+      }
+      const isAuthRoute =
+        typeof window !== "undefined" &&
+        /^\/(login|mfa-challenge|mfa-setup|forgot-password|auth)(\/|$)/.test(
+          window.location.pathname
+        );
+      if (isAuthRoute) {
+        if (active) setHasAuthenticatedSession(false);
+        return;
+      }
+      try {
+        const mfaApi = (supabase.auth as any)?.mfa;
+        if (mfaApi && typeof mfaApi.getAuthenticatorAssuranceLevel === "function") {
+          const { data: aalData } = await mfaApi.getAuthenticatorAssuranceLevel();
+          if (aalData?.nextLevel === "aal2" && aalData?.currentLevel !== "aal2") {
+            if (active) setHasAuthenticatedSession(false);
+            return;
+          }
+        }
+      } catch {}
+      if (active) setHasAuthenticatedSession(true);
+    };
+
+    const authClient = (supabase as any)?.auth;
+    if (authClient && typeof authClient.getSession === "function") {
+      authClient
+        .getSession()
+        .then(({ data: sessionData }: any) => evaluateSession(sessionData?.session))
+        .catch(() => {});
+    }
+
+    const subResult =
+      authClient && typeof authClient.onAuthStateChange === "function"
+        ? authClient.onAuthStateChange((_event: any, session: any) => {
+            void evaluateSession(session);
+          })
+        : null;
+    const subscription = subResult?.data?.subscription;
+
+    return () => {
+      active = false;
+      subscription?.unsubscribe();
+    };
+  }, [supabase]);
+
   const { data, isLoading, refetch } = useAttendanceToday();
   const activeSession = data?.activeSession || null;
   const isCheckedIn = Boolean(activeSession);
@@ -114,7 +169,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
 
   // Hydrate configured organization max break threshold when checked in
   React.useEffect(() => {
-    if (!isCheckedIn) return;
+    if (!isCheckedIn || !hasAuthenticatedSession) return;
     let cancelled = false;
     fetch("/api/attendance/breaks", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
@@ -162,6 +217,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
 
   // Process any stale sessions on initial load / tab focus BEFORE refreshing heartbeat
   React.useEffect(() => {
+    if (!hasAuthenticatedSession) return;
     void syncTimeoutCheck();
     const onFocusOrVisible = () => {
       if (document.visibilityState === "visible") {
@@ -174,12 +230,12 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
       window.removeEventListener("focus", onFocusOrVisible);
       document.removeEventListener("visibilitychange", onFocusOrVisible);
     };
-  }, [syncTimeoutCheck]);
+  }, [hasAuthenticatedSession, syncTimeoutCheck]);
 
   // Send heartbeats every 20s while the Pulse tab is open (even in background tabs or when mouse/keyboard is idle).
   // Only closing the tab for > 1 minute (or exceeding break grace) ends the session.
   React.useEffect(() => {
-    if (!isCheckedIn) return;
+    if (!isCheckedIn || !hasAuthenticatedSession) return;
 
     const sendHeartbeat = async () => {
       try {
@@ -210,6 +266,7 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
 
   // Evaluate shift reminders (2m before start, late beyond grace, 2m before end, 5m after end)
   React.useEffect(() => {
+    if (!hasAuthenticatedSession) return;
     const checkShiftReminders = async () => {
       try {
         const res = await fetch("/api/attendance/shift-reminders", {
@@ -239,11 +296,11 @@ export function AttendanceProvider({ children }: { children: React.ReactNode }) 
     return () => {
       stopReminderInterval();
     };
-  }, [queryClient]);
+  }, [hasAuthenticatedSession, queryClient]);
 
   // Monitor active break against allowed break duration + 15m grace window
   React.useEffect(() => {
-    if (!isOnBreak || !activeBreak?.startTime) {
+    if (!hasAuthenticatedSession || !isOnBreak || !activeBreak?.startTime) {
       return;
     }
 

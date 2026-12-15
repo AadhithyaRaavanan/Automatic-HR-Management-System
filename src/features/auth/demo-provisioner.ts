@@ -78,12 +78,16 @@ export async function ensureDemoAccount(emailInput: string): Promise<boolean> {
     if (newUser?.user?.id) {
       userId = newUser.user.id;
     } else {
-      // User might already exist: find ID and update password
+      // User might already exist: paginate listUsers to find ID and sync demo password/role
       try {
-        const { data: usersData } = await admin.auth.admin.listUsers({ perPage: 100 });
-        const existingUser = usersData?.users?.find(
-          (u) => u.email?.toLowerCase() === account.email.toLowerCase()
-        );
+        let existingUser: any = null;
+        for (let page = 1; page <= 10 && !existingUser; page++) {
+          const { data: usersData } = await admin.auth.admin.listUsers({ page, perPage: 100 });
+          if (!usersData?.users || usersData.users.length === 0) break;
+          existingUser = usersData.users.find(
+            (u) => u.email?.toLowerCase() === account.email.toLowerCase()
+          );
+        }
         if (existingUser) {
           userId = existingUser.id;
           await admin.auth.admin.updateUserById(existingUser.id, {

@@ -46,6 +46,35 @@ function LoginForm() {
 
   const supabase = React.useMemo(() => createClient(), []);
   const hashHandledRef = React.useRef(false);
+  const navFallbackTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (navFallbackTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(navFallbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const navigateAfterLogin = React.useCallback(
+    (targetUrl: string) => {
+      router.push(targetUrl);
+      router.refresh();
+      if (typeof window !== "undefined") {
+        if (navFallbackTimerRef.current !== null) {
+          window.clearTimeout(navFallbackTimerRef.current);
+        }
+        navFallbackTimerRef.current = window.setTimeout(() => {
+          if (window.location.pathname === "/login") {
+            window.location.assign(targetUrl);
+          }
+          setIsAuthenticating(false);
+          setIsLoading(false);
+        }, 1500);
+      }
+    },
+    [router]
+  );
 
   // Surface callback/expiry error & break-timeout banners when redirected back to /login
   const breakTimeoutToastedRef = React.useRef(false);
@@ -169,50 +198,24 @@ function LoginForm() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.status === 429) {
-        if (isDemoMode) {
-          const role =
-            loginEmail.includes("admin") ? "admin" :
-            loginEmail.includes("hr") ? "hr" :
-            loginEmail.includes("manager") ? "manager" : "employee";
-          if (typeof window !== "undefined") {
-            try {
-              localStorage.setItem("remotehr_cached_role", role);
-              document.cookie = `remotehr_role=${role}; path=/; max-age=2592000; SameSite=Lax`;
-            } catch {}
-          }
-          toast.success(`Signed in as ${role.toUpperCase()} (Development Mode)!`);
-          router.push(redirectPath);
-          router.refresh();
-          return;
-        }
-        setLockoutMessage(data.error || "Too many failed attempts. Login locked for 15 minutes.");
-        toast.error(data.error || "Account locked due to multiple failed attempts.");
+        const msg = data.error || "Too many failed attempts. Login locked for 15 minutes.";
+        setLockoutMessage(msg);
+        toast.error(msg);
         setIsAuthenticating(false);
         return;
       }
 
       if (!res.ok) {
-        if (isDemoMode) {
-          const role =
-            loginEmail.includes("admin") ? "admin" :
-            loginEmail.includes("hr") ? "hr" :
-            loginEmail.includes("manager") ? "manager" : "employee";
-          if (typeof window !== "undefined") {
-            try {
-              localStorage.setItem("remotehr_cached_role", role);
-              document.cookie = `remotehr_role=${role}; path=/; max-age=2592000; SameSite=Lax`;
-            } catch {}
-          }
-          toast.success(`Signed in as ${role.toUpperCase()} (Demo Mode)!`);
-          router.push(redirectPath);
-          router.refresh();
-          return;
-        }
+        const msg =
+          data.error ||
+          "Invalid email or password. Please verify your credentials and try again.";
         setIsAuthenticating(false);
-        throw new Error(data.error || "Invalid email or password. Please verify your credentials and try again.");
+        setLockoutMessage(msg);
+        toast.error(msg);
+        return;
       }
 
       if (data.requireMfa && data.mfaDestination) {
@@ -221,7 +224,7 @@ function LoginForm() {
             ? "Please complete two-factor authentication setup."
             : "Two-Factor Authentication required. Please enter your authenticator code."
         );
-        router.push(`${data.mfaDestination}?redirect=${encodeURIComponent(redirectPath)}`);
+        navigateAfterLogin(`${data.mfaDestination}?redirect=${encodeURIComponent(redirectPath)}`);
         return;
       }
 
@@ -236,31 +239,29 @@ function LoginForm() {
 
       if (data.onboardingRequired || data.destination === "/onboarding" || data.mfaDestination === "/onboarding") {
         toast.success("Welcome aboard! Please complete your mandatory employee onboarding.");
-        router.push("/onboarding");
-        router.refresh();
+        navigateAfterLogin("/onboarding");
         return;
       }
 
       if (data.destination === "/onboarding/pending" || data.mfaDestination === "/onboarding/pending") {
         toast.info("Your onboarding profile is currently under review.");
-        router.push("/onboarding/pending");
-        router.refresh();
+        navigateAfterLogin("/onboarding/pending");
         return;
       }
 
       if (data.destination) {
         toast.success("Signed in successfully!");
-        router.push(data.destination);
-        router.refresh();
+        navigateAfterLogin(data.destination);
         return;
       }
 
       toast.success("Signed in successfully!");
-      router.push(redirectPath);
-      router.refresh();
+      navigateAfterLogin(redirectPath);
     } catch (err: any) {
+      const msg = err?.message || "Invalid credentials. Please try again.";
       setIsAuthenticating(false);
-      toast.error(err.message || "Invalid credentials. Please try again.");
+      setLockoutMessage(msg);
+      toast.error(msg);
     } finally {
       setIsLoading(false);
     }
@@ -441,9 +442,12 @@ function LoginForm() {
           </p>
         </div>
 
-        {/* Lockout Warning Banner */}
+        {/* Lockout / Error Warning Banner */}
         {lockoutMessage && (
-          <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-[#FF1493] text-xs font-medium flex items-start gap-2">
+          <div
+            role="alert"
+            className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-[#FF1493] text-xs font-medium flex items-start gap-2"
+          >
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{lockoutMessage}</span>
           </div>
