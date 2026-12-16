@@ -665,6 +665,12 @@ export function useTaskMutations(
     queryClient.invalidateQueries({ queryKey: ["tasks-workspace"] });
     queryClient.invalidateQueries({ queryKey: ["my-dashboard-tasks"] });
     queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    queryClient.invalidateQueries({
+      predicate: (query) =>
+        Array.isArray(query.queryKey) &&
+        typeof query.queryKey[0] === "string" &&
+        query.queryKey[0].startsWith("kpi"),
+    });
     if (taskId) {
       queryClient.invalidateQueries({ queryKey: ["task-details", taskId] });
     }
@@ -1460,14 +1466,22 @@ export function useTaskMutations(
           estimated_minutes: autoEst,
         });
       }
-      const { error } = await (supabase as any)
-        .from("tasks")
-        .update({ due_date: input.dueDate, estimated_minutes: autoEst })
-        .eq("id", input.taskId);
-      if (error && !isDemoModeEnabled()) {
-        throw new Error(error.message || "Failed to update due date");
+      if (isDemoModeEnabled()) {
+        return { success: true };
       }
-      return { success: true };
+      const res = await fetch(`/api/tasks/${input.taskId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          due_date: input.dueDate,
+          estimated_minutes: autoEst,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json?.error || "Failed to update due date");
+      }
+      return json;
     },
     onSuccess: (_, vars) => {
       if (!vars.silent) {

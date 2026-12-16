@@ -1,4 +1,5 @@
 import {
+  DEFAULT_KPI_INCENTIVE_CONFIG,
   DEFAULT_PAYROLL_POLICY,
   isValidTimezone,
   resolveExpectedPayoutDate,
@@ -6,9 +7,11 @@ import {
 } from "./calendar";
 import { reconcilePayrollAttendanceAndLeaves } from "./reconciler";
 import type {
+  KpiIncentiveConfig,
   PayrollCalculationInput,
   PayrollCalculationResult,
   PayrollException,
+  PayrollKpiIncentiveSummary,
   PayrollPolicyConfig,
   PayrollRoundingMode,
 } from "./types";
@@ -280,6 +283,123 @@ export function calculateEmployeePayroll(
     });
   }
 
+  // Strictly additive, opt-in KPI Performance Incentive (never reduces contractual base pay)
+  let kpiIncentiveSummary: PayrollKpiIncentiveSummary | null = null;
+  const kpiCfg: KpiIncentiveConfig = {
+    ...DEFAULT_KPI_INCENTIVE_CONFIG,
+    ...(policy.kpiIncentiveConfig || {}),
+  };
+
+  if (kpiCfg.enabled) {
+    const snap = input.kpiSnapshot ?? null;
+    const empCat = String(snap?.employmentCategory || "full_time").trim().toLowerCase();
+    const eligibleList = (kpiCfg.eligibleCategories || [])
+      .map((c) => String(c || "").trim().toLowerCase())
+      .filter(Boolean);
+    const isEligibleCategory =
+      eligibleList.length === 0 || eligibleList.includes(empCat);
+    const hasManualOverride =
+      typeof snap?.manualOverrideAmount === "number" &&
+      Number.isFinite(snap.manualOverrideAmount) &&
+      snap.manualOverrideAmount >= 0;
+    const rawScore =
+      snap && typeof snap.overallScore === "number" && Number.isFinite(snap.overallScore)
+        ? snap.overallScore
+        : null;
+    const dataStatus = snap?.dataStatus || (rawScore !== null ? "complete" : "unavailable");
+    const isKpiIncomplete =
+      rawScore === null || dataStatus === "insufficient" || dataStatus === "unavailable";
+
+    let rawIncentive = 0;
+    let formulaNote = "";
+
+    if (!isEligibleCategory) {
+      formulaNote = `Category "${empCat}" excluded by KPI incentive policy`;
+    } else if (hasManualOverride) {
+      rawIncentive = Math.max(0, Number(snap!.manualOverrideAmount));
+      formulaNote = `Manual HR/Admin override (${snap?.manualOverrideReason || "approved"})`;
+    } else if (isKpiIncomplete) {
+      rawIncentive = 0;
+      formulaNote = "KPI data incomplete for incentive evaluation";
+      if (kpiCfg.incompleteKpiHandling === "flag_for_review") {
+        exceptions.push({
+          code: "KPI_DATA_INCOMPLETE",
+          severity: "blocking",
+          message: `KPI score is incomplete (${dataStatus}) for ${snap?.evaluationMonthKey || input.monthKey}; review KPI or enter a manual incentive override.`,
+          sourceIds: [input.employee.id],
+        });
+      }
+    } else if (rawScore < Number(kpiCfg.minScoreThreshold || 0)) {
+      rawIncentive = 0;
+      formulaNote = `KPI ${rawScore}% below ${kpiCfg.minScoreThreshold}% threshold (base salary unaffected)`;
+    } else {
+      if (kpiCfg.mode === "fixed_bonus") {
+        rawIncentive = Math.max(0, Number(kpiCfg.fixedBonusAmount || 0));
+        formulaNote = `KPI ${rawScore}% >= ${kpiCfg.minScoreThreshold}% · Fixed bonus`;
+      } else if (kpiCfg.mode === "percent_of_salary") {
+        const pct = Math.max(0, Number(kpiCfg.percentOfMonthlySalary || 0));
+        rawIncentive = (monthlySalary * pct) / 100;
+        formulaNote = `KPI ${rawScore}% >= ${kpiCfg.minScoreThreshold}% · ${pct}% of monthly salary`;
+      } else {
+        const sortedSlabs = [...(kpiCfg.slabs || [])].sort(
+          (a, b) => Number(b.minScore || 0) - Number(a.minScore || 0)
+        );
+        const matchedSlab = sortedSlabs.find(
+          (s) => rawScore >= Number(s.minScore || 0)
+        );
+        if (matchedSlab) {
+          if (typeof matchedSlab.bonusAmount === "number" && matchedSlab.bonusAmount > 0) {
+            rawIncentive = matchedSlab.bonusAmount;
+            formulaNote = `KPI ${rawScore}% (tier >= ${matchedSlab.minScore}%) · Tier bonus`;
+          } else if (
+            typeof matchedSlab.percentOfSalary === "number" &&
+            matchedSlab.percentOfSalary > 0
+          ) {
+            rawIncentive = (monthlySalary * matchedSlab.percentOfSalary) / 100;
+            formulaNote = `KPI ${rawScore}% (tier >= ${matchedSlab.minScore}%) · ${matchedSlab.percentOfSalary}% bonus`;
+          }
+        }
+      }
+
+      if (
+        typeof kpiCfg.maxIncentiveCap === "number" &&
+        Number.isFinite(kpiCfg.maxIncentiveCap) &&
+        kpiCfg.maxIncentiveCap >= 0
+      ) {
+        const capped = Math.min(rawIncentive, kpiCfg.maxIncentiveCap);
+        if (capped < rawIncentive) {
+          formulaNote = `${formulaNote} (capped at Rs. ${Math.round(kpiCfg.maxIncentiveCap)})`;
+        }
+        rawIncentive = capped;
+      }
+    }
+
+    rawIncentive = Math.max(0, rawIncentive);
+    const roundedIncentive = applyPayrollRounding(rawIncentive, policy.roundingMode);
+    if (rawIncentive > 0) {
+      rawEarnings.push({
+        code: "KPI_INCENTIVE",
+        label: "KPI Performance Incentive",
+        rawAmount: rawIncentive,
+      });
+    }
+
+    kpiIncentiveSummary = {
+      enabled: true,
+      applied: roundedIncentive > 0,
+      incentiveAmount: roundedIncentive,
+      scoreUsed: rawScore,
+      minScoreThreshold: Number(kpiCfg.minScoreThreshold || 0),
+      mode: kpiCfg.mode,
+      evaluationMonthKey: snap?.evaluationMonthKey || input.monthKey,
+      dataStatus,
+      eligibleCategory: empCat,
+      isOverridden: hasManualOverride,
+      overrideReason: hasManualOverride ? snap?.manualOverrideReason || null : null,
+      formulaNote,
+    };
+  }
+
   const rawFixedDeductions = (primaryProfile?.fixed_deductions || []).map((d) => ({
     code: d.code,
     label: d.label,
@@ -368,6 +488,7 @@ export function calculateEmployeePayroll(
     otherDeductionsTotal,
     totalDeductions,
     netPay,
+    ...(kpiIncentiveSummary ? { kpiIncentive: kpiIncentiveSummary } : {}),
     sourceIds: {
       employeeId: input.employee.id,
       salaryProfileId: input.salaryProfile?.id || null,

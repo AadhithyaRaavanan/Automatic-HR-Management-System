@@ -259,20 +259,20 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
     mockIsSupabaseAdminConfigured.mockReturnValue(true);
   });
 
-  it("closes sessions inactive >= 20m using last_seen_at, keeps active breaks within grace open, and prevents duplicates", async () => {
-    process.env.INACTIVITY_TIMEOUT_MINUTES = "20";
-    const now = new Date("2026-11-27T12:00:00.000Z");
-    const lastSeen25mAgo = new Date(now.getTime() - 25 * 60_000).toISOString();
-    const lastSeen10mAgo = new Date(now.getTime() - 10 * 60_000).toISOString();
-    const lunchBreakStarted45mAgo = new Date(now.getTime() - 45 * 60_000).toISOString();
+  it("keeps sessions open during the shift regardless of idle heartbeat/breaks, and auto-checks out 20m after shift end without duplicates", async () => {
+    const midShiftNow = new Date("2026-11-27T06:00:00.000Z"); // 11:30 AM IST (mid-shift)
+    const now = new Date("2026-11-27T12:00:00.000Z"); // 05:30 PM IST (>20m past 17:00 shift end)
+    const lastSeen25mAgo = new Date(midShiftNow.getTime() - 25 * 60_000).toISOString();
+    const lastSeen10mAgo = new Date(midShiftNow.getTime() - 10 * 60_000).toISOString();
+    const lunchBreakStarted45mAgo = new Date(midShiftNow.getTime() - 45 * 60_000).toISOString();
 
     const sessions: MockSessionRow[] = [
       {
-        id: "sess-offline-25m",
+        id: "sess-emp1",
         employee_id: "emp-1",
         organization_id: "org-1",
         work_date: "2026-11-27",
-        check_in_at: "2026-11-27T04:00:00.000Z",
+        check_in_at: "2026-11-27T03:30:00.000Z",
         check_out_at: null,
         last_seen_at: lastSeen25mAgo,
         auto_logged_out: false,
@@ -280,25 +280,13 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
         note: JSON.stringify({ originalNote: "", breaks: [], lastSeenAt: lastSeen25mAgo }),
       },
       {
-        id: "sess-online-10m",
-        employee_id: "emp-2",
-        organization_id: "org-1",
-        work_date: "2026-11-27",
-        check_in_at: "2026-11-27T04:00:00.000Z",
-        check_out_at: null,
-        last_seen_at: lastSeen10mAgo,
-        auto_logged_out: false,
-        auto_logout_notified: false,
-        note: JSON.stringify({ originalNote: "", breaks: [], lastSeenAt: lastSeen10mAgo }),
-      },
-      {
-        id: "sess-on-lunch-45m",
+        id: "sess-on-lunch",
         employee_id: "emp-3",
         organization_id: "org-1",
         work_date: "2026-11-27",
-        check_in_at: "2026-11-27T04:00:00.000Z",
+        check_in_at: "2026-11-27T03:30:00.000Z",
         check_out_at: null,
-        last_seen_at: lunchBreakStarted45mAgo, // laptop idle while on 60m lunch!
+        last_seen_at: lastSeen10mAgo,
         break_started_at: lunchBreakStarted45mAgo,
         auto_logged_out: false,
         auto_logout_notified: false,
@@ -322,46 +310,53 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
     const { client, insertedNotifications, insertedAuditLogs, rpcCalls } =
       createFakeAdminClient({ sessions, maxBreakMinutes: 60 });
 
+    // Mid-shift sweep must NOT auto-checkout even if heartbeat was 25m old or break is active
+    const midShiftSweep = await processSessionTimeouts({
+      adminClient: client,
+      organizationId: "org-1",
+      now: midShiftNow,
+    });
+    expect(midShiftSweep.timedOutCount).toBe(0);
+    expect(sessions[0].check_out_at).toBeNull();
+    expect(sessions[1].check_out_at).toBeNull();
+
+    // Post-shift sweep (20m+ past 17:00 IST) closes open sessions cleanly at 17:20 IST (11:50Z)
     const firstSweep = await processSessionTimeouts({
       adminClient: client,
       organizationId: "org-1",
       now,
     });
 
-    expect(firstSweep.timedOutCount).toBe(1);
+    expect(firstSweep.timedOutCount).toBe(2);
     expect(firstSweep.timedOutSessions[0]).toMatchObject({
-      sessionId: "sess-offline-25m",
+      sessionId: "sess-emp1",
       employeeId: "emp-1",
       timeoutType: "inactivity",
-      checkoutAtIso: lastSeen25mAgo, // non-inflated checkout timestamp
+      checkoutAtIso: "2026-11-27T11:50:00.000Z",
       checkoutReason: AUTO_LOGOUT_CHECKOUT_REASON,
       notificationInserted: true,
       emailSent: true,
     });
 
-    // Offline session closed with exact fields; active 10m & valid 45m lunch stay open
-    expect(sessions[0].check_out_at).toBe(lastSeen25mAgo);
+    expect(sessions[0].check_out_at).toBe("2026-11-27T11:50:00.000Z");
     expect(sessions[0].status).toBe("checked_out");
     expect(sessions[0].auto_logged_out).toBe(true);
     expect(sessions[0].auto_logout_notified).toBe(true);
     expect(sessions[0].checkout_reason).toBe(AUTO_LOGOUT_CHECKOUT_REASON);
-    expect(sessions[1].check_out_at).toBeNull();
-    expect(sessions[2].check_out_at).toBeNull();
+    expect(sessions[1].check_out_at).toBe("2026-11-27T11:50:00.000Z");
 
     // Unread notification scoped to employee & organization
-    expect(insertedNotifications).toHaveLength(1);
+    expect(insertedNotifications).toHaveLength(2);
     expect(insertedNotifications[0]).toMatchObject({
       user_id: "emp-1",
       organization_id: "org-1",
       read_at: null,
       title: "Automatic Sign-Out Notice",
     });
-    expect(insertedNotifications[0].body).toContain("20 minutes");
-    expect(insertedNotifications[0].body).toContain("check out properly next time");
 
-    expect(rpcCalls).toHaveLength(1);
-    expect(insertedAuditLogs[0].action).toBe("AUTO_CHECKOUT_INACTIVITY_TIMEOUT");
-    expect(infoSpy).toHaveBeenCalledTimes(1);
+    expect(rpcCalls).toHaveLength(2);
+    expect(insertedAuditLogs[0].action).toBe("AUTO_CHECKOUT_SHIFT_END_GRACE");
+    expect(infoSpy).toHaveBeenCalledTimes(2);
 
     // Repeat sweep must not emit duplicate notifications/emails even if open row has auto_logout_notified=true
     sessions.push({
@@ -376,7 +371,7 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
       now,
     });
     expect(secondSweep.timedOutCount).toBe(0);
-    expect(insertedNotifications).toHaveLength(1);
+    expect(insertedNotifications).toHaveLength(2);
     infoSpy.mockRestore();
 
     // Email HTML inspection
@@ -385,51 +380,50 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
       employeeName: "Aarav Kumar",
       workDate: "2026-11-27",
       checkInFormatted: "27 Nov 2026, 9:30 am",
-      autoCheckoutFormatted: "27 Nov 2026, 5:05 pm",
+      autoCheckoutFormatted: "27 Nov 2026, 5:20 pm",
       timezone: "Asia/Kolkata",
-      reasonText: "you remained offline or inactive for 20 minutes",
+      reasonText: "your shift ended and you remained checked in for 20 minutes past shift end. Please log out next time properly",
     });
     expect(html).toContain("Automatic Sign-Out Notice");
     expect(html).toContain("Aarav Kumar");
     expect(html).toContain("27 Nov 2026, 9:30 am");
-    expect(html).toContain("27 Nov 2026, 5:05 pm");
+    expect(html).toContain("27 Nov 2026, 5:20 pm");
     expect(html).toContain("Asia/Kolkata");
-    expect(html).toContain("check out properly before going offline or taking extended breaks");
 
     const sim = await sendInactivityAutoLogoutEmail({
       to: "aarav@zenxea.com",
       employeeName: "Aarav Kumar",
       workDate: "2026-11-27",
       checkInFormatted: "9:30 am",
-      autoCheckoutFormatted: "5:05 pm",
+      autoCheckoutFormatted: "5:20 pm",
       timezone: "Asia/Kolkata",
-      reasonText: "offline for 20 minutes",
+      reasonText: "shift ended 20 minutes ago",
     });
     expect(sim.success).toBe(true);
     expect(sim.simulated).toBe(true);
   });
 
-  it("closes active breaks exceeding allowed duration + 15 minutes at expiry timestamp", async () => {
-    const now = new Date("2026-11-27T12:00:00.000Z");
-    const shortBreakStarted35mAgo = new Date(now.getTime() - 35 * 60_000).toISOString(); // 15m allowed + 15m grace = 30m limit!
+  it("closes active breaks safely when post-shift +20m auto-checkout runs", async () => {
+    const now = new Date("2026-11-27T12:00:00.000Z"); // 17:30 IST
+    const shortBreakStartedAt = "2026-11-27T11:25:00.000Z";
 
     const sessions: MockSessionRow[] = [
       {
-        id: "sess-short-break-overstay",
+        id: "sess-short-break-post-shift",
         employee_id: "emp-1",
         organization_id: "org-1",
         work_date: "2026-11-27",
         check_in_at: "2026-11-27T04:00:00.000Z",
         check_out_at: null,
-        last_seen_at: shortBreakStarted35mAgo,
-        break_started_at: shortBreakStarted35mAgo,
+        last_seen_at: shortBreakStartedAt,
+        break_started_at: shortBreakStartedAt,
         note: JSON.stringify({
           originalNote: "",
           breaks: [
             {
               id: "brk-short",
               type: "short_break",
-              startTime: shortBreakStarted35mAgo,
+              startTime: shortBreakStartedAt,
               endTime: null,
               durationMinutes: 0,
               status: "active",
@@ -446,55 +440,57 @@ describe("Inactivity (20m) and break-overstay automatic sign-out workflow", () =
 
     const result = await processSessionTimeouts({ adminClient: client, now });
     expect(result.timedOutCount).toBe(1);
-    expect(result.timedOutSessions[0].timeoutType).toBe("break_timeout");
-
-    const expectedExpiryIso = new Date(
-      new Date(shortBreakStarted35mAgo).getTime() + 30 * 60_000
-    ).toISOString();
-    expect(sessions[0].check_out_at).toBe(expectedExpiryIso);
+    expect(result.timedOutSessions[0].timeoutType).toBe("inactivity");
+    expect(sessions[0].check_out_at).toBe("2026-11-27T11:50:00.000Z");
     expect(sessions[0].break_started_at).toBeNull();
     expect(parseNoteBreaks(sessions[0].note).breaks[0].status).toBe("completed");
     expect(insertedNotifications[0].title).toBe("Automatic Sign-Out Notice");
   });
 
-  it("heartbeat refreshes active session last_seen_at and closes stale sessions before reviving them", async () => {
-    process.env.INACTIVITY_TIMEOUT_MINUTES = "20";
-    const activeTime = new Date(Date.now() - 3 * 60_000).toISOString();
-    const sessions: MockSessionRow[] = [
-      {
-        id: "sess-active",
-        employee_id: "emp-1",
-        organization_id: "org-1",
-        work_date: "2026-11-27",
-        check_in_at: new Date(Date.now() - 60 * 60_000).toISOString(),
-        check_out_at: null,
-        last_seen_at: activeTime,
-        note: JSON.stringify({ originalNote: "", breaks: [], lastSeenAt: activeTime }),
-      },
-    ];
-    const { client, employeeUpdates } = createFakeAdminClient({ sessions });
-    mockGetAdminClient.mockReturnValue(client);
-    mockRequireApprovedUser.mockResolvedValue({ user: { id: "emp-1" } });
+  it("heartbeat refreshes active session last_seen_at during shift and closes sessions past shift-end grace", async () => {
+    vi.useFakeTimers();
+    try {
+      const midShift = new Date("2026-11-27T06:00:00.000Z"); // 11:30 AM IST
+      vi.setSystemTime(midShift);
 
-    const hbRes = await heartbeatPost(
-      new NextRequest("http://localhost:3000/api/attendance/heartbeat", { method: "POST" })
-    );
-    const hbJson = await hbRes.json();
-    expect(hbRes.status).toBe(200);
-    expect(hbJson.timedOut).toBe(false);
-    expect(hbJson.hasActiveSession).toBe(true);
-    expect(employeeUpdates.length).toBe(1);
-    expect(sessions[0].check_out_at).toBeNull();
+      const sessions: MockSessionRow[] = [
+        {
+          id: "sess-active",
+          employee_id: "emp-1",
+          organization_id: "org-1",
+          work_date: "2026-11-27",
+          check_in_at: "2026-11-27T03:30:00.000Z",
+          check_out_at: null,
+          last_seen_at: midShift.toISOString(),
+          note: JSON.stringify({ originalNote: "", breaks: [], lastSeenAt: midShift.toISOString() }),
+        },
+      ];
+      const { client, employeeUpdates } = createFakeAdminClient({ sessions });
+      mockGetAdminClient.mockReturnValue(client);
+      mockRequireApprovedUser.mockResolvedValue({ user: { id: "emp-1" } });
 
-    // Now simulate session that was offline 25m and receives late heartbeat -> must timeout instead of reviving
-    sessions[0].last_seen_at = new Date(Date.now() - 25 * 60_000).toISOString();
-    const staleHbRes = await heartbeatPost(
-      new NextRequest("http://localhost:3000/api/attendance/heartbeat", { method: "POST" })
-    );
-    const staleHbJson = await staleHbRes.json();
-    expect(staleHbRes.status).toBe(200);
-    expect(staleHbJson.timedOut).toBe(true);
-    expect(sessions[0].check_out_at).not.toBeNull();
+      const hbRes = await heartbeatPost(
+        new NextRequest("http://localhost:3000/api/attendance/heartbeat", { method: "POST" })
+      );
+      const hbJson = await hbRes.json();
+      expect(hbRes.status).toBe(200);
+      expect(hbJson.timedOut).toBe(false);
+      expect(hbJson.hasActiveSession).toBe(true);
+      expect(employeeUpdates.length).toBe(1);
+      expect(sessions[0].check_out_at).toBeNull();
+
+      // Advance past 17:20 IST (shift end + 20m grace) -> heartbeat must auto-checkout instead of reviving
+      vi.setSystemTime(new Date("2026-11-27T12:00:00.000Z"));
+      const staleHbRes = await heartbeatPost(
+        new NextRequest("http://localhost:3000/api/attendance/heartbeat", { method: "POST" })
+      );
+      const staleHbJson = await staleHbRes.json();
+      expect(staleHbRes.status).toBe(200);
+      expect(staleHbJson.timedOut).toBe(true);
+      expect(sessions[0].check_out_at).toBe("2026-11-27T11:50:00.000Z");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("supports authenticated dashboard reload & cron sweeps via /api/attendance/process-timeouts", async () => {

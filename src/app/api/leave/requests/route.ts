@@ -38,7 +38,8 @@ function isMissingColumnError(err: any): boolean {
 async function resolveEmployeeContext(
   db: any,
   userId: string,
-  fallbackRole = "employee"
+  fallbackRole = "employee",
+  fallbackOrgId: string | null = null
 ) {
   // Gracefully query employee columns across possible schema variations
   let emp: any = null;
@@ -87,9 +88,10 @@ async function resolveEmployeeContext(
     employee: emp,
     role: String(member?.role || userRoleRow?.role || fallbackRole || "employee").toLowerCase(),
     organizationId:
+      fallbackOrgId ||
       emp?.organization_id ||
       member?.organization_id ||
-      "00000000-0000-0000-0000-000000000001",
+      null,
   };
 }
 
@@ -131,12 +133,19 @@ export async function GET(request: NextRequest) {
     const { employee: callerEmployee, role: rawRole, organizationId } = await resolveEmployeeContext(
       db,
       authCheck.userId,
-      String((authCheck as any).role || "employee")
+      String((authCheck as any).role || "employee"),
+      (authCheck as any).organizationId || null
     );
     const role = normalizeSystemRole(rawRole);
     const isHrOrAdmin = isHrOrAdminRole(role);
     const isLeader = role === "manager" || role === "team_lead";
     const orgId = normalizeOrgRecordUuid(organizationId);
+    if (!orgId) {
+      return NextResponse.json(
+        { error: "Forbidden: Active organization context is required." },
+        { status: 403 }
+      );
+    }
 
     if (view === "types") {
       const leaveTypes = await runFirstNonEmpty(clients, async (client) => {
@@ -146,15 +155,18 @@ export async function GET(request: NextRequest) {
           .eq("organization_id", orgId)
           .eq("is_active", true)
           .order("name");
-        if (!res?.error && Array.isArray(res?.data) && res.data.length > 0) {
-          return res.data;
+        if (!res?.error) {
+          return Array.isArray(res?.data) ? res.data : [];
         }
-        const fallback = await client
-          .from("leave_types")
-          .select("*")
-          .eq("is_active", true)
-          .order("name");
-        return !fallback?.error && Array.isArray(fallback?.data) ? fallback.data : [];
+        if (isMissingColumnError(res.error)) {
+          const fallback = await client
+            .from("leave_types")
+            .select("*")
+            .eq("is_active", true)
+            .order("name");
+          return !fallback?.error && Array.isArray(fallback?.data) ? fallback.data : [];
+        }
+        return [];
       });
       return NextResponse.json({ leaveTypes });
     }
@@ -166,14 +178,17 @@ export async function GET(request: NextRequest) {
           .select("*, leave_types:leave_type_id (*)")
           .eq("organization_id", orgId)
           .order("created_at");
-        if (!res?.error && Array.isArray(res?.data) && res.data.length > 0) {
-          return res.data;
+        if (!res?.error) {
+          return Array.isArray(res?.data) ? res.data : [];
         }
-        const fallback = await client
-          .from("leave_policies")
-          .select("*, leave_types:leave_type_id (*)")
-          .order("created_at");
-        return !fallback?.error && Array.isArray(fallback?.data) ? fallback.data : [];
+        if (isMissingColumnError(res.error)) {
+          const fallback = await client
+            .from("leave_policies")
+            .select("*, leave_types:leave_type_id (*)")
+            .order("created_at");
+          return !fallback?.error && Array.isArray(fallback?.data) ? fallback.data : [];
+        }
+        return [];
       });
       return NextResponse.json({ policies });
     }
@@ -187,21 +202,14 @@ export async function GET(request: NextRequest) {
       const rawBalances = await runFirstNonEmpty<any>(clients, async (client) => {
         let q = client
           .from("leave_balances")
-          .select("*, leave_types:leave_type_id (*)");
+          .select("*, leave_types:leave_type_id (*)")
+          .eq("organization_id", orgId);
         if (targetEmployeeId) {
           q = q.eq("employee_id", targetEmployeeId);
-        } else {
-          q = q.eq("organization_id", orgId);
         }
         const res = await q;
-        if (!res?.error && Array.isArray(res?.data) && res.data.length > 0) {
-          return res.data;
-        }
-        if (!targetEmployeeId) {
-          const allRes = await client
-            .from("leave_balances")
-            .select("*, leave_types:leave_type_id (*)");
-          return !allRes?.error && Array.isArray(allRes?.data) ? allRes.data : [];
+        if (!res?.error) {
+          return Array.isArray(res?.data) ? res.data : [];
         }
         return [];
       });
@@ -314,12 +322,11 @@ export async function GET(request: NextRequest) {
           let q = client
             .from("leave_requests")
             .select(selectExpr)
+            .eq("organization_id", orgId)
             .order("created_at", { ascending: false })
             .limit(200);
           if (targetEmployeeId) {
             q = q.eq("employee_id", targetEmployeeId);
-          } else {
-            q = q.eq("organization_id", orgId);
           }
           if (statusFilter && statusFilter !== "all") {
             q = q.eq("status", statusFilter);
@@ -421,7 +428,8 @@ export async function GET(request: NextRequest) {
           try {
             let bq = client
               .from("leave_balances")
-              .select("*, leave_types:leave_type_id (code, name)");
+              .select("*, leave_types:leave_type_id (code, name)")
+              .eq("organization_id", orgId);
             if (targetEmployeeId) bq = bq.eq("employee_id", targetEmployeeId);
             const bRes = await bq;
             if (!bRes?.error && Array.isArray(bRes?.data)) balances = bRes.data;
@@ -432,6 +440,7 @@ export async function GET(request: NextRequest) {
             let rq = client
               .from("leave_requests")
               .select("*, leave_types:leave_type_id (code, name)")
+              .eq("organization_id", orgId)
               .order("created_at", { ascending: false })
               .limit(120);
             if (targetEmployeeId) rq = rq.eq("employee_id", targetEmployeeId);
@@ -444,6 +453,7 @@ export async function GET(request: NextRequest) {
             let aq = client
               .from("leave_balance_adjustments")
               .select("*")
+              .eq("organization_id", orgId)
               .order("created_at", { ascending: false })
               .limit(120);
             if (targetEmployeeId) aq = aq.eq("employee_id", targetEmployeeId);
@@ -500,22 +510,66 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const idempotencyKey =
+      request.headers.get("Idempotency-Key") ||
+      request.headers.get("x-idempotency-key") ||
+      (typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()
+        ? body.idempotencyKey.trim()
+        : null);
+
     const { employee, organizationId } = await resolveEmployeeContext(
       db,
       authCheck.userId,
-      String((authCheck as any).role || "employee")
+      String((authCheck as any).role || "employee"),
+      (authCheck as any).organizationId || null
     );
     const orgId = normalizeOrgRecordUuid(organizationId);
+    if (!orgId) {
+      return NextResponse.json(
+        { error: "Forbidden: Active organization context is required." },
+        { status: 403 }
+      );
+    }
     const effectiveTz = employee?.timezone && employee.timezone !== "UTC" ? employee.timezone : "Asia/Kolkata";
     const referenceLocalDate = getEmployeeWorkDate(effectiveTz);
 
+    if (idempotencyKey) {
+      try {
+        const { data: existingIdemp } = await db
+          .from("leave_requests")
+          .select("*")
+          .eq("organization_id", orgId)
+          .eq("employee_id", authCheck.userId)
+          .eq("idempotency_key", idempotencyKey)
+          .maybeSingle();
+        if (existingIdemp) {
+          return NextResponse.json({
+            success: true,
+            idempotent_replay: true,
+            request_id: existingIdemp.id,
+            request: existingIdemp,
+          });
+        }
+      } catch {}
+    }
+
     const [config, directLeaveTypeRes, holidaysRes, existingReqsRes] = await Promise.all([
       loadZenXeaPolicyConfig(db, orgId),
-      db.from("leave_types").select("id, code, name").eq("id", leaveTypeId).maybeSingle(),
-      db.from("holidays").select("date, name").eq("is_active", true),
+      db
+        .from("leave_types")
+        .select("id, code, name")
+        .eq("id", leaveTypeId)
+        .eq("organization_id", orgId)
+        .maybeSingle(),
+      db
+        .from("holidays")
+        .select("date, name")
+        .eq("organization_id", orgId)
+        .eq("is_active", true),
       db
         .from("leave_requests")
         .select("id, leave_type_id, start_date, end_date, day_part, total_days, status")
+        .eq("organization_id", orgId)
         .eq("employee_id", authCheck.userId)
         .in("status", ["pending", "approved"]),
     ]);
@@ -635,6 +689,7 @@ export async function POST(request: NextRequest) {
       reason,
       status: "pending",
       policy_flags: evaluation.flags,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
     };
 
     const userDb = (authCheck as any).supabase;
@@ -789,7 +844,12 @@ export async function PATCH(request: NextRequest) {
     }
 
     const [{ role, organizationId }, { data: leaveReq, error: reqErr }] = await Promise.all([
-      resolveEmployeeContext(db, authCheck.userId),
+      resolveEmployeeContext(
+        db,
+        authCheck.userId,
+        String((authCheck as any).role || "employee"),
+        (authCheck as any).organizationId || null
+      ),
       db
         .from("leave_requests")
         .select("*, leave_types:leave_type_id (code, name)")
@@ -799,6 +859,14 @@ export async function PATCH(request: NextRequest) {
 
     if (reqErr || !leaveReq) {
       return NextResponse.json({ error: "Leave request not found" }, { status: 404 });
+    }
+
+    const callerOrgId = normalizeOrgRecordUuid(organizationId);
+    if (leaveReq.organization_id && callerOrgId && leaveReq.organization_id !== callerOrgId) {
+      return NextResponse.json(
+        { error: "Forbidden: Leave request belongs to another organization." },
+        { status: 403 }
+      );
     }
 
     const isHrOrAdmin = role === "hr" || role === "admin";
@@ -882,6 +950,7 @@ export async function PATCH(request: NextRequest) {
       const { data: rawBalances } = await db
         .from("leave_balances")
         .select("id, allocated, carried_forward, adjusted, used, period_start, period_end")
+        .eq("organization_id", orgId)
         .eq("employee_id", leaveReq.employee_id)
         .eq("leave_type_id", leaveReq.leave_type_id);
 

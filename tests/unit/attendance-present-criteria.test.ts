@@ -15,7 +15,7 @@ describe("Attendance Present / Half Day / Absent criteria", () => {
     ).toBe("absent");
   });
 
-  it("marks 4h-7h59m (240..479 mins) as half_day", () => {
+  it("marks 4h-7h44m (240..464 mins) as half_day under default 15m grace, and 465..479m as present (or half_day with graceMinutes=0)", () => {
     expect(
       resolveAttendanceDayStatus({
         totalMinutes: 240,
@@ -28,9 +28,30 @@ describe("Attendance Present / Half Day / Absent criteria", () => {
 
     expect(
       resolveAttendanceDayStatus({
+        totalMinutes: 464,
+        targetMinutes: 480,
+        halfDayMinutes: 240,
+        hasOpenSession: false,
+        hasAnySession: true,
+      })
+    ).toBe("half_day");
+
+    expect(
+      resolveAttendanceDayStatus({
         totalMinutes: 479,
         targetMinutes: 480,
         halfDayMinutes: 240,
+        hasOpenSession: false,
+        hasAnySession: true,
+      })
+    ).toBe("present");
+
+    expect(
+      resolveAttendanceDayStatus({
+        totalMinutes: 479,
+        targetMinutes: 480,
+        halfDayMinutes: 240,
+        graceMinutes: 0,
         hasOpenSession: false,
         hasAnySession: true,
       })

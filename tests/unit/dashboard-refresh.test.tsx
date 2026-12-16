@@ -89,6 +89,10 @@ vi.mock("@/features/attendance/components/live-presence-widget", () => ({
   LivePresenceWidget: () => <div data-testid="live-presence" />,
 }));
 
+vi.mock("@/features/attendance/components/break-control-card", () => ({
+  BreakControlCard: () => <div data-testid="break-control" />,
+}));
+
 vi.mock("@/features/tasks/components/dashboard-tasks-card", () => ({
   DashboardTasksCard: () => <div data-testid="dashboard-tasks" />,
 }));

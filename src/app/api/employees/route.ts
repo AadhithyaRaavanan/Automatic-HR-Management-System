@@ -126,9 +126,9 @@ export async function GET(request: NextRequest) {
     const userRole: string = String(approvedRole || "employee").toLowerCase();
     const orgId: string | null = approvedCheck.organizationId || null;
 
-    if (userRole === "employee") {
+    if (userRole === "employee" || userRole === "team_lead") {
       return NextResponse.json(
-        { error: "Forbidden: Employee access denied." },
+        { error: "Forbidden: Insufficient permissions to view employee directory." },
         { status: 403 }
       );
     }
@@ -243,7 +243,8 @@ export async function GET(request: NextRequest) {
       ? await safeQuery(
           queryClientForMeta
             .from("onboarding_profiles")
-            .select("user_id, full_name, personal_email, candidate_type, education_details, phone")
+            .select("user_id, organization_id, full_name, personal_email, candidate_type, education_details, phone")
+            .eq("organization_id", orgId)
             .in("user_id", orgUserIdsForOnb)
         )
       : { data: [] };

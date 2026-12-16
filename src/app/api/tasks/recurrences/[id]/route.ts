@@ -14,7 +14,7 @@ export async function PATCH(
       return authResult.response;
     }
 
-    const { organizationId: orgId } = authResult;
+    const { user, role, organizationId: orgId } = authResult;
     if (!orgId) {
       return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
     }
@@ -32,6 +32,13 @@ export async function PATCH(
 
     if (fetchErr || !rec) {
       return NextResponse.json({ error: "Recurrence not found." }, { status: 404 });
+    }
+
+    if (rec.created_by !== user.id && !["admin", "hr"].includes(String(role || "").toLowerCase())) {
+      return NextResponse.json(
+        { error: "Forbidden: Only the creator, HR, or Admin can modify this recurrence." },
+        { status: 403 }
+      );
     }
 
     const updates: Record<string, any> = {
@@ -55,6 +62,7 @@ export async function PATCH(
       .from("task_recurrences")
       .update(updates)
       .eq("id", id)
+      .eq("organization_id", orgId)
       .select()
       .single();
 

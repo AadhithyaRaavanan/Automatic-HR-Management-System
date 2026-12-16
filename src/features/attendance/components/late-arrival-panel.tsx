@@ -17,13 +17,27 @@ interface LateArrivalPanelProps {
 }
 
 export function LateArrivalPanel({ isHrOrAdmin = false }: LateArrivalPanelProps) {
-  const { data: selfData, isLoading } = useLateArrivals("self");
-  const { data: orgData } = useLateArrivals(isHrOrAdmin ? "organization" : "self");
+  const {
+    data: selfData,
+    isLoading,
+    isError: isSelfError,
+    error: selfError,
+    refetch: refetchSelf,
+  } = useLateArrivals("self");
+  const {
+    data: orgData,
+    isLoading: isOrgLoading,
+    isError: isOrgError,
+    error: orgError,
+    refetch: refetchOrg,
+  } = useLateArrivals(isHrOrAdmin ? "organization" : "self");
   const reviewMutation = useReviewLateArrival();
 
   const [reviewTarget, setReviewTarget] = React.useState<LateArrivalEventRecord | null>(null);
   const [reviewStatus, setReviewStatus] = React.useState<"approved" | "excused" | "flagged">("excused");
   const [reviewNotes, setReviewNotes] = React.useState("");
+  const [page, setPage] = React.useState(1);
+  const pageSize = 10;
 
   const graceUsed = selfData?.grace_used_count ?? 0;
   const graceAllowance = selfData?.monthly_grace_allowance ?? 3;
@@ -32,6 +46,12 @@ export function LateArrivalPanel({ isHrOrAdmin = false }: LateArrivalPanelProps)
     isHrOrAdmin && orgData?.events
       ? orgData.events.filter((e) => e.result !== "on_time")
       : (selfData?.events || []).filter((e) => e.result !== "on_time");
+  const totalPages = Math.max(1, Math.ceil(eventsToDisplay.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * pageSize;
+  const pagedEvents = eventsToDisplay.slice(pageStart, pageStart + pageSize);
+  const panelLoading = isLoading || (isHrOrAdmin && isOrgLoading && !orgData);
+  const panelError = isHrOrAdmin && isOrgError ? orgError : isSelfError ? selfError : null;
 
   const handleSaveReview = async () => {
     if (!reviewTarget || reviewNotes.trim().length < 3) return;
@@ -73,9 +93,30 @@ export function LateArrivalPanel({ isHrOrAdmin = false }: LateArrivalPanelProps)
         </div>
       </div>
 
-      {isLoading ? (
-        <div className="py-6 text-center text-xs text-text-tertiary">
+      {panelLoading ? (
+        <div role="status" className="py-6 text-center text-xs text-text-tertiary">
           Loading late-arrival events...
+        </div>
+      ) : panelError ? (
+        <div
+          role="alert"
+          className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 flex items-center justify-between gap-3 text-xs text-rose-800"
+        >
+          <span>
+            {panelError instanceof Error
+              ? panelError.message
+              : "Failed to load late-arrival records."}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              refetchSelf();
+              if (isHrOrAdmin) refetchOrg();
+            }}
+            className="px-2.5 py-1 rounded border border-rose-300 bg-white font-semibold hover:bg-rose-100 cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
         </div>
       ) : eventsToDisplay.length === 0 ? (
         <div className="py-5 flex items-center gap-2.5 text-xs text-text-secondary">
@@ -100,7 +141,7 @@ export function LateArrivalPanel({ isHrOrAdmin = false }: LateArrivalPanelProps)
               </tr>
             </thead>
             <tbody className="divide-y divide-border-light/40">
-              {eventsToDisplay.slice(0, 12).map((ev) => (
+              {pagedEvents.map((ev) => (
                 <tr key={`${ev.id}-${ev.local_date}`}>
                   {isHrOrAdmin && (
                     <td className="py-2.5 pr-3 font-semibold text-text-primary">
@@ -180,6 +221,35 @@ export function LateArrivalPanel({ isHrOrAdmin = false }: LateArrivalPanelProps)
               ))}
             </tbody>
           </table>
+          {totalPages > 1 && (
+            <div className="mt-3 flex items-center justify-between border-t border-border-light/60 pt-2.5 text-[11px] text-text-secondary">
+              <span>
+                Showing {pageStart + 1}–{Math.min(pageStart + pageSize, eventsToDisplay.length)} of{" "}
+                {eventsToDisplay.length}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2 py-1 rounded border border-border-light bg-card hover:bg-card-subtle disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="px-1.5 font-medium">
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2 py-1 rounded border border-border-light bg-card hover:bg-card-subtle disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

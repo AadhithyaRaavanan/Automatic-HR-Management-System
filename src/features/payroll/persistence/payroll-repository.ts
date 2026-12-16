@@ -47,6 +47,7 @@ export interface PersistedPayrollRunRow {
   revision_reason: string | null;
   payslip_published?: boolean | null;
   created_by: string | null;
+  kpi_incentive_amount?: number | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -153,7 +154,26 @@ export function computePayrollInputFingerprint(input: PayrollCalculationInput): 
       a.leave_type_code.localeCompare(b.leave_type_code)
     ),
     holidays: [...input.holidays].sort((a, b) => a.date.localeCompare(b.date)),
-    policy: input.policy ?? {},
+    policy: (() => {
+      if (!input.policy) return {};
+      if (!input.policy.kpiIncentiveConfig?.enabled) {
+        const { kpiIncentiveConfig: _omitKpiCfg, ...restPolicy } = input.policy;
+        return restPolicy;
+      }
+      return input.policy;
+    })(),
+    ...(input.policy?.kpiIncentiveConfig?.enabled && input.kpiSnapshot
+      ? {
+          kpiSnapshot: {
+            evaluationMonthKey: input.kpiSnapshot.evaluationMonthKey,
+            overallScore: input.kpiSnapshot.overallScore,
+            dataStatus: input.kpiSnapshot.dataStatus ?? null,
+            employmentCategory: input.kpiSnapshot.employmentCategory ?? null,
+            manualOverrideAmount: input.kpiSnapshot.manualOverrideAmount ?? null,
+            manualOverrideReason: input.kpiSnapshot.manualOverrideReason ?? null,
+          },
+        }
+      : {}),
   });
 
   return createHash("sha256").update(JSON.stringify(canonicalPayload)).digest("hex");
@@ -257,7 +277,7 @@ export async function upsertPayrollDraftSnapshot(params: {
     ? "NEEDS_REVIEW"
     : "DRAFT";
 
-  const payload = {
+  const payload: Record<string, any> = {
     organization_id: organizationId,
     employee_id: calculation.employeeId,
     payroll_month: calculation.monthKey,
@@ -279,26 +299,36 @@ export async function upsertPayrollDraftSnapshot(params: {
     payment_method: params.paymentMethod ?? null,
     masked_payment_destination: params.maskedPaymentDestination ?? null,
     created_by: latest?.created_by ?? actorId,
+    ...(calculation.kpiIncentive
+      ? { kpi_incentive_amount: calculation.kpiIncentive.incentiveAmount }
+      : {}),
   };
 
   let saved: PersistedPayrollRunRow | null = null;
   let saveErr: any = null;
 
-  if (latest) {
-    const res = await db
-      .from("payroll_runs")
-      .update(payload)
-      .eq("id", latest.id)
-      .eq("organization_id", organizationId)
-      .select("*")
-      .single();
-    saved = res?.data;
-    saveErr = res?.error;
-  } else {
-    const res = await db.from("payroll_runs").insert(payload).select("*").single();
-    saved = res?.data;
-    saveErr = res?.error;
+  const runSave = async (rowPayload: Record<string, any>) =>
+    latest
+      ? db
+          .from("payroll_runs")
+          .update(rowPayload)
+          .eq("id", latest.id)
+          .eq("organization_id", organizationId)
+          .select("*")
+          .single()
+      : db.from("payroll_runs").insert(rowPayload).select("*").single();
+
+  let res = await runSave(payload);
+  if (
+    res?.error &&
+    "kpi_incentive_amount" in payload &&
+    /kpi_incentive_amount|schema cache|does not exist/i.test(String(res.error.message || ""))
+  ) {
+    const { kpi_incentive_amount: _omit, ...fallbackPayload } = payload;
+    res = await runSave(fallbackPayload);
   }
+  saved = res?.data;
+  saveErr = res?.error;
 
   if (saveErr || !saved) {
     return {

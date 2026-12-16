@@ -38,7 +38,21 @@ import { cn } from "@/lib/utils";
 import { isDemoModeEnabled } from "@/lib/config/demo";
 import { getStoredUsers } from "@/lib/storage/demo-store";
 import { useSidebar } from "@/components/shell/sidebar-context";
-import { useAppSession } from "@/components/shell/app-shell";
+import * as ReactQuery from "@tanstack/react-query";
+import { clearAppSessionCache, useAppSession } from "@/components/shell/app-shell";
+
+const SAFE_QUERY_CLIENT_CONTEXT = React.createContext<ReactQuery.QueryClient | undefined>(undefined);
+
+function getSafeQueryClientContext(): React.Context<ReactQuery.QueryClient | undefined> {
+  try {
+    return (
+      (ReactQuery as { QueryClientContext?: React.Context<ReactQuery.QueryClient | undefined> })
+        .QueryClientContext ?? SAFE_QUERY_CLIENT_CONTEXT
+    );
+  } catch {
+    return SAFE_QUERY_CLIENT_CONTEXT;
+  }
+}
 
 export interface NavItem {
   label: string;
@@ -83,6 +97,7 @@ export function CurvedSidebar({
   const supabase = createClient();
   const sidebar = useSidebar();
   const session = useAppSession();
+  const queryClient = React.useContext(getSafeQueryClientContext());
 
   const [mounted, setMounted] = React.useState(false);
   const [transitionsEnabled, setTransitionsEnabled] = React.useState(false);
@@ -116,11 +131,13 @@ export function CurvedSidebar({
   const toggleSidebar = controlledOnToggle || sidebar.toggleSidebar;
 
   const handleSignOut = async () => {
+    clearAppSessionCache();
+    queryClient?.clear();
     if (typeof window !== "undefined") {
       try {
-        localStorage.removeItem("remotehr_cached_session");
-        localStorage.removeItem("remotehr_cached_role");
-        document.cookie = "remotehr_role=; path=/; max-age=0; SameSite=Lax";
+        document.cookie = "pulse_org_id=; path=/; max-age=0; SameSite=Lax";
+        sessionStorage.removeItem("pulse_tutorial_active");
+        sessionStorage.removeItem("pulse_tutorial_step_index");
       } catch {}
     }
     await supabase.auth.signOut();

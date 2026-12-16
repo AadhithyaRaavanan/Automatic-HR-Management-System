@@ -115,17 +115,19 @@ export async function GET(
     const canViewSensitivePii = isSelf || isPrivileged;
     const targetUserId = emp.id;
 
-    // 2. Onboarding profile & documents
+    // 2. Onboarding profile & documents scoped to caller's org
     let { data: onb } = await (supabaseAdmin as any)
       .from("onboarding_profiles")
       .select("*")
       .eq("user_id", targetUserId)
+      .eq("organization_id", callerOrgId)
       .maybeSingle();
 
     if (!onb && emp?.email) {
       const { data: onbByEmail } = await (supabaseAdmin as any)
         .from("onboarding_profiles")
         .select("*")
+        .eq("organization_id", callerOrgId)
         .eq("personal_email", emp.email)
         .order("created_at", { ascending: false })
         .limit(1)
@@ -154,6 +156,7 @@ export async function GET(
     const { data: rawDocs } = await (supabaseAdmin as any)
       .from("onboarding_documents")
       .select("*")
+      .eq("organization_id", callerOrgId)
       .eq("user_id", actualUserId)
       .order("uploaded_at", { ascending: true });
 
@@ -190,6 +193,7 @@ export async function GET(
       const { data } = await (supabaseAdmin as any)
         .from("internships")
         .select("*, mentor:mentor_id(id, full_name, email)")
+        .eq("organization_id", callerOrgId)
         .eq("employee_id", targetUserId)
         .maybeSingle();
       internship = data;
@@ -223,6 +227,7 @@ export async function GET(
           previous_job_title:previous_job_title_id(title_name),
           new_job_title:new_job_title_id(title_name)
         `)
+        .eq("organization_id", callerOrgId)
         .eq("employee_id", targetUserId)
         .order("effective_date", { ascending: false });
       if (!chErr && Array.isArray(ch) && ch.length > 0) {
@@ -257,6 +262,7 @@ export async function GET(
     const { data: recentAttendance } = await (supabaseAdmin as any)
       .from("attendance_days")
       .select("*")
+      .eq("organization_id", callerOrgId)
       .eq("employee_id", targetUserId)
       .order("work_date", { ascending: false })
       .limit(60);
@@ -265,8 +271,9 @@ export async function GET(
     const { data: recentSessions } = await (supabaseAdmin as any)
       .from("attendance_sessions")
       .select("*")
+      .eq("organization_id", callerOrgId)
       .eq("employee_id", targetUserId)
-      .order("session_date", { ascending: false })
+      .order("work_date", { ascending: false })
       .limit(60);
 
     // 7. Permissions (from table or education_details.hourly_permissions)
@@ -275,6 +282,7 @@ export async function GET(
       const { data: pr, error: prErr } = await (supabaseAdmin as any)
         .from("permission_requests")
         .select("*")
+        .eq("organization_id", callerOrgId)
         .eq("employee_id", targetUserId)
         .order("permission_date", { ascending: false });
       if (!prErr && Array.isArray(pr) && pr.length > 0) {
@@ -323,6 +331,7 @@ export async function GET(
       ? {
           ...emp,
           emergency_contact: canViewSensitivePii ? emp.emergency_contact : null,
+          ...(canViewSensitivePii ? {} : { monthly_salary: null }),
           employment_category: emp.employment_category || resolvedCategory,
         }
       : null;
@@ -406,6 +415,7 @@ export async function PATCH(
       const { data: onb } = await adminClient
         .from("onboarding_profiles")
         .select("*")
+        .eq("organization_id", authResult.context.organizationId)
         .eq("user_id", targetUserId)
         .maybeSingle();
 
@@ -423,6 +433,7 @@ export async function PATCH(
       await adminClient
         .from("onboarding_profiles")
         .update({ education_details: edu, updated_at: new Date().toISOString() })
+        .eq("organization_id", authResult.context.organizationId)
         .eq("user_id", targetUserId);
 
       return NextResponse.json({ success: true, career_timeline: timeline });
@@ -567,10 +578,11 @@ export async function PATCH(
       });
     }
 
-    // Fetch existing onboarding profile to update or insert
+    // Fetch existing onboarding profile to update or insert (org-scoped)
     const { data: onb } = await adminClient
       .from("onboarding_profiles")
       .select("*")
+      .eq("organization_id", orgId)
       .eq("user_id", targetUserId)
       .maybeSingle();
 
@@ -620,11 +632,13 @@ export async function PATCH(
       await adminClient
         .from("onboarding_profiles")
         .update(onbUpdates)
+        .eq("organization_id", orgId)
         .eq("user_id", targetUserId);
     } else {
       await adminClient
         .from("onboarding_profiles")
         .insert({
+          organization_id: orgId,
           user_id: targetUserId,
           full_name: empUpdates.full_name || emp.full_name,
           personal_email: emp.email,

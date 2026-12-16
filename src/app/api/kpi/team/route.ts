@@ -44,6 +44,29 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Organization context is missing" }, { status: 403 });
     }
 
+    let ledMemberIds: string[] = [];
+    if (caller.role === "team_lead") {
+      try {
+        const { data: ledTeams } = await (supabaseAdmin as any)
+          .from("teams")
+          .select("id")
+          .eq("organization_id", caller.organizationId)
+          .eq("team_lead_id", caller.userId);
+        const teamIds = (ledTeams || []).map((t: any) => t.id).filter(Boolean);
+        if (teamIds.length > 0) {
+          const { data: members } = await (supabaseAdmin as any)
+            .from("team_members")
+            .select("employee_id")
+            .in("team_id", teamIds);
+          ledMemberIds = Array.from(
+            new Set((members || []).map((m: any) => m.employee_id).filter(Boolean))
+          );
+        }
+      } catch {
+        ledMemberIds = [];
+      }
+    }
+
     // 2. Fetch org-scoped employees (with fallback if employment_category column is not migrated yet)
     const buildTeamQuery = (withEmpCat: boolean) => {
       const cols = withEmpCat
@@ -61,8 +84,14 @@ export async function GET(request: NextRequest) {
         q = q.eq("employment_category", employeeTypeFilter);
       }
 
-      // Role-based scoping: Manager only sees direct reports or same department
-      if (caller.role === "manager") {
+      // Role-based scoping: Team Lead sees direct reports + team members they lead; Manager sees direct reports or same department
+      if (caller.role === "team_lead") {
+        if (ledMemberIds.length > 0) {
+          q = q.or(`manager_id.eq.${caller.userId},id.in.(${ledMemberIds.join(",")})`);
+        } else {
+          q = q.eq("manager_id", caller.userId);
+        }
+      } else if (caller.role === "manager") {
         if (caller.departmentId) {
           q = q.or(`manager_id.eq.${caller.userId},department_id.eq.${caller.departmentId}`);
         } else {

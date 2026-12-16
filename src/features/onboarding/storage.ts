@@ -1,5 +1,44 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
+export const ONBOARDING_DOCS_BUCKET =
+  process.env.SUPABASE_ONBOARDING_DOCS_BUCKET?.trim() || "onboarding-docs";
+
+/**
+ * Ensures the private onboarding/employee documents bucket exists in Supabase Storage.
+ */
+export async function ensureOnboardingDocsBucket(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const storageApi = (supabaseAdmin as any)?.storage;
+    if (!storageApi) {
+      return { ok: false, error: "Supabase storage client is not configured." };
+    }
+    if (typeof storageApi.listBuckets === "function") {
+      const { data: buckets, error: listErr } = await storageApi.listBuckets();
+      if (
+        !listErr &&
+        Array.isArray(buckets) &&
+        buckets.some((b: any) => b?.id === ONBOARDING_DOCS_BUCKET || b?.name === ONBOARDING_DOCS_BUCKET)
+      ) {
+        return { ok: true };
+      }
+    }
+    if (typeof storageApi.createBucket === "function") {
+      const { error: createErr } = await storageApi.createBucket(ONBOARDING_DOCS_BUCKET, {
+        public: false,
+        fileSizeLimit: 10 * 1024 * 1024,
+        allowedMimeTypes: ["application/pdf", "image/jpeg", "image/png"],
+      });
+      if (createErr && !/already exists/i.test(String(createErr.message || ""))) {
+        return { ok: false, error: createErr.message };
+      }
+      return { ok: true };
+    }
+    return { ok: false, error: `Storage bucket '${ONBOARDING_DOCS_BUCKET}' is missing.` };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "Failed to verify storage bucket." };
+  }
+}
+
 export interface UploadDocParams {
   userId: string;
   fullName: string;
@@ -184,7 +223,7 @@ export async function uploadDoc({
 
   // 4. Upload to Supabase Storage private bucket
   const { error: uploadError } = await supabaseAdmin.storage
-    .from("onboarding-docs")
+    .from(ONBOARDING_DOCS_BUCKET)
     .upload(storagePath, buffer, {
       contentType: fileInfo.mime,
       upsert: true,
@@ -303,7 +342,7 @@ export function getCandidateStorageFolder(fullName: string, userId: string, empl
  */
 export async function getSignedUrl(storagePath: string, expiresInSeconds: number = 3600): Promise<string> {
   const { data, error } = await supabaseAdmin.storage
-    .from("onboarding-docs")
+    .from(ONBOARDING_DOCS_BUCKET)
     .createSignedUrl(storagePath, expiresInSeconds);
 
   if (error || !data?.signedUrl) {

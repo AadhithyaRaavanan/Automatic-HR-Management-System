@@ -28,9 +28,43 @@ vi.mock("@/components/shell/app-shell", () => ({
   useAppSession: () => mockSessionState,
 }));
 
+vi.mock("@/lib/features", () => ({
+  FEATURES: { TASKS: true, KPI: true },
+  isTasksEnabledForUser: () => true,
+  isKpiEnabledForUser: () => true,
+}));
+
 describe("Item 8 — Tasks board columns, role/feature gates, and workspace session precedence", () => {
   beforeEach(() => {
-    window.localStorage.clear();
+    if (typeof window !== "undefined" && (!window.localStorage || typeof window.localStorage.clear !== "function")) {
+      const store = new Map<string, string>();
+      const memoryStorage = {
+        getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+        setItem: (key: string, value: string) => {
+          store.set(key, String(value));
+        },
+        removeItem: (key: string) => {
+          store.delete(key);
+        },
+        clear: () => store.clear(),
+        key: (index: number) => Array.from(store.keys())[index] ?? null,
+        get length() {
+          return store.size;
+        },
+      };
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        writable: true,
+        value: memoryStorage,
+      });
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        writable: true,
+        value: memoryStorage,
+      });
+    } else {
+      window.localStorage.clear();
+    }
     mockSessionState.userRole = "employee";
     mockSessionState.isLoaded = true;
     mockSessionState.organizationName = "Beta Corp";

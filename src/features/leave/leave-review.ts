@@ -10,6 +10,7 @@ export interface LeaveReviewInput {
   fallbackDb?: any;
   actorId: string;
   actorRoleFallback?: string | null;
+  organizationId?: string | null;
   requestId: string;
   action: "approve" | "reject";
   reviewNote: string;
@@ -210,7 +211,7 @@ export async function executeDirectLeaveReview(
 
   const reqOrgId: string | null =
     leaveReq.organization_id || empRecord?.organization_id || null;
-  const callerOrgId: string | null = callerMember?.organization_id || null;
+  const callerOrgId: string | null = callerMember?.organization_id || input.organizationId || null;
 
   if (reqOrgId && callerOrgId && reqOrgId !== callerOrgId) {
     return {

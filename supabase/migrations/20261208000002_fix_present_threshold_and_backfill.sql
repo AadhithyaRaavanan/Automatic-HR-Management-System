@@ -137,7 +137,7 @@ BEGIN
     SELECT EXISTS (
         SELECT 1 FROM public.company_days_off
         WHERE organization_id = v_org_id
-          AND p_work_date BETWEEN start_date AND end_date
+          AND date = p_work_date
           AND (department_id IS NULL OR department_id = v_dept_id)
     ) INTO v_is_company_day_off;
 
@@ -146,9 +146,9 @@ BEGIN
     v_is_weekend := (v_day_of_week = ANY(v_weekly_offs));
 
     SELECT
-        COALESCE(BOOL_OR(COALESCE(is_half_day, FALSE) = FALSE AND COALESCE(half_day_part, 'full') = 'full'), FALSE),
-        COALESCE(BOOL_OR(COALESCE(is_half_day, FALSE) = TRUE AND half_day_part = 'first_half'), FALSE),
-        COALESCE(BOOL_OR(COALESCE(is_half_day, FALSE) = TRUE AND half_day_part = 'second_half'), FALSE)
+        COALESCE(BOOL_OR(COALESCE(day_part, 'full') = 'full'), FALSE),
+        COALESCE(BOOL_OR(day_part = 'first_half'), FALSE),
+        COALESCE(BOOL_OR(day_part = 'second_half'), FALSE)
     INTO v_has_full_leave, v_has_first_half, v_has_second_half
     FROM public.leave_requests
     WHERE employee_id = p_employee_id
@@ -169,7 +169,9 @@ BEGIN
         ), 0)
     INTO v_sessions_count, v_first_in, v_last_out, v_open_sessions, v_total_minutes
     FROM public.attendance_sessions
-    WHERE employee_id = p_employee_id AND work_date = p_work_date;
+    WHERE employee_id = p_employee_id
+      AND organization_id = v_org_id
+      AND work_date = p_work_date;
 
     -- Evaluate punctuality strictly from this day's earliest punch & shift start + grace_minutes
     IF v_first_in IS NOT NULL
@@ -270,7 +272,8 @@ GRANT EXECUTE ON FUNCTION public.recalculate_day(UUID, DATE) TO service_role;
 -- Backfill unlocked attendance_days marked half_day when total_minutes meet the full-day threshold
 WITH threshold_eval AS (
     SELECT
-        ad.id,
+        ad.employee_id,
+        ad.work_date,
         COALESCE(e.work_target_minutes, 480) AS target_minutes,
         GREATEST(1, COALESCE(ap.half_day_minutes, 240)) AS half_day_minutes,
         GREATEST(0, COALESCE(ap.grace_minutes, 15)) AS grace_minutes
@@ -291,5 +294,6 @@ SET status = 'present',
     overtime_minutes = GREATEST(0, ad.total_minutes - te.target_minutes),
     updated_at = pg_catalog.now()
 FROM threshold_eval te
-WHERE ad.id = te.id
+WHERE ad.employee_id = te.employee_id
+  AND ad.work_date = te.work_date
   AND ad.total_minutes >= GREATEST(te.half_day_minutes + 1, te.target_minutes - te.grace_minutes);

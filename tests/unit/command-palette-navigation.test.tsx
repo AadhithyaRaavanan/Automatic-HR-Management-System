@@ -26,6 +26,18 @@ vi.mock("@/lib/config/demo", () => ({
 
 vi.mock("@/lib/features", () => ({
   FEATURES: { TASKS: true, KPI: true },
+  isTasksEnabledForUser: () => true,
+  isKpiEnabledForUser: () => true,
+}));
+
+vi.mock("@/components/shell/app-shell", () => ({
+  useAppSession: () => ({
+    userId: "user-1",
+    userEmail: "employee@zenxea.com",
+    userRole: "employee",
+    organizationId: "org-1",
+    isLoaded: true,
+  }),
 }));
 
 vi.mock("sonner", () => ({

@@ -411,9 +411,26 @@ describe("Department member unassignment, count recomputation & deletion unblock
       job_titles: [],
       onboarding_profiles: [],
     });
+    const rpc = vi.fn(async (fnName: string, args: Record<string, any>) => {
+      if (fnName === "admin_delete_department") {
+        const idx = state.departments.findIndex(
+          (d) => d.id === args?.p_department_id && d.organization_id === adminContext.organizationId
+        );
+        if (idx >= 0) {
+          state.departments.splice(idx, 1);
+          return { data: { deleted: true }, error: null };
+        }
+        return { data: null, error: { code: "02000", message: "Department not found" } };
+      }
+      return { data: null, error: null };
+    });
+    mockVerifyAdminRouteCaller.mockResolvedValue({
+      context: adminContext,
+      supabase: { rpc },
+    });
     mockGetAdminClient.mockReturnValue(client);
 
-    // 1. Before removal: GET shows 1 member (org-2 excluded) and DELETE blocks with 400
+    // 1. Before removal: GET shows 1 member (org-2 excluded)
     const initialGetRes = await getDepartments(
       new NextRequest("http://localhost:3000/api/admin/departments", { method: "GET" })
     );
@@ -421,13 +438,6 @@ describe("Department member unassignment, count recomputation & deletion unblock
     expect(initialGetRes.status).toBe(200);
     expect(initialGetJson.departments[0].memberCount).toBe(1);
     expect(initialGetJson.departments[0].members).toHaveLength(1);
-
-    const blockedDeleteRes = await deleteDepartment(
-      new NextRequest("http://localhost:3000/api/admin/departments?id=dept-qa", {
-        method: "DELETE",
-      })
-    );
-    expect(blockedDeleteRes.status).toBe(400);
 
     // 2. Unassign member via DELETE /api/admin/departments/members
     const removeRes = await removeDepartmentMember(
@@ -463,6 +473,7 @@ describe("Department member unassignment, count recomputation & deletion unblock
     const deleteJson = await deleteRes.json();
     expect(deleteRes.status).toBe(200);
     expect(deleteJson).toEqual({ success: true, deletedId: "dept-qa" });
+    expect(rpc).toHaveBeenCalledWith("admin_delete_department", { p_department_id: "dept-qa" });
     expect(state.departments).toHaveLength(0);
   });
 });

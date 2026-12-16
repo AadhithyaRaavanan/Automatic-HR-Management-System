@@ -60,10 +60,17 @@ interface SanitizedPublishedPayslip {
     proratedBaseSalary?: number;
     lopAmount?: number;
     otherDeductionsTotal?: number;
+    earnings?: Array<{ code?: string; label?: string; amount?: number }>;
     deductions?: Array<{ code?: string; amount?: number }>;
     divisorDays?: number;
     payoutDayOfMonth?: number;
     expectedPayoutDate?: string | null;
+    kpiIncentive?: {
+      enabled?: boolean;
+      applied?: boolean;
+      incentiveAmount?: number;
+      formulaNote?: string;
+    } | null;
   } | null;
 }
 
@@ -180,6 +187,13 @@ export function MyPayslipsView() {
                   payableWorkingDays: currentPayslip.payable_working_days,
                   divisorDays: currentPayslip.calculation_breakdown?.divisorDays,
                   grossPay: currentPayslip.gross_pay,
+                  kpiIncentiveAmount: Number(
+                    currentPayslip.calculation_breakdown?.kpiIncentive?.incentiveAmount ??
+                      currentPayslip.calculation_breakdown?.earnings?.find(
+                        (e) => e.code === "KPI_INCENTIVE"
+                      )?.amount ??
+                      0
+                  ),
                   lopAmount: payslipSplit.lopAmount,
                   otherDeductions: payslipSplit.otherDeductions,
                   totalDeductions: currentPayslip.total_deductions,
@@ -450,6 +464,29 @@ export function MyPayslipsView() {
                     {formatInr(currentPayslip.gross_pay)}
                   </span>
                 </div>
+                {(() => {
+                  const kpiAmt = Number(
+                    currentPayslip.calculation_breakdown?.kpiIncentive?.incentiveAmount ??
+                      currentPayslip.calculation_breakdown?.earnings?.find(
+                        (e) => e.code === "KPI_INCENTIVE"
+                      )?.amount ??
+                      0
+                  );
+                  if (!(kpiAmt > 0)) return null;
+                  return (
+                    <div className="flex items-center justify-between py-2 border-b border-border-light/60">
+                      <span className="text-text-secondary">
+                        KPI Performance Incentive
+                        {currentPayslip.calculation_breakdown?.kpiIncentive?.formulaNote
+                          ? ` (${currentPayslip.calculation_breakdown.kpiIncentive.formulaNote})`
+                          : ""}
+                      </span>
+                      <span className="font-bold text-emerald-700 tabular-nums">
+                        +{formatInr(kpiAmt)}
+                      </span>
+                    </div>
+                  );
+                })()}
                 {(payslipSplit.lopAmount > 0 || currentPayslip.unpaid_days > 0) && (
                   <div className="flex items-center justify-between py-2 border-b border-border-light/60">
                     <span className="text-text-secondary">

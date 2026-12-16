@@ -133,7 +133,7 @@ BEGIN
     SELECT EXISTS (
         SELECT 1 FROM public.company_days_off
         WHERE organization_id = v_org_id
-          AND p_work_date BETWEEN start_date AND end_date
+          AND date = p_work_date
           AND (department_id IS NULL OR department_id = v_dept_id)
     ) INTO v_is_company_day_off;
 
@@ -142,9 +142,9 @@ BEGIN
     v_is_weekend := (v_day_of_week = ANY(v_weekly_offs));
 
     SELECT
-        COALESCE(BOOL_OR(COALESCE(is_half_day, FALSE) = FALSE AND COALESCE(half_day_part, 'full') = 'full'), FALSE),
-        COALESCE(BOOL_OR(COALESCE(is_half_day, FALSE) = TRUE AND half_day_part = 'first_half'), FALSE),
-        COALESCE(BOOL_OR(COALESCE(is_half_day, FALSE) = TRUE AND half_day_part = 'second_half'), FALSE)
+        COALESCE(BOOL_OR(COALESCE(day_part, 'full') = 'full'), FALSE),
+        COALESCE(BOOL_OR(day_part = 'first_half'), FALSE),
+        COALESCE(BOOL_OR(day_part = 'second_half'), FALSE)
     INTO v_has_full_leave, v_has_first_half, v_has_second_half
     FROM public.leave_requests
     WHERE employee_id = p_employee_id
@@ -165,7 +165,9 @@ BEGIN
         ), 0)
     INTO v_sessions_count, v_first_in, v_last_out, v_open_sessions, v_total_minutes
     FROM public.attendance_sessions
-    WHERE employee_id = p_employee_id AND work_date = p_work_date;
+    WHERE employee_id = p_employee_id
+      AND organization_id = v_org_id
+      AND work_date = p_work_date;
 
     -- Evaluate punctuality strictly from this day's earliest punch & shift start + grace_minutes
     IF v_first_in IS NOT NULL
@@ -268,15 +270,15 @@ GRANT EXECUTE ON FUNCTION public.recalculate_day(UUID, DATE) TO service_role;
 -- where the day is leave/holiday/weekend, has no sessions, or earliest check-in was within grace.
 WITH earliest_punches AS (
     SELECT
+        s.organization_id,
         s.employee_id,
         s.work_date,
         MIN(s.check_in_at) AS first_in
     FROM public.attendance_sessions s
-    GROUP BY s.employee_id, s.work_date
+    GROUP BY s.organization_id, s.employee_id, s.work_date
 ),
 evaluated AS (
     SELECT
-        ad.id,
         ad.employee_id,
         ad.work_date,
         COALESCE(
@@ -301,7 +303,9 @@ evaluated AS (
         LIMIT 1
     ) ap ON TRUE
     LEFT JOIN earliest_punches ep
-        ON ep.employee_id = ad.employee_id AND ep.work_date = ad.work_date
+        ON ep.organization_id = ad.organization_id
+       AND ep.employee_id = ad.employee_id
+       AND ep.work_date = ad.work_date
     WHERE ad.is_late = TRUE
       AND ad.locked = FALSE
 )
@@ -309,7 +313,8 @@ UPDATE public.attendance_days ad
 SET is_late = FALSE,
     updated_at = pg_catalog.now()
 FROM evaluated ev
-WHERE ad.id = ev.id
+WHERE ad.employee_id = ev.employee_id
+  AND ad.work_date = ev.work_date
   AND (
       ev.status IN ('leave', 'holiday', 'weekend')
       OR ev.first_in IS NULL

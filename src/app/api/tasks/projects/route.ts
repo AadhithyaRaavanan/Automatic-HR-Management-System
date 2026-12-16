@@ -163,17 +163,36 @@ export async function POST(request: NextRequest) {
     .select("*")
     .single();
 
-  if (insertRes?.error && isMissingColumnOrRelationError(insertRes.error)) {
+  const optionalInsertCols = new Set([
+    "department_id",
+    "department_ids",
+    "incharge_id",
+    "assignment_type",
+    "code",
+    "description",
+  ]);
+  const currentPayload: Record<string, any> = { ...fullInsertPayload };
+  for (let attempt = 0; attempt < 6 && insertRes?.error && isMissingColumnOrRelationError(insertRes.error); attempt++) {
+    const missingCol = extractMissingColumnName(insertRes.error);
+    if (missingCol && optionalInsertCols.has(missingCol) && missingCol in currentPayload) {
+      delete currentPayload[missingCol];
+    } else if (missingCol === null) {
+      insertRes = await dbClient
+        .from("projects")
+        .insert({
+          organization_id: effectiveOrgId,
+          name,
+          created_by: userId,
+        })
+        .select("*")
+        .single();
+      break;
+    } else {
+      break;
+    }
     insertRes = await dbClient
       .from("projects")
-      .insert({
-        organization_id: effectiveOrgId,
-        department_id: resolvedPrimaryDeptId,
-        name,
-        code,
-        description,
-        created_by: userId,
-      })
+      .insert({ ...currentPayload })
       .select("*")
       .single();
   }
@@ -348,7 +367,7 @@ export async function GET(request: NextRequest) {
   }
 
   if (res?.error && isMissingColumnOrRel(res.error) && !isMissingRelation(res.error)) {
-    res = await runProjectsQuery("*", false);
+    res = await runProjectsQuery("id, organization_id, name, status", true);
   }
 
   if (res?.error && isMissingRelation(res.error)) {

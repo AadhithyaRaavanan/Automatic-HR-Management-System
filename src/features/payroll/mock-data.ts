@@ -1350,6 +1350,7 @@ export function formatPayrollCalculationFormula(params: {
   scheduledWorkingDays?: number;
   eligibleWorkingDays?: number;
   isOpenPeriod?: boolean;
+  kpiIncentiveAmount?: number;
   lopAmount?: number;
   otherDeductions?: number;
   netPay: number;
@@ -1364,6 +1365,7 @@ export function formatPayrollCalculationFormula(params: {
     scheduledWorkingDays,
     eligibleWorkingDays,
     isOpenPeriod = false,
+    kpiIncentiveAmount = 0,
     lopAmount = 0,
     otherDeductions = 0,
     netPay,
@@ -1381,6 +1383,8 @@ export function formatPayrollCalculationFormula(params: {
     ? String(payableWorkingDays)
     : String(Number(payableWorkingDays.toFixed(2)));
 
+  const kpiSuffix =
+    kpiIncentiveAmount > 0 ? ` + ${formatInr(kpiIncentiveAmount)} KPI incentive` : "";
   const otherDedSuffix =
     otherDeductions > 0 ? ` - ${formatInr(otherDeductions)} deductions` : "";
   const fullDedParts: string[] = [];
@@ -1389,7 +1393,7 @@ export function formatPayrollCalculationFormula(params: {
   const fullDedSuffix = fullDedParts.length > 0 ? ` ${fullDedParts.join(" ")}` : "";
 
   if (!includeDailyRate) {
-    return `How this was calculated: ${salaryStr} for ${daysStr} payable days${otherDedSuffix} = ${netStr}`;
+    return `How this was calculated: ${salaryStr} for ${daysStr} payable days${kpiSuffix}${otherDedSuffix} = ${netStr}`;
   }
 
   const isMidMonthProrated =
@@ -1400,16 +1404,16 @@ export function formatPayrollCalculationFormula(params: {
 
   if (divisorMode === "30_days" || divisorMode === "calendar_days") {
     if (isMidMonthProrated) {
-      return `How this was calculated: ${salaryStr} × ${eligibleWorkingDays}/${scheduledWorkingDays} eligible days (${dailyStr}/day on ${divisorDays}d basis)${fullDedSuffix} = ${netStr}`;
+      return `How this was calculated: ${salaryStr} × ${eligibleWorkingDays}/${scheduledWorkingDays} eligible days (${dailyStr}/day on ${divisorDays}d basis)${kpiSuffix}${fullDedSuffix} = ${netStr}`;
     }
-    return `How this was calculated: ${salaryStr} (${dailyStr}/day on ${divisorDays}d basis)${fullDedSuffix} = ${netStr}`;
+    return `How this was calculated: ${salaryStr} (${dailyStr}/day on ${divisorDays}d basis)${kpiSuffix}${fullDedSuffix} = ${netStr}`;
   }
 
   if (isMidMonthProrated && !isOpenPeriod) {
-    return `How this was calculated: ${salaryStr} ÷ ${divisorDays} = ${dailyStr}/day × ${eligibleWorkingDays}/${scheduledWorkingDays} eligible days${fullDedSuffix} = ${netStr}`;
+    return `How this was calculated: ${salaryStr} ÷ ${divisorDays} = ${dailyStr}/day × ${eligibleWorkingDays}/${scheduledWorkingDays} eligible days${kpiSuffix}${fullDedSuffix} = ${netStr}`;
   }
 
   // Under scheduled_working_days (and open periods), payableWorkingDays already excludes unpaid/LOP days,
   // so multiplying dailyRate × payableWorkingDays reconciles directly to gross earned before fixed deductions.
-  return `How this was calculated: ${salaryStr} ÷ ${divisorDays} = ${dailyStr}/day × ${daysStr} payable days${otherDedSuffix} = ${netStr}`;
+  return `How this was calculated: ${salaryStr} ÷ ${divisorDays} = ${dailyStr}/day × ${daysStr} payable days${kpiSuffix}${otherDedSuffix} = ${netStr}`;
 }

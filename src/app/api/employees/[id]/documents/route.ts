@@ -3,6 +3,11 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { verifyAdminRouteCaller } from "@/features/auth/admin-guard";
 import { verifyTargetEmployeeInOrg } from "@/features/auth/tenant-context";
 import { requireApprovedUser } from "@/features/auth/require-approved-user";
+import {
+  ONBOARDING_DOCS_BUCKET,
+  detectFileMimeAndExtension,
+  ensureOnboardingDocsBucket,
+} from "@/features/onboarding/storage";
 
 export const dynamic = "force-dynamic";
 
@@ -73,10 +78,11 @@ export async function POST(
 
     const targetUserId = emp.id;
 
-    // Fetch onboarding profile
+    // Fetch onboarding profile scoped to caller's organization
     let { data: onb } = await (supabaseAdmin as any)
       .from("onboarding_profiles")
       .select("*")
+      .eq("organization_id", callerOrgId)
       .eq("user_id", targetUserId)
       .maybeSingle();
 
@@ -84,6 +90,7 @@ export async function POST(
       const { data: onbByEmail } = await (supabaseAdmin as any)
         .from("onboarding_profiles")
         .select("*")
+        .eq("organization_id", callerOrgId)
         .eq("personal_email", emp.email)
         .maybeSingle();
       onb = onbByEmail;
@@ -109,16 +116,44 @@ export async function POST(
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    // Upload to Supabase storage bucket
-    const { error: uploadErr } = await (supabaseAdmin as any).storage
-      .from("onboarding-documents")
-      .upload(storagePath, buffer, {
-        contentType: file.type || "application/pdf",
-        upsert: true,
-      });
+    const detected = detectFileMimeAndExtension(buffer, file.name);
+    if (!detected.valid) {
+      return NextResponse.json(
+        { error: "Unsupported file format. Please upload a valid PDF, JPG, or PNG file." },
+        { status: 400 }
+      );
+    }
+
+    // Upload to canonical Supabase storage bucket (auto-provision if missing)
+    const uploadToBucket = () =>
+      (supabaseAdmin as any).storage
+        .from(ONBOARDING_DOCS_BUCKET)
+        .upload(storagePath, buffer, {
+          contentType: detected.mime || file.type || "application/pdf",
+          upsert: true,
+        });
+
+    let { error: uploadErr } = await uploadToBucket();
+    if (uploadErr && /bucket\s+not\s+found|does\s+not\s+exist/i.test(String(uploadErr.message || ""))) {
+      const ensured = await ensureOnboardingDocsBucket();
+      if (ensured.ok) {
+        const retry = await uploadToBucket();
+        uploadErr = retry.error;
+      }
+    }
 
     if (uploadErr) {
-      return NextResponse.json({ error: uploadErr.message || "Failed to upload file to storage." }, { status: 500 });
+      const isBucketMissing = /bucket\s+not\s+found|does\s+not\s+exist/i.test(
+        String(uploadErr.message || "")
+      );
+      return NextResponse.json(
+        {
+          error: isBucketMissing
+            ? `Storage bucket '${ONBOARDING_DOCS_BUCKET}' is not provisioned in Supabase. Create the private '${ONBOARDING_DOCS_BUCKET}' bucket in Supabase Storage or run the storage migration.`
+            : uploadErr.message || "Failed to upload file to storage.",
+        },
+        { status: isBucketMissing ? 503 : 500 }
+      );
     }
 
     // Insert into onboarding_documents table
@@ -211,10 +246,11 @@ export async function PATCH(
       );
     }
 
-    // Fetch onboarding profile
+    // Fetch onboarding profile scoped to caller's organization
     const { data: onb } = await (supabaseAdmin as any)
       .from("onboarding_profiles")
       .select("*")
+      .eq("organization_id", authResult.context.organizationId)
       .eq("user_id", doc.user_id)
       .maybeSingle();
 

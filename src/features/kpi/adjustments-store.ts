@@ -8,6 +8,7 @@ const KPI_ADJUSTMENT_SAVED_ACTION = "KPI_ADJUSTMENT_SAVED";
 
 export interface KpiAdjustmentRecord {
   id: string;
+  organization_id?: string | null;
   employee_id: string;
   metric: string;
   period_start: string;
@@ -47,6 +48,7 @@ function normalizeAdjustmentRecord(
 
   return {
     id: typeof data.id === "string" ? data.id : fallbackId || randomUUID(),
+    ...(typeof data.organization_id === "string" ? { organization_id: data.organization_id } : {}),
     employee_id: data.employee_id,
     metric: data.metric,
     period_start: typeof data.period_start === "string" ? data.period_start : "",
@@ -78,6 +80,7 @@ export async function saveFallbackAdjustmentToAuditLogs(
   const id = randomUUID();
   const record: KpiAdjustmentRecord = {
     id,
+    ...(params.organizationId ? { organization_id: params.organizationId } : {}),
     employee_id: params.employeeId,
     metric: params.metric,
     period_start: params.periodStart,
@@ -107,6 +110,7 @@ export async function saveFallbackAdjustmentToAuditLogs(
 export async function listFallbackAdjustmentsFromAuditLogs(
   admin: any,
   filters: {
+    organizationId?: string | null;
     employeeId: string;
     from: string;
     to: string;
@@ -128,6 +132,10 @@ export async function listFallbackAdjustmentsFromAuditLogs(
   for (const row of Array.isArray(data) ? data : []) {
     const parsed = normalizeAdjustmentRecord(row?.new_data, row?.record_id, row?.created_at);
     if (!parsed) continue;
+    const rowOrgId = (row as any)?.organization_id ?? parsed.organization_id;
+    if (filters.organizationId && rowOrgId && rowOrgId !== filters.organizationId) {
+      continue;
+    }
     if (parsed.employee_id !== filters.employeeId) continue;
     if (filters.metric && parsed.metric !== filters.metric) continue;
     if (parsed.period_start && parsed.period_end) {

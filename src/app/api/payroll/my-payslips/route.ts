@@ -81,6 +81,16 @@ export async function GET(request: NextRequest) {
               divisorDays: p.calculation_breakdown.divisorDays,
               payoutDayOfMonth: p.calculation_breakdown.payoutDayOfMonth,
               expectedPayoutDate: p.calculation_breakdown.expectedPayoutDate,
+              kpiIncentive: p.calculation_breakdown.kpiIncentive
+                ? {
+                    enabled: Boolean(p.calculation_breakdown.kpiIncentive.enabled),
+                    applied: Boolean(p.calculation_breakdown.kpiIncentive.applied),
+                    incentiveAmount: Number(
+                      p.calculation_breakdown.kpiIncentive.incentiveAmount || 0
+                    ),
+                    formulaNote: p.calculation_breakdown.kpiIncentive.formulaNote || "",
+                  }
+                : null,
             }
           : null,
       }));

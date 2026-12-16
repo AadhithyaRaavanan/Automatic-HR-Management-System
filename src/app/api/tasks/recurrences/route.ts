@@ -41,12 +41,13 @@ export async function POST(request: NextRequest) {
       return authResult.response;
     }
 
-    const { user, organizationId: orgId } = authResult;
+    const { user, role, organizationId: orgId } = authResult;
     if (!orgId) {
       return NextResponse.json({ error: "Forbidden: Active organization required." }, { status: 403 });
     }
     const adminClient = (getAdminClient() || supabaseAdmin) as any;
     const body = await request.json().catch(() => ({}));
+    const callerRole = String(role || "employee").toLowerCase();
 
     const {
       task_type_id,
@@ -62,6 +63,29 @@ export async function POST(request: NextRequest) {
       next_run_date,
       end_date,
     } = body;
+
+    if (assignee_id && assignee_id !== user.id && ["employee", "team_lead"].includes(callerRole)) {
+      return NextResponse.json(
+        { error: "Forbidden: Only managers, HR, or administrators can schedule recurring tasks for other employees." },
+        { status: 403 }
+      );
+    }
+
+    if (assignee_id) {
+      const { data: assigneeEmp } = await adminClient
+        .from("employees")
+        .select("id")
+        .eq("id", assignee_id)
+        .eq("organization_id", orgId)
+        .eq("status", "active")
+        .maybeSingle();
+      if (!assigneeEmp) {
+        return NextResponse.json(
+          { error: "Assignee must be an active employee in your organization." },
+          { status: 400 }
+        );
+      }
+    }
 
     if (!title || title.trim().length < 2) {
       return NextResponse.json({ error: "Title must be at least 2 characters." }, { status: 400 });

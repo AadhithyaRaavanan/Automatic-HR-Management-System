@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveTenantCaller } from "@/features/auth/tenant-context";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { DEFAULT_PAYROLL_POLICY } from "@/features/payroll/engine/calendar";
+import { DEFAULT_KPI_INCENTIVE_CONFIG, DEFAULT_PAYROLL_POLICY } from "@/features/payroll/engine/calendar";
 import type {
+  KpiIncentiveConfig,
   PayrollDivisorMode,
   PayrollPolicyConfig,
   PayrollSaturdayRule,
   PayrollWeeklyOffWorkRule,
 } from "@/features/payroll/engine/types";
 import { isLocalDevDemoPayrollAllowed } from "@/features/payroll/server/dev-demo-store";
-import { isMissingPayrollTableError } from "@/features/payroll/server/payroll-data-loader";
+import {
+  isMissingPayrollTableError,
+  normalizeKpiIncentiveConfig,
+} from "@/features/payroll/server/payroll-data-loader";
 
 export const dynamic = "force-dynamic";
 
@@ -124,6 +128,7 @@ export async function GET(request: NextRequest) {
           : DEFAULT_PAYROLL_POLICY.payoutDayOfMonth,
       payoutNonWorkingAdjustment:
         p?.payout_non_working_adjustment || DEFAULT_PAYROLL_POLICY.payoutNonWorkingAdjustment,
+      kpiIncentiveConfig: normalizeKpiIncentiveConfig(p?.kpi_incentive_config),
     };
 
     const holidays: StoredHoliday[] = Array.isArray(holRes?.data)
@@ -192,7 +197,6 @@ export async function PUT(request: NextRequest) {
         : new Date().toISOString().slice(0, 10);
 
     const policyVersion = String(body?.policyVersion || DEFAULT_PAYROLL_POLICY.policyVersion).trim();
-
     const db = getAdminClient() as any;
 
     const { data: existing } = await db
@@ -203,6 +207,21 @@ export async function PUT(request: NextRequest) {
       .order("effective_from", { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    const kpiIncentiveConfig: KpiIncentiveConfig =
+      body?.kpiIncentiveConfig !== undefined
+        ? normalizeKpiIncentiveConfig(body.kpiIncentiveConfig)
+        : normalizeKpiIncentiveConfig(
+            existing?.id
+              ? (
+                  await db
+                    .from("payroll_policies")
+                    .select("kpi_incentive_config")
+                    .eq("id", existing.id)
+                    .maybeSingle()
+                )?.data?.kpi_incentive_config
+              : DEFAULT_KPI_INCENTIVE_CONFIG
+          );
 
     const baseRow = {
       organization_id: auth.context.organizationId,
@@ -220,6 +239,7 @@ export async function PUT(request: NextRequest) {
       custom_divisor_days: customDivisorDays,
       saturday_rule: saturdayRule,
       weekly_off_work_rule: weeklyOffWorkRule,
+      kpi_incentive_config: kpiIncentiveConfig,
     };
 
     let res = existing?.id
@@ -259,6 +279,7 @@ export async function PUT(request: NextRequest) {
           weeklyOffDays,
           saturdayRule,
           weeklyOffWorkRule,
+          kpiIncentiveConfig,
         };
         return NextResponse.json({ policy: dev.policy });
       }
@@ -279,6 +300,7 @@ export async function PUT(request: NextRequest) {
         effectiveFrom,
         weeklyOffWorkRule,
         roundingMode: baseRow.rounding_mode,
+        kpiIncentiveConfig,
       },
     });
   } catch (err: any) {

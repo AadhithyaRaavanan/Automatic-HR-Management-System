@@ -65,7 +65,13 @@ export function resolveAttendanceDayStatus(
   if (params.hasOpenSession) {
     return "unrecorded";
   }
-  if (mins >= halfDay || existingStatus === "half_day") {
+  if (
+    mins >= halfDay ||
+    (existingStatus === "half_day" &&
+      !params.hasAnySession &&
+      !params.isWeekend &&
+      !params.isHoliday)
+  ) {
     return "half_day";
   }
 

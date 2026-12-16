@@ -532,7 +532,7 @@ export async function resolveTenantCaller(
         }
       }
 
-      if (!localEmp && user.email) {
+      if (!localEmp && user.email && process.env.NODE_ENV !== "production") {
         try {
           const empBaseQ = readClient
             .from("employees")
@@ -899,8 +899,39 @@ export async function verifyTargetEmployeeInOrg(
     if (targetEmp.manager_id === context.userId) {
       return { allowed: true, employee: targetEmp };
     }
-    if (context.departmentId && targetEmp.department_id === context.departmentId) {
-      return { allowed: true, employee: targetEmp };
+    if (targetEmp.department_id) {
+      try {
+        const { data: headedDept } = await (supabaseAdmin.from("departments") as any)
+          .select("id")
+          .eq("organization_id", context.organizationId)
+          .eq("id", targetEmp.department_id)
+          .eq("department_head_id", context.userId)
+          .maybeSingle();
+        if (headedDept?.id) {
+          return { allowed: true, employee: targetEmp };
+        }
+      } catch {}
+    }
+    if (context.role === "team_lead") {
+      try {
+        const { data: ledTeams } = await (supabaseAdmin as any)
+          .from("teams")
+          .select("id")
+          .eq("organization_id", context.organizationId)
+          .eq("team_lead_id", context.userId);
+        const teamIds = (ledTeams || []).map((t: any) => t.id).filter(Boolean);
+        if (teamIds.length > 0) {
+          const { data: tmRow } = await (supabaseAdmin as any)
+            .from("team_members")
+            .select("team_id")
+            .eq("employee_id", targetEmp.id)
+            .in("team_id", teamIds)
+            .maybeSingle();
+          if (tmRow?.team_id) {
+            return { allowed: true, employee: targetEmp };
+          }
+        }
+      } catch {}
     }
     return { allowed: false, employee: targetEmp };
   }

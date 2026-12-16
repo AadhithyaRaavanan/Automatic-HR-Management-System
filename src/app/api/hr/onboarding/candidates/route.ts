@@ -108,9 +108,13 @@ export async function GET(request: NextRequest) {
         .order("uploaded_at", { ascending: true });
     }
 
-    const candidates = Array.isArray(profilesRes.data) ? [...profilesRes.data] : [];
+    const candidates = (Array.isArray(profilesRes.data) ? profilesRes.data : []).filter(
+      (p: any) => !p?.organization_id || p.organization_id === orgId
+    );
     const fetchErr = profilesRes.error;
-    const allDocs = Array.isArray(docsRes.data) ? docsRes.data : [];
+    const allDocs = (Array.isArray(docsRes.data) ? docsRes.data : []).filter(
+      (d: any) => !d?.organization_id || d.organization_id === orgId
+    );
 
     if (fetchErr) {
       return NextResponse.json({ error: fetchErr.message }, { status: 500 });

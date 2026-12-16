@@ -77,6 +77,7 @@ export async function POST(request: NextRequest) {
         db: supabaseAdmin,
         actorId: context.userId,
         actorRoleFallback: context.role,
+        organizationId: context.organizationId,
         requestId,
         action,
         reviewNote: trimmedNote,

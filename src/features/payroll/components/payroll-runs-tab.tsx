@@ -227,6 +227,39 @@ export function PayrollRunsTab({
   const [selectedRowIds, setSelectedRowIds] = React.useState<Set<string>>(() => new Set());
   const [bulkApproveConfirmOpen, setBulkApproveConfirmOpen] = React.useState(false);
   const [compareRevisionId, setCompareRevisionId] = React.useState<string>("");
+  const [kpiRulesModalOpen, setKpiRulesModalOpen] = React.useState(false);
+  const [kpiRulesLoading, setKpiRulesLoading] = React.useState(false);
+  const [kpiRulesSaving, setKpiRulesSaving] = React.useState(false);
+  const [kpiRulesPolicySnapshot, setKpiRulesPolicySnapshot] = React.useState<Record<string, any> | null>(null);
+  const [kpiRulesForm, setKpiRulesForm] = React.useState<{
+    enabled: boolean;
+    mode: "fixed_bonus" | "percent_of_salary" | "slab_bonus";
+    minScoreThreshold: number;
+    maxIncentiveCap: number;
+    fixedBonusAmount: number;
+    percentOfMonthlySalary: number;
+    eligibleCategories: string[];
+    evaluationPeriod: "payroll_month" | "previous_month";
+    incompleteKpiHandling: "flag_for_review" | "skip_incentive";
+    slabs: Array<{ minScore: number; bonusAmount: number; percentOfSalary?: number }>;
+  }>({
+    enabled: false,
+    mode: "slab_bonus",
+    minScoreThreshold: 75,
+    maxIncentiveCap: 5000,
+    fixedBonusAmount: 1500,
+    percentOfMonthlySalary: 5,
+    eligibleCategories: ["full_time", "part_time", "intern"],
+    evaluationPeriod: "payroll_month",
+    incompleteKpiHandling: "flag_for_review",
+    slabs: [
+      { minScore: 90, bonusAmount: 3000, percentOfSalary: 10 },
+      { minScore: 75, bonusAmount: 1500, percentOfSalary: 5 },
+    ],
+  });
+  const [kpiOverrideModalOpen, setKpiOverrideModalOpen] = React.useState(false);
+  const [kpiOverrideAmountInput, setKpiOverrideAmountInput] = React.useState("0");
+  const [kpiOverrideReasonInput, setKpiOverrideReasonInput] = React.useState("");
 
   const [run, setRun] = React.useState<PersistedPayrollRunRow | null>(initialRun);
   const [isStale, setIsStale] = React.useState(false);
@@ -874,6 +907,196 @@ export function PayrollRunsTab({
     }
   };
 
+  const openKpiRulesModal = async () => {
+    setKpiRulesModalOpen(true);
+    setKpiRulesLoading(true);
+    try {
+      const targetYear = Number(selectedMonthKey.split("-")[0]) || 2026;
+      const headers: Record<string, string> = {};
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      const res = await fetch(`/api/payroll/settings?year=${targetYear}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(data?.error || "Failed to load KPI bonus rules.");
+        return;
+      }
+      if (data?.policy) {
+        setKpiRulesPolicySnapshot(data.policy);
+        if (data.policy.kpiIncentiveConfig) {
+          const cfg = data.policy.kpiIncentiveConfig;
+          setKpiRulesForm({
+            enabled: Boolean(cfg.enabled),
+            mode: cfg.mode || "slab_bonus",
+            minScoreThreshold: Number(cfg.minScoreThreshold ?? 75),
+            maxIncentiveCap: Number(cfg.maxIncentiveCap ?? 5000),
+            fixedBonusAmount: Number(cfg.fixedBonusAmount ?? 1500),
+            percentOfMonthlySalary: Number(cfg.percentOfMonthlySalary ?? 5),
+            eligibleCategories: Array.isArray(cfg.eligibleCategories) && cfg.eligibleCategories.length > 0
+              ? cfg.eligibleCategories
+              : ["full_time", "part_time", "intern"],
+            evaluationPeriod: cfg.evaluationPeriod === "previous_month" ? "previous_month" : "payroll_month",
+            incompleteKpiHandling: cfg.incompleteKpiHandling === "skip_incentive" ? "skip_incentive" : "flag_for_review",
+            slabs:
+              Array.isArray(cfg.slabs) && cfg.slabs.length > 0
+                ? cfg.slabs.map((s: any) => ({
+                    minScore: Number(s.minScore ?? 75),
+                    bonusAmount: Number(s.bonusAmount ?? 0),
+                    percentOfSalary: s.percentOfSalary !== undefined ? Number(s.percentOfSalary) : undefined,
+                  }))
+                : [
+                    { minScore: 90, bonusAmount: 3000, percentOfSalary: 10 },
+                    { minScore: 75, bonusAmount: 1500, percentOfSalary: 5 },
+                  ],
+          });
+        }
+      }
+    } catch {
+      toast.error("Network error loading KPI bonus rules.");
+    } finally {
+      setKpiRulesLoading(false);
+    }
+  };
+
+  const handleSaveKpiRules = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKpiRulesSaving(true);
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      const payload = {
+        ...(kpiRulesPolicySnapshot || {}),
+        kpiIncentiveConfig: kpiRulesForm,
+      };
+      const res = await fetch("/api/payroll/settings", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(data?.error || "Failed to update KPI bonus rules.");
+        return;
+      }
+      if (data?.policy) {
+        setKpiRulesPolicySnapshot(data.policy);
+      }
+      runCacheRef.current.clear();
+      setKpiRulesModalOpen(false);
+      toast.success(
+        kpiRulesForm.enabled
+          ? "KPI incentive rules saved. Additive KPI bonuses will be evaluated for this organization."
+          : "KPI incentive rules saved (opt-in incentives disabled)."
+      );
+      await fetchOverview();
+      await fetchRunState({ forceFresh: true });
+    } catch {
+      toast.error("Network error saving KPI bonus rules.");
+    } finally {
+      setKpiRulesSaving(false);
+    }
+  };
+
+  const handleSaveKpiOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedAmount = Number(kpiOverrideAmountInput);
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+      toast.error("Incentive override amount must be a non-negative number.");
+      return;
+    }
+    if (kpiOverrideReasonInput.trim().length < 5) {
+      toast.error("Please provide an audit reason of at least 5 characters.");
+      return;
+    }
+    setBusyAction("kpi_override");
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      const res = await fetch("/api/payroll/runs", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify({
+          action: "kpi_override",
+          employeeId: employee.employeeId,
+          monthKey: selectedMonthKey,
+          kpiIncentiveOverride: {
+            amount: Math.round(parsedAmount),
+            reason: kpiOverrideReasonInput.trim(),
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(data?.error || "Failed to apply KPI incentive override.");
+        return;
+      }
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      applySnapshotToState(cacheKey, {
+        run: data.run || run,
+        isStale: Boolean(data.isStale),
+        liveCalculation: data.liveCalculation || liveCalc,
+        revisionSummary: data.revisionSummary ?? revisionSummary,
+        revisions: Array.isArray(data.revisions) ? data.revisions : revisions,
+        exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
+        maskedPaymentDestination: data.maskedPaymentDestination ?? maskedDest,
+      });
+      runCacheRef.current.clear();
+      setKpiOverrideModalOpen(false);
+      toast.success(`Applied KPI incentive override for ${employee.fullName}.`);
+      await fetchOverview();
+    } catch {
+      toast.error("Network error applying KPI incentive override.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClearKpiOverride = async () => {
+    setBusyAction("kpi_override");
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (organizationId) headers["x-organization-id"] = organizationId;
+      const res = await fetch("/api/payroll/runs", {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: JSON.stringify({
+          action: "kpi_override",
+          employeeId: employee.employeeId,
+          monthKey: selectedMonthKey,
+          kpiIncentiveOverride: { clear: true },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        toast.error(data?.error || "Failed to clear KPI incentive override.");
+        return;
+      }
+      const cacheKey = `${employee.employeeId}:${selectedMonthKey}:${employee.profile.monthlySalary}:${employee.profile.updatedAt}`;
+      applySnapshotToState(cacheKey, {
+        run: data.run || run,
+        isStale: Boolean(data.isStale),
+        liveCalculation: data.liveCalculation || liveCalc,
+        revisionSummary: data.revisionSummary ?? revisionSummary,
+        revisions: Array.isArray(data.revisions) ? data.revisions : revisions,
+        exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
+        maskedPaymentDestination: data.maskedPaymentDestination ?? maskedDest,
+      });
+      runCacheRef.current.clear();
+      toast.success(`Cleared KPI incentive override for ${employee.fullName}.`);
+      await fetchOverview();
+    } catch {
+      toast.error("Network error clearing KPI incentive override.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const snapshotMonthlySalary = React.useMemo(() => {
     if (!activeCalc) return 0;
     const direct = Number(activeCalc.monthlySalary || 0);
@@ -1233,6 +1456,18 @@ export function PayrollRunsTab({
                     className="px-2.5 py-1.5 rounded-full text-[11px] font-semibold bg-card-subtle text-text-secondary border border-border-light hover:text-text-primary transition-colors cursor-pointer"
                   >
                     Show all ({overviewRows.length})
+                  </button>
+                )}
+
+                {isAdminOrHr && (
+                  <button
+                    type="button"
+                    onClick={openKpiRulesModal}
+                    disabled={busyAction !== null}
+                    className="px-3 py-1.5 rounded-xl bg-card-subtle hover:bg-card border border-border-light text-xs font-bold text-text-primary inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-brand-purple" />
+                    <span>KPI Bonus Rules</span>
                   </button>
                 )}
 
@@ -1990,10 +2225,93 @@ export function PayrollRunsTab({
                         isOpenPeriod: activeCalc.calendar.isOpenPeriod,
                         lopAmount,
                         otherDeductions,
+                        kpiIncentiveAmount: activeCalc.kpiIncentive?.incentiveAmount ?? 0,
                         netPay: activeCalc.netPay,
                         includeDailyRate: isAdminOrHr,
                       })}
                     </div>
+
+                    {/* Opt-In KPI Performance Incentive Card */}
+                    {activeCalc.kpiIncentive?.enabled && (
+                      <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold text-text-primary">
+                              KPI Performance Incentive
+                            </span>
+                            {activeCalc.kpiIncentive.isOverridden ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                                Manual Override
+                              </span>
+                            ) : activeCalc.kpiIncentive.dataStatus === "incomplete" ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                Incomplete KPI Data
+                              </span>
+                            ) : /excluded by KPI incentive policy/i.test(
+                                activeCalc.kpiIncentive.formulaNote || ""
+                              ) ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                Category Ineligible
+                              </span>
+                            ) : activeCalc.kpiIncentive.applied ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                Additive Bonus
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                                Below Threshold
+                              </span>
+                            )}
+                            <span className="text-[11px] font-extrabold text-emerald-700 tabular-nums">
+                              +{formatInr(activeCalc.kpiIncentive.incentiveAmount)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-text-secondary">
+                            {activeCalc.kpiIncentive.formulaNote ||
+                              `Evaluated for ${activeCalc.kpiIncentive.evaluationMonthKey} · Threshold ${activeCalc.kpiIncentive.minScoreThreshold}%`}
+                            {activeCalc.kpiIncentive.overrideReason
+                              ? ` · Reason: ${activeCalc.kpiIncentive.overrideReason}`
+                              : ""}
+                          </p>
+                        </div>
+
+                        {isAdminOrHr && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={busyAction !== null || isImmutable}
+                              title={
+                                isImmutable
+                                  ? "Approved or paid snapshots are immutable — create a revision to adjust."
+                                  : "Override KPI performance incentive for this employee"
+                              }
+                              onClick={() => {
+                                setKpiOverrideAmountInput(
+                                  String(activeCalc.kpiIncentive?.incentiveAmount ?? 0)
+                                );
+                                setKpiOverrideReasonInput(
+                                  activeCalc.kpiIncentive?.overrideReason || ""
+                                );
+                                setKpiOverrideModalOpen(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-card hover:bg-card-subtle border border-border-light text-[11px] font-bold text-text-primary cursor-pointer disabled:opacity-50"
+                            >
+                              Override Incentive
+                            </button>
+                            {activeCalc.kpiIncentive.isOverridden && !isImmutable && (
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={handleClearKpiOverride}
+                                className="px-2.5 py-1 rounded-lg bg-card hover:bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-700 cursor-pointer disabled:opacity-50"
+                              >
+                                Clear Override
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Collapsible Leave Quota Summary Bar */}
                     <div className="rounded-xl border border-border-light overflow-hidden">
@@ -2660,6 +2978,338 @@ export function PayrollRunsTab({
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
             >
               {busyAction === "reconcile" ? "Verifying..." : "Submit Verification"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* KPI Bonus Rules Modal */}
+      <Modal
+        open={kpiRulesModalOpen}
+        onOpenChange={setKpiRulesModalOpen}
+        title="KPI Performance Incentive Rules"
+        description="Opt-in additive bonus policy per organization. Contractual base salary is never reduced by low KPI scores."
+        className="max-w-xl"
+      >
+        {kpiRulesLoading ? (
+          <div className="py-8 flex items-center justify-center gap-2 text-xs text-text-secondary">
+            <Loader2 className="w-4 h-4 animate-spin text-brand-purple" />
+            <span>Loading KPI bonus policy...</span>
+          </div>
+        ) : (
+          <form onSubmit={handleSaveKpiRules} className="space-y-4 text-xs">
+            <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-card-subtle border border-border-light cursor-pointer">
+              <div>
+                <span className="font-bold text-text-primary block">
+                  Enable KPI Performance Incentives (Opt-In)
+                </span>
+                <span className="text-[11px] text-text-secondary">
+                  Disabled by default so base payroll runs remain unchanged unless opted in.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={kpiRulesForm.enabled}
+                onChange={(e) =>
+                  setKpiRulesForm((prev) => ({ ...prev, enabled: e.target.checked }))
+                }
+                className="rounded border-border-light cursor-pointer"
+              />
+            </label>
+
+            {kpiRulesForm.enabled && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                      Bonus Calculation Mode
+                    </label>
+                    <select
+                      value={kpiRulesForm.mode}
+                      onChange={(e) =>
+                        setKpiRulesForm((prev) => ({
+                          ...prev,
+                          mode: e.target.value as "fixed_bonus" | "percent_of_salary" | "slab_bonus",
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary"
+                    >
+                      <option value="slab_bonus">Tiered Score Slabs</option>
+                      <option value="fixed_bonus">Flat Bonus Above Threshold</option>
+                      <option value="percent_of_salary">% of Monthly Salary</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                      KPI Evaluation Period
+                    </label>
+                    <select
+                      value={kpiRulesForm.evaluationPeriod}
+                      onChange={(e) =>
+                        setKpiRulesForm((prev) => ({
+                          ...prev,
+                          evaluationPeriod: e.target.value as "payroll_month" | "previous_month",
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary"
+                    >
+                      <option value="payroll_month">Same Payroll Month</option>
+                      <option value="previous_month">Previous Completed Month</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                      Minimum KPI Score (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={kpiRulesForm.minScoreThreshold}
+                      onChange={(e) =>
+                        setKpiRulesForm((prev) => ({
+                          ...prev,
+                          minScoreThreshold: Number(e.target.value || 0),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                      Max Incentive Cap (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={kpiRulesForm.maxIncentiveCap}
+                      onChange={(e) =>
+                        setKpiRulesForm((prev) => ({
+                          ...prev,
+                          maxIncentiveCap: Number(e.target.value || 0),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+                    />
+                  </div>
+
+                  {kpiRulesForm.mode === "fixed_bonus" && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                        Fixed Bonus Amount (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={kpiRulesForm.fixedBonusAmount}
+                        onChange={(e) =>
+                          setKpiRulesForm((prev) => ({
+                            ...prev,
+                            fixedBonusAmount: Number(e.target.value || 0),
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+                      />
+                    </div>
+                  )}
+
+                  {kpiRulesForm.mode === "percent_of_salary" && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                        Bonus % of Monthly Salary
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        value={kpiRulesForm.percentOfMonthlySalary}
+                        onChange={(e) =>
+                          setKpiRulesForm((prev) => ({
+                            ...prev,
+                            percentOfMonthlySalary: Number(e.target.value || 0),
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                      Incomplete / Missing KPI Data
+                    </label>
+                    <select
+                      value={kpiRulesForm.incompleteKpiHandling}
+                      onChange={(e) =>
+                        setKpiRulesForm((prev) => ({
+                          ...prev,
+                          incompleteKpiHandling: e.target.value as "flag_for_review" | "skip_incentive",
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary"
+                    >
+                      <option value="flag_for_review">Flag for HR Review (Block Approval)</option>
+                      <option value="skip_incentive">Skip Incentive (₹0 Bonus)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <span className="block text-[11px] font-bold text-text-secondary mb-1">
+                    Eligible Employment Categories
+                  </span>
+                  <div className="flex flex-wrap gap-3">
+                    {[
+                      { id: "full_time", label: "Full Time" },
+                      { id: "part_time", label: "Part Time" },
+                      { id: "intern", label: "Intern" },
+                    ].map((cat) => {
+                      const checked = kpiRulesForm.eligibleCategories.includes(cat.id);
+                      return (
+                        <label
+                          key={cat.id}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-text-primary cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setKpiRulesForm((prev) => {
+                                const next = e.target.checked
+                                  ? Array.from(new Set([...prev.eligibleCategories, cat.id]))
+                                  : prev.eligibleCategories.filter((c) => c !== cat.id);
+                                return { ...prev, eligibleCategories: next };
+                              })
+                            }
+                            className="rounded border-border-light cursor-pointer"
+                          />
+                          <span>{cat.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {kpiRulesForm.mode === "slab_bonus" && (
+                  <div className="p-3 rounded-xl bg-card-subtle/60 border border-border-light space-y-2">
+                    <span className="block text-[11px] font-bold text-text-secondary">
+                      Score Slabs (Highest Matching Score Wins)
+                    </span>
+                    {kpiRulesForm.slabs.map((slab, idx) => (
+                      <div key={idx} className="grid grid-cols-2 gap-2 items-center">
+                        <label className="flex items-center gap-1.5 text-[11px] text-text-secondary">
+                          <span>Min Score %</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={slab.minScore}
+                            onChange={(e) =>
+                              setKpiRulesForm((prev) => {
+                                const next = [...prev.slabs];
+                                next[idx] = { ...next[idx], minScore: Number(e.target.value || 0) };
+                                return { ...prev, slabs: next };
+                              })
+                            }
+                            className="w-20 px-2 py-1 rounded-lg border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1.5 text-[11px] text-text-secondary">
+                          <span>Bonus ₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={slab.bonusAmount}
+                            onChange={(e) =>
+                              setKpiRulesForm((prev) => {
+                                const next = [...prev.slabs];
+                                next[idx] = { ...next[idx], bonusAmount: Number(e.target.value || 0) };
+                                return { ...prev, slabs: next };
+                              })
+                            }
+                            className="w-24 px-2 py-1 rounded-lg border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+                          />
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-border-light">
+              <button
+                type="button"
+                onClick={() => setKpiRulesModalOpen(false)}
+                className="px-3.5 py-2 rounded-xl border border-border-light text-xs font-bold text-text-secondary hover:bg-card-subtle cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={kpiRulesSaving}
+                className="px-4 py-2 rounded-xl bg-brand-purple text-white text-xs font-bold hover:opacity-90 disabled:opacity-60 cursor-pointer"
+              >
+                {kpiRulesSaving ? "Saving..." : "Save KPI Bonus Rules"}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* KPI Incentive Override Modal */}
+      <Modal
+        open={kpiOverrideModalOpen}
+        onOpenChange={setKpiOverrideModalOpen}
+        title={`Override KPI Incentive — ${employee.fullName}`}
+        description="HR/Admin additive KPI bonus override. Negative incentives are not allowed and base pay remains protected."
+        className="max-w-md"
+      >
+        <form onSubmit={handleSaveKpiOverride} className="space-y-3 text-xs">
+          <div>
+            <label className="block text-[11px] font-bold text-text-secondary mb-1">
+              Override Bonus Amount (₹)
+            </label>
+            <input
+              type="number"
+              min={0}
+              required
+              value={kpiOverrideAmountInput}
+              onChange={(e) => setKpiOverrideAmountInput(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-bold text-text-secondary mb-1">
+              Audit Reason (min 5 characters)
+            </label>
+            <textarea
+              required
+              rows={3}
+              value={kpiOverrideReasonInput}
+              onChange={(e) => setKpiOverrideReasonInput(e.target.value)}
+              placeholder="Explain why the KPI incentive is being overridden..."
+              className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs text-text-primary"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-border-light">
+            <button
+              type="button"
+              onClick={() => setKpiOverrideModalOpen(false)}
+              className="px-3.5 py-2 rounded-xl border border-border-light text-xs font-bold text-text-secondary hover:bg-card-subtle cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busyAction === "kpi_override"}
+              className="px-4 py-2 rounded-xl bg-brand-purple text-white text-xs font-bold hover:opacity-90 disabled:opacity-60 cursor-pointer"
+            >
+              {busyAction === "kpi_override" ? "Applying..." : "Apply Override"}
             </button>
           </div>
         </form>

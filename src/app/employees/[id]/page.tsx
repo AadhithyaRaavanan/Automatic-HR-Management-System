@@ -382,6 +382,18 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
       toast.error("Please choose a file to upload");
       return;
     }
+    const allowedMimeTypes = ["application/pdf", "image/jpeg", "image/png"];
+    const lowerName = docFile.name.toLowerCase();
+    const hasAllowedExt =
+      lowerName.endsWith(".pdf") || lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") || lowerName.endsWith(".png");
+    if (!allowedMimeTypes.includes(docFile.type) && !hasAllowedExt) {
+      toast.error("Unsupported file format. Please select a PDF, JPG, or PNG file.");
+      return;
+    }
+    if (docFile.size > 10 * 1024 * 1024) {
+      toast.error("File exceeds 10MB limit.");
+      return;
+    }
 
     setUploadingDoc(true);
     try {
@@ -1621,7 +1633,7 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                 <label className="block font-semibold text-black mb-1">Select File (PDF, JPG, PNG)</label>
                 <input
                   type="file"
-                  accept="application/pdf,image/jpeg,image/png,image/webp"
+                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) setDocFile(f);

@@ -575,13 +575,50 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Single-Employee Calculate / Recalculate Draft
-    if (action === "calculate") {
+    // 2. Single-Employee Calculate / Recalculate Draft (with optional HR/Admin KPI Incentive override)
+    if (action === "calculate" || action === "kpi_override") {
+      const rawOverride = body.kpiIncentiveOverride;
+      let kpiOverride:
+        | { amount?: number | null; reason?: string | null; actorId?: string | null; clear?: boolean }
+        | null = null;
+
+      if (rawOverride && typeof rawOverride === "object") {
+        if (rawOverride.clear) {
+          kpiOverride = { clear: true };
+        } else {
+          const overrideAmount = Number(rawOverride.amount);
+          const overrideReason = String(rawOverride.reason || "").trim();
+          if (!Number.isFinite(overrideAmount) || overrideAmount < 0) {
+            return NextResponse.json(
+              { error: "KPI incentive override amount must be zero or positive." },
+              { status: 400 }
+            );
+          }
+          if (overrideReason.length < 5) {
+            return NextResponse.json(
+              { error: "KPI incentive override reason must be at least 5 characters." },
+              { status: 400 }
+            );
+          }
+          kpiOverride = {
+            amount: overrideAmount,
+            reason: overrideReason,
+            actorId: auth.context.userId,
+          };
+        }
+      } else if (action === "kpi_override") {
+        return NextResponse.json(
+          { error: "kpiIncentiveOverride payload is required." },
+          { status: 400 }
+        );
+      }
+
       const loaded = await loadEmployeePayrollInput({
         db,
         organizationId: auth.context.organizationId,
         employeeId,
         monthKey,
+        kpiOverride,
       });
       const calculation = calculateEmployeePayroll(loaded.input);
       const inputFingerprint = computePayrollInputFingerprint(loaded.input);

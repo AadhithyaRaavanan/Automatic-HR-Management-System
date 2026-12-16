@@ -476,7 +476,7 @@ describe("Break timeout auto-checkout and logout workflow", () => {
     expect(cronRes.status).toBe(200);
     expect(cronJson.mode).toBe("cron");
     expect(cronJson.timedOut).toBe(true);
-    expect(cronJson.reason).toBe("break_timeout");
+    expect(cronJson.reason).toBe("shift_end_grace_timeout");
     expect(cronJson.timedOutCount).toBe(1);
 
     // Without cron secret, falls back to requireApprovedUser

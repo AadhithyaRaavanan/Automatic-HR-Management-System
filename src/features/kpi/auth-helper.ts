@@ -13,7 +13,7 @@ import { findExcelFixtureEmployee } from "@/features/kpi/excel-attendance-fixtur
 export interface CallerContext {
   userId: string;
   email: string;
-  role: "admin" | "hr" | "manager" | "employee";
+  role: "admin" | "hr" | "manager" | "team_lead" | "employee";
   departmentId: string | null;
   organizationId: string;
 }
@@ -60,8 +60,7 @@ export async function getKpiCallerContext(
       };
     }
 
-    const mappedRole =
-      result.context.role === "team_lead" ? "manager" : (result.context.role as CallerContext["role"]);
+    const mappedRole = result.context.role as CallerContext["role"];
 
     return {
       caller: {
@@ -156,14 +155,36 @@ export async function verifyEmployeeAccess(
     return false;
   }
 
+  if (caller.role === "team_lead") {
+    if (targetEmp?.manager_id === caller.userId) return true;
+    try {
+      const { data: ledTeams } = await (supabaseAdmin as any)
+        .from("teams")
+        .select("id")
+        .eq("organization_id", caller.organizationId)
+        .eq("team_lead_id", caller.userId);
+      const teamIds = (ledTeams || []).map((t: any) => t.id).filter(Boolean);
+      if (teamIds.length > 0) {
+        const { data: tmRow } = await (supabaseAdmin as any)
+          .from("team_members")
+          .select("team_id")
+          .eq("employee_id", targetEmployeeId)
+          .in("team_id", teamIds)
+          .maybeSingle();
+        if (tmRow?.team_id) return true;
+      }
+    } catch {}
+    return false;
+  }
+
   return false;
 }
 
-export type KpiNormalizedRole = "employee" | "manager" | "hr" | "admin";
+export type KpiNormalizedRole = "employee" | "team_lead" | "manager" | "hr" | "admin";
 
 export function normalizeKpiRole(rawRole: string | null | undefined): KpiNormalizedRole {
   const r = String(rawRole || "employee").toLowerCase();
-  if (r === "admin" || r === "hr" || r === "manager") return r;
+  if (r === "admin" || r === "hr" || r === "manager" || r === "team_lead") return r;
   return "employee";
 }
 
@@ -251,12 +272,12 @@ export async function canWriteReviewForTarget(
     return { allowed: true, targetRole };
   }
 
-  if (caller.role === "manager") {
+  if (caller.role === "manager" || caller.role === "team_lead") {
     if (targetRole !== "employee") {
       return {
         allowed: false,
         targetRole,
-        reason: "Forbidden: Managers can only write performance reviews for employees.",
+        reason: "Forbidden: Managers and Team Leads can only write performance reviews for employees.",
       };
     }
     return { allowed: true, targetRole };
@@ -286,6 +307,9 @@ export async function canViewSelfReviewOfTarget(
   const targetRole = await resolveTargetKpiRole(targetEmployeeId, caller.organizationId);
 
   if (targetRole === "employee") {
+    return caller.role === "team_lead" || caller.role === "manager" || caller.role === "hr" || caller.role === "admin";
+  }
+  if (targetRole === "team_lead") {
     return caller.role === "manager" || caller.role === "hr" || caller.role === "admin";
   }
   if (targetRole === "manager") {

@@ -10,6 +10,7 @@ import {
   resolveRequestsAdminClient,
   saveRegularizationAttachmentMetadata,
 } from "@/features/requests/regularization-attachments";
+import { localDateTimeToUtcIso } from "@/lib/date/timezone";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,9 @@ export async function GET(request: NextRequest) {
       res = await buildQuery(true, false);
     }
     if (res.error) {
+      res = await buildQuery(false, true);
+    }
+    if (res.error && extractMissingColumnName(res.error) === "organization_id") {
       res = await buildQuery(false, false);
     }
 
@@ -49,7 +53,13 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: getRequestErrorText(res.error).message }, { status: 500 });
     }
 
-    const rows = Array.isArray(res.data) ? res.data : [];
+    let rows = Array.isArray(res.data) ? res.data : [];
+    if (caller.organizationId) {
+      const hasOrgCol = rows.some((r: any) => "organization_id" in r);
+      if (hasOrgCol) {
+        rows = rows.filter((r: any) => !r.organization_id || r.organization_id === caller.organizationId);
+      }
+    }
     const reqIds = rows.map((r: any) => r.id).filter(Boolean);
     const attachmentMap = await listRegularizationAttachmentsMap(admin, reqIds);
 
@@ -63,12 +73,19 @@ export async function GET(request: NextRequest) {
     const empNameMap = new Map<string, string>();
     if (missingNameEmpIds.length > 0) {
       try {
-        const { data: empRows } = await admin
+        let empQuery = admin
           .from("employees")
-          .select("id, full_name")
+          .select("id, full_name, organization_id")
           .in("id", missingNameEmpIds);
+        const { data: empRows } = await empQuery;
         for (const e of empRows || []) {
-          if (e?.id && e?.full_name) empNameMap.set(e.id, e.full_name);
+          if (
+            e?.id &&
+            e?.full_name &&
+            (!caller.organizationId || !e.organization_id || e.organization_id === caller.organizationId)
+          ) {
+            empNameMap.set(e.id, e.full_name);
+          }
         }
       } catch {}
     }
@@ -172,8 +189,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const requestedInIso = `${workDate}T${requestedInTime}:00+05:30`;
-    const requestedOutIso = `${workDate}T${requestedOutTime}:00+05:30`;
+    let empTimezone = "Asia/Kolkata";
+    try {
+      const { data: empTzRow } = await admin
+        .from("employees")
+        .select("timezone")
+        .eq("id", caller.userId)
+        .maybeSingle();
+      if (empTzRow?.timezone) {
+        empTimezone = String(empTzRow.timezone);
+      }
+    } catch {}
+
+    const requestedInIso = localDateTimeToUtcIso(workDate, requestedInTime, empTimezone);
+    const requestedOutIso = localDateTimeToUtcIso(workDate, requestedOutTime, empTimezone);
     const trimmedDocName = documentName ? String(documentName).trim() : null;
     const trimmedDocUrl = documentUrl ? String(documentUrl).trim() : null;
 

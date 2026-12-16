@@ -77,19 +77,40 @@ export async function POST(request: NextRequest) {
     const resolvedPeriodEnd = period_end || todayIso;
 
     const admin = resolveKpiAdminClient();
-    const { data: primaryAdj, error } = await admin
+    const insertPayload: Record<string, any> = {
+      employee_id,
+      metric,
+      period_start: resolvedPeriodStart,
+      period_end: resolvedPeriodEnd,
+      override_value: numericOverride,
+      reason: trimmedReason,
+      created_by: caller.userId,
+    };
+    if (caller.organizationId) {
+      insertPayload.organization_id = caller.organizationId;
+    }
+
+    let { data: primaryAdj, error } = await admin
       .from("kpi_adjustments")
-      .insert({
-        employee_id,
-        metric,
-        period_start: resolvedPeriodStart,
-        period_end: resolvedPeriodEnd,
-        override_value: numericOverride,
-        reason: trimmedReason,
-        created_by: caller.userId,
-      })
+      .insert(insertPayload)
       .select()
       .single();
+
+    if (
+      error &&
+      "organization_id" in insertPayload &&
+      /organization_id/i.test(String(error.message || "")) &&
+      (error.code === "PGRST204" || error.code === "42703" || /column|schema cache/i.test(String(error.message || "")))
+    ) {
+      const { organization_id: _omit, ...stripped } = insertPayload;
+      const retry = await admin
+        .from("kpi_adjustments")
+        .insert(stripped)
+        .select()
+        .single();
+      primaryAdj = retry.data;
+      error = retry.error;
+    }
 
     let newAdj = primaryAdj;
     if (error) {

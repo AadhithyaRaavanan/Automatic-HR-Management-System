@@ -25,6 +25,9 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/features", () => ({
   FEATURES: { TASKS: true, KPI: false },
+  isTasksEnabledForUser: () => true,
+  isKpiEnabledForUser: () => false,
+  isMfaBypassedForTestUser: () => false,
 }));
 
 vi.mock("@/lib/config/demo", () => ({
@@ -187,13 +190,26 @@ describe("/tasks single-open accordion boxes & production project section visibi
 
     render(<TasksPage />);
 
-    // 1. Board view: opening In Progress closes To Do
-    fireEvent.click(screen.getByRole("button", { name: /Expand To Do column/i }));
+    // 1. Board view: clicking To Do status card opens To Do page; switching to In Progress hides Alpha Task and shows Beta Task
+    const toDoCard = screen
+      .getAllByRole("button", { name: /To Do/i })
+      .find((el) => el.hasAttribute("data-kanban-column"));
+    expect(toDoCard).toBeTruthy();
+    fireEvent.click(toDoCard!);
     expect(screen.getByText("Alpha Task")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Expand In Progress column/i }));
+    const inProgressPill = screen
+      .getAllByRole("button", { name: /In Progress/i })
+      .find((el) => el.closest('[data-tour="tasks-board"]'));
+    expect(inProgressPill).toBeTruthy();
+    fireEvent.click(inProgressPill!);
     expect(screen.queryByText("Alpha Task")).toBeNull();
     expect(screen.getByText("Beta Task")).toBeTruthy();
+    const allStatusesBtn = screen
+      .getAllByRole("button", { name: /All Statuses/i })
+      .find((el) => el.closest('[data-tour="tasks-board"]'));
+    expect(allStatusesBtn).toBeTruthy();
+    fireEvent.click(allStatusesBtn!);
 
     // 2. List view -> Group by Project: clicking Project Beta closes Project Alpha
     fireEvent.click(screen.getByRole("button", { name: /List view/i }));
@@ -248,10 +264,18 @@ describe("/tasks single-open accordion boxes & production project section visibi
 
   it("GET /api/tasks/projects handles missing optional columns in schema cache gracefully", async () => {
     mockRequireApprovedUser.mockResolvedValue({
-      user: { id: "user-admin", app_metadata: {}, user_metadata: {} },
+      user: { id: "user-admin", aal: "aal2", app_metadata: {}, user_metadata: {} },
       role: "admin",
       userId: "user-admin",
-      supabase: {},
+      organizationId: "org-prod-1",
+      supabase: {
+        auth: {
+          getUser: vi.fn(async () => ({
+            data: { user: { id: "user-admin", aal: "aal2", app_metadata: {}, user_metadata: {} } },
+            error: null,
+          })),
+        },
+      },
     });
 
     let projectQueryCount = 0;
@@ -426,10 +450,18 @@ describe("/tasks single-open accordion boxes & production project section visibi
 
   it("POST /api/tasks/projects strips missing optional columns on schema-cache error and creates project", async () => {
     mockRequireApprovedUser.mockResolvedValue({
-      user: { id: "user-admin", app_metadata: {}, user_metadata: {} },
+      user: { id: "user-admin", aal: "aal2", app_metadata: {}, user_metadata: {} },
       role: "admin",
       userId: "user-admin",
-      supabase: {},
+      organizationId: "org-prod-1",
+      supabase: {
+        auth: {
+          getUser: vi.fn(async () => ({
+            data: { user: { id: "user-admin", aal: "aal2", app_metadata: {}, user_metadata: {} } },
+            error: null,
+          })),
+        },
+      },
     });
 
     mockAdminFrom.mockImplementation((table: string) => {

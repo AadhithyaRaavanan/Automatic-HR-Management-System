@@ -1,14 +1,22 @@
 import "server-only";
 
 import { calculateEmployeePayroll } from "@/features/payroll/engine/calculator";
-import { resolvePayrollMonthCalendar } from "@/features/payroll/engine/calendar";
+import {
+  DEFAULT_KPI_INCENTIVE_CONFIG,
+  resolvePayrollMonthCalendar,
+} from "@/features/payroll/engine/calendar";
 import type {
+  KpiEvaluationPeriod,
+  KpiIncentiveConfig,
+  KpiIncentiveMode,
+  KpiIncompleteHandling,
   PayrollAttendanceDayInput,
   PayrollCalculationInput,
   PayrollCalculationResult,
   PayrollEmployeeInput,
   PayrollException,
   PayrollHolidayInput,
+  PayrollKpiSnapshotInput,
   PayrollLeaveBalanceInput,
   PayrollLeaveRequestInput,
   PayrollMonthOverviewRow,
@@ -250,6 +258,78 @@ export async function syncMissingPayrollProfilesFromOnboarding(params: {
   };
 }
 
+export function normalizeKpiIncentiveConfig(raw: any): KpiIncentiveConfig {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const mode: KpiIncentiveMode = ["fixed_bonus", "percent_of_salary", "slab_bonus"].includes(
+    String(src.mode || "")
+  )
+    ? (String(src.mode) as KpiIncentiveMode)
+    : DEFAULT_KPI_INCENTIVE_CONFIG.mode;
+  const evaluationPeriod: KpiEvaluationPeriod =
+    src.evaluationPeriod === "previous_month" ? "previous_month" : "payroll_month";
+  const incompleteKpiHandling: KpiIncompleteHandling =
+    src.incompleteKpiHandling === "skip_incentive" ? "skip_incentive" : "flag_for_review";
+  const minThresholdRaw = Number(src.minScoreThreshold);
+  const minScoreThreshold =
+    Number.isFinite(minThresholdRaw) && minThresholdRaw >= 0 && minThresholdRaw <= 100
+      ? minThresholdRaw
+      : DEFAULT_KPI_INCENTIVE_CONFIG.minScoreThreshold;
+  const capRaw =
+    src.maxIncentiveCap === null || src.maxIncentiveCap === "" || src.maxIncentiveCap === undefined
+      ? null
+      : Number(src.maxIncentiveCap);
+  const maxIncentiveCap =
+    capRaw !== null && Number.isFinite(capRaw) && capRaw >= 0 ? Math.round(capRaw) : null;
+  const fixedRaw = Number(src.fixedBonusAmount);
+  const fixedBonusAmount =
+    Number.isFinite(fixedRaw) && fixedRaw >= 0
+      ? Math.round(fixedRaw)
+      : DEFAULT_KPI_INCENTIVE_CONFIG.fixedBonusAmount;
+  const pctRaw = Number(src.percentOfMonthlySalary);
+  const percentOfMonthlySalary =
+    Number.isFinite(pctRaw) && pctRaw >= 0 && pctRaw <= 100
+      ? pctRaw
+      : DEFAULT_KPI_INCENTIVE_CONFIG.percentOfMonthlySalary;
+  const eligibleCategories = Array.isArray(src.eligibleCategories)
+    ? src.eligibleCategories
+        .map((c: unknown) => String(c || "").trim().toLowerCase())
+        .filter(Boolean)
+    : DEFAULT_KPI_INCENTIVE_CONFIG.eligibleCategories;
+  const slabs = Array.isArray(src.slabs)
+    ? src.slabs
+        .map((s: any) => ({
+          minScore: Number(s?.minScore || 0),
+          ...(typeof s?.bonusAmount === "number" && Number.isFinite(s.bonusAmount)
+            ? { bonusAmount: Math.max(0, s.bonusAmount) }
+            : {}),
+          ...(typeof s?.percentOfSalary === "number" && Number.isFinite(s.percentOfSalary)
+            ? { percentOfSalary: Math.max(0, s.percentOfSalary) }
+            : {}),
+        }))
+        .filter((s: any) => Number.isFinite(s.minScore) && s.minScore >= 0 && s.minScore <= 100)
+    : DEFAULT_KPI_INCENTIVE_CONFIG.slabs;
+
+  return {
+    enabled: Boolean(src.enabled),
+    mode,
+    minScoreThreshold,
+    maxIncentiveCap,
+    fixedBonusAmount,
+    percentOfMonthlySalary,
+    eligibleCategories,
+    evaluationPeriod,
+    incompleteKpiHandling,
+    slabs,
+  };
+}
+
+function getPreviousMonthKey(monthKey: string): string {
+  const [y, m] = monthKey.split("-").map(Number);
+  if (!y || !m) return monthKey;
+  if (m === 1) return `${y - 1}-12`;
+  return `${y}-${String(m - 1).padStart(2, "0")}`;
+}
+
 export async function loadActivePayrollPolicy(
   db: any,
   organizationId: string
@@ -258,7 +338,7 @@ export async function loadActivePayrollPolicy(
     let { data, error } = await db
       .from("payroll_policies")
       .select(
-        "policy_version, divisor_mode, custom_divisor_days, effective_from, rounding_mode, timezone, weekly_off_days, saturday_rule, weekly_off_work_rule"
+        "policy_version, divisor_mode, custom_divisor_days, effective_from, rounding_mode, timezone, weekly_off_days, saturday_rule, weekly_off_work_rule, kpi_incentive_config"
       )
       .eq("organization_id", organizationId)
       .eq("is_active", true)
@@ -302,6 +382,9 @@ export async function loadActivePayrollPolicy(
       weeklyOffDays: Array.isArray(data.weekly_off_days) ? data.weekly_off_days : [0],
       saturdayRule: data.saturday_rule || "working",
       weeklyOffWorkRule: data.weekly_off_work_rule || "exclude_from_payable",
+      ...(data.kpi_incentive_config
+        ? { kpiIncentiveConfig: normalizeKpiIncentiveConfig(data.kpi_incentive_config) }
+        : {}),
     };
   } catch {
     return {};
@@ -577,6 +660,12 @@ export async function loadEmployeePayrollInput(params: {
   organizationId: string;
   employeeId: string;
   monthKey: string;
+  kpiOverride?: {
+    amount?: number | null;
+    reason?: string | null;
+    actorId?: string | null;
+    clear?: boolean;
+  } | null;
 }): Promise<{
   input: PayrollCalculationInput;
   paymentMethod: PaymentMethodType | null;
@@ -606,7 +695,7 @@ export async function loadEmployeePayrollInput(params: {
     Promise.resolve().then(async () => {
       const ext = await db
         .from("employees")
-        .select("id, full_name, email, joined_on, status, timezone, expected_office_days")
+        .select("id, full_name, email, joined_on, status, timezone, expected_office_days, employment_category")
         .eq("id", employeeId)
         .eq("organization_id", organizationId)
         .maybeSingle();
@@ -936,6 +1025,108 @@ export async function loadEmployeePayrollInput(params: {
     })),
   ];
 
+  let kpiSnapshot: PayrollKpiSnapshotInput | null = null;
+  if (policy.kpiIncentiveConfig?.enabled) {
+    const evalMonthKey =
+      policy.kpiIncentiveConfig.evaluationPeriod === "previous_month"
+        ? getPreviousMonthKey(monthKey)
+        : monthKey;
+    const evalCal = resolvePayrollMonthCalendar({
+      monthKey: evalMonthKey,
+      employee,
+      holidays: [],
+      policy,
+    });
+    const evalFrom = evalCal.monthStart;
+    const evalTo = evalCal.evaluationWindowEnd || evalCal.monthEnd;
+    const empCategory = empRow.employment_category || "full_time";
+
+    let overallScore: number | null = null;
+    let dataStatus: "complete" | "partial" | "insufficient" | "unavailable" = "unavailable";
+    let unavailableSources: string[] = [];
+
+    try {
+      const { computeKpi } = await import("@/features/kpi/compute");
+      const kpiRes = await computeKpi(
+        employeeId,
+        evalFrom,
+        evalTo,
+        empCategory,
+        organizationId,
+        { allowLocalFallback: false }
+      );
+      overallScore =
+        typeof kpiRes.overallScore === "number" && Number.isFinite(kpiRes.overallScore)
+          ? kpiRes.overallScore
+          : null;
+      dataStatus =
+        kpiRes.dataStatus === "unavailable"
+          ? "unavailable"
+          : overallScore !== null
+          ? "complete"
+          : kpiRes.dataPointsCount > 0
+          ? "partial"
+          : "insufficient";
+      unavailableSources = kpiRes.sourceErrors || [];
+    } catch {
+      overallScore = null;
+      dataStatus = "unavailable";
+    }
+
+    let resolvedOverrideAmount: number | null = null;
+    let resolvedOverrideReason: string | null = null;
+    let resolvedOverrideActorId: string | null = null;
+
+    if (params.kpiOverride && !params.kpiOverride.clear) {
+      if (
+        typeof params.kpiOverride.amount === "number" &&
+        Number.isFinite(params.kpiOverride.amount) &&
+        params.kpiOverride.amount >= 0
+      ) {
+        resolvedOverrideAmount = params.kpiOverride.amount;
+        resolvedOverrideReason = params.kpiOverride.reason || "HR/Admin override";
+        resolvedOverrideActorId = params.kpiOverride.actorId || null;
+      }
+    } else if (!params.kpiOverride?.clear) {
+      try {
+        const { data: draftRun } = await db
+          .from("payroll_runs")
+          .select("status, calculation_breakdown")
+          .eq("organization_id", organizationId)
+          .eq("employee_id", employeeId)
+          .eq("payroll_month", monthKey)
+          .order("run_version", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const draftStatus = String(draftRun?.status || "").toUpperCase();
+        const prevKpi = draftRun?.calculation_breakdown?.kpiIncentive;
+        if (
+          (draftStatus === "DRAFT" || draftStatus === "NEEDS_REVIEW") &&
+          prevKpi?.isOverridden &&
+          typeof prevKpi?.incentiveAmount === "number" &&
+          prevKpi.incentiveAmount >= 0
+        ) {
+          resolvedOverrideAmount = prevKpi.incentiveAmount;
+          resolvedOverrideReason = prevKpi.overrideReason || "Preserved draft override";
+        }
+      } catch {}
+    }
+
+    kpiSnapshot = {
+      employeeId,
+      employmentCategory: empCategory,
+      evaluationMonthKey: evalMonthKey,
+      periodFrom: evalFrom,
+      periodTo: evalTo,
+      overallScore,
+      dataStatus,
+      unavailableSources,
+      manualOverrideAmount: resolvedOverrideAmount,
+      manualOverrideReason: resolvedOverrideReason,
+      manualOverrideActorId: resolvedOverrideActorId,
+    };
+  }
+
   return {
     input: {
       monthKey,
@@ -947,6 +1138,7 @@ export async function loadEmployeePayrollInput(params: {
       leaveBalances,
       holidays,
       policy,
+      ...(kpiSnapshot ? { kpiSnapshot } : {}),
     },
     paymentMethod,
     maskedPaymentDestination,
@@ -979,6 +1171,13 @@ export function enrichPayrollExceptions(
         ...exc,
         sourceHref: `/attendance?employee_id=${encodeURIComponent(employeeId)}${dateParam}`,
         sourceLabel: "Fix Attendance Record",
+      };
+    }
+    if (exc.code === "KPI_DATA_INCOMPLETE") {
+      return {
+        ...exc,
+        sourceHref: `/kpi?employee_id=${encodeURIComponent(employeeId)}`,
+        sourceLabel: "Review KPI Score",
       };
     }
     return {

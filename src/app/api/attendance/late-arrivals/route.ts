@@ -84,10 +84,14 @@ export async function GET(request: NextRequest) {
     const nameMap = new Map<string, string>();
     if (empIds.length > 0) {
       try {
-        const { data: empRows } = await db
+        let empQuery = db
           .from("employees")
           .select("id, full_name")
           .in("id", empIds);
+        if (orgId) {
+          empQuery = empQuery.eq("organization_id", orgId);
+        }
+        const { data: empRows } = await empQuery;
         for (const row of (empRows || []) as any[]) {
           if (row?.id && row?.full_name) nameMap.set(row.id, row.full_name);
         }
@@ -105,9 +109,10 @@ export async function GET(request: NextRequest) {
     const selfMonthEvents = enrichedEvents.filter(
       (ev) => ev.employee_id === authCheck.userId && ev.local_month === currentLocalMonth
     );
-    const graceUsedCount = selfMonthEvents.filter(
+    const rawGraceUsedCount = selfMonthEvents.filter(
       (ev) => ev.result === "grace_used" || ev.result === "hr_review"
     ).length;
+    const graceUsedCount = Math.min(config.lateMonthlyGraceAllowance, rawGraceUsedCount);
 
     return NextResponse.json({
       local_month: currentLocalMonth,
@@ -172,11 +177,14 @@ export async function PATCH(request: NextRequest) {
     // Resolve reviewer identity cleanly for audit & UI display
     let actorName: string | null = null;
     try {
-      const { data: reviewerEmp } = await db
+      let reviewerQuery = db
         .from("employees")
         .select("full_name, email")
-        .eq("id", authCheck.userId)
-        .maybeSingle();
+        .eq("id", authCheck.userId);
+      if (orgId) {
+        reviewerQuery = reviewerQuery.eq("organization_id", orgId);
+      }
+      const { data: reviewerEmp } = await reviewerQuery.maybeSingle();
       actorName = reviewerEmp?.full_name || authCheck.user?.email || null;
     } catch {
       actorName = authCheck.user?.email || null;

@@ -151,8 +151,11 @@ function TasksWorkspaceContent() {
   const [tableSortDir, setTableSortDir] = React.useState<"asc" | "desc">("asc");
   const [groupByAssignee, setGroupByAssignee] = React.useState<boolean>(false);
   const [groupByProject, setGroupByProject] = React.useState<boolean>(false);
-  const [collapsedAssigneeGroups, setCollapsedAssigneeGroups] = React.useState<Record<string, boolean>>({});
-  const [expandedProjectIds, setExpandedProjectIds] = React.useState<Record<string, boolean>>({});
+  const [openAssigneeGroupId, setOpenAssigneeGroupId] = React.useState<string | null>(null);
+  const [openProjectGroupId, setOpenProjectGroupId] = React.useState<string | null>(null);
+  const [pinnedProjectId, setPinnedProjectId] = React.useState<string | null>(null);
+  const [highlightedProjectId, setHighlightedProjectId] = React.useState<string | null>(null);
+  const projectRowRefs = React.useRef<Record<string, HTMLTableRowElement | null>>({});
   const [tablePage, setTablePage] = React.useState<number>(1);
   const [isBulkUpdating, setIsBulkUpdating] = React.useState<boolean>(false);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = React.useState<boolean>(false);
@@ -848,10 +851,17 @@ function TasksWorkspaceContent() {
     if (isLoading || data === undefined || hasSavedBoardPrefRef.current) return;
     if (boardInitializedKeyRef.current === boardStorageKey && filteredTasks.length === 0) return;
     const nextExpanded = getInitialExpandedColumns(STATUS_COLUMNS, filteredTasks);
-    setExpandedColumns(nextExpanded);
-    if (filteredTasks.length > 0) {
-      boardInitializedKeyRef.current = boardStorageKey;
-    }
+    setExpandedColumns((prev) => {
+      const nextKeys = Object.keys(nextExpanded);
+      if (
+        nextKeys.length === Object.keys(prev).length &&
+        nextKeys.every((k) => prev[k] === nextExpanded[k])
+      ) {
+        return prev;
+      }
+      return nextExpanded;
+    });
+    boardInitializedKeyRef.current = boardStorageKey;
   }, [isLoading, data, filteredTasks, boardStorageKey]);
 
   const handleSortTableColumn = React.useCallback(
@@ -876,25 +886,17 @@ function TasksWorkspaceContent() {
   }, []);
 
   const toggleAssigneeGroup = React.useCallback((groupKey: string) => {
-    setCollapsedAssigneeGroups((prev) => ({
-      ...prev,
-      [groupKey]: !prev[groupKey],
-    }));
+    setOpenAssigneeGroupId((prev) => (prev === groupKey ? null : groupKey));
   }, []);
 
   const toggleProjectGroup = React.useCallback((projectKey: string) => {
-    setExpandedProjectIds((prev) => ({
-      ...prev,
-      [projectKey]: !(prev[projectKey] ?? true),
-    }));
+    setOpenProjectGroupId((prev) => (prev === projectKey ? null : projectKey));
   }, []);
 
   React.useEffect(() => {
     if (projectFilter !== "all") {
       const targetKey = projectFilter === "none" ? "__no_project__" : projectFilter;
-      setExpandedProjectIds((prev) =>
-        prev[targetKey] === true ? prev : { ...prev, [targetKey]: true }
-      );
+      setOpenProjectGroupId(targetKey);
     }
   }, [projectFilter]);
 
@@ -1149,7 +1151,8 @@ function TasksWorkspaceContent() {
       };
     };
 
-    for (const task of paginatedListTasks) {
+    // Group ALL sorted tasks so multi-page task lists never drop projects or truncate per-project counts
+    for (const task of sortedListTasks) {
       const key = task.project_id || "__no_project__";
       const existing = groups.get(key);
       if (existing) {
@@ -1179,37 +1182,48 @@ function TasksWorkspaceContent() {
       }
     }
 
-    const allSortedProjectIds = new Set(
-      sortedListTasks.map((t) => t.project_id).filter(Boolean) as string[]
-    );
-
-    if (safeTablePage === totalTablePages) {
-      for (const proj of projects) {
-        if (
-          (projectFilter === "all" || projectFilter === proj.id) &&
-          !allSortedProjectIds.has(proj.id) &&
-          !groups.has(proj.id)
-        ) {
-          const meta = buildProjectMeta(proj);
-          groups.set(proj.id, {
-            key: proj.id,
-            code: proj.code || null,
-            label: proj.code ? `${proj.code} · ${proj.name}` : proj.name,
-            ...meta,
-            isUnassignedProject: false,
-            tasks: [],
-          });
-        }
+    for (const proj of projects) {
+      if ((projectFilter === "all" || projectFilter === proj.id) && !groups.has(proj.id)) {
+        const meta = buildProjectMeta(proj);
+        groups.set(proj.id, {
+          key: proj.id,
+          code: proj.code || null,
+          label: proj.code ? `${proj.code} · ${proj.name}` : proj.name,
+          ...meta,
+          isUnassignedProject: false,
+          tasks: [],
+        });
       }
     }
 
     const list = Array.from(groups.values());
-    // Ensure "No Project" always appears at the bottom
+    // Pin newly created project at top and keep "No Project" at the bottom
     return list.sort((a, b) => {
+      if (pinnedProjectId) {
+        if (a.key === pinnedProjectId && b.key !== pinnedProjectId) return -1;
+        if (b.key === pinnedProjectId && a.key !== pinnedProjectId) return 1;
+      }
       if (a.isUnassignedProject === b.isUnassignedProject) return 0;
       return a.isUnassignedProject ? 1 : -1;
     });
-  }, [paginatedListTasks, sortedListTasks, projects, projectFilter, safeTablePage, totalTablePages]);
+  }, [sortedListTasks, projects, projectFilter, pinnedProjectId, projectLookup, departmentNameMap, formatPerson, userRole, userId]);
+
+  React.useEffect(() => {
+    if (!highlightedProjectId || viewMode !== "list" || !groupByProject) return;
+
+    const targetRow = projectRowRefs.current[highlightedProjectId];
+    if (targetRow && typeof targetRow.scrollIntoView === "function") {
+      targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+
+    const timer = window.setTimeout(() => {
+      setHighlightedProjectId((prev) => (prev === highlightedProjectId ? null : prev));
+    }, 4000);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [highlightedProjectId, viewMode, groupByProject, groupedByProjectTasks]);
 
   const scopedTasks = React.useMemo(() => {
     return tasks.filter((t) => {
@@ -1535,7 +1549,7 @@ function TasksWorkspaceContent() {
         : projInchargeId || null;
 
     try {
-      await mutations.createProject.mutateAsync({
+      const projRes = (await mutations.createProject.mutateAsync({
         name: projName.trim(),
         code: projCode.trim() || null,
         assignmentType: projAssignmentType,
@@ -1544,7 +1558,9 @@ function TasksWorkspaceContent() {
         departmentIds: projAssignmentType === "department" ? projDepartmentIds : [],
         inchargeId: resolvedIncharge,
         description: projDesc.trim() || null,
-      });
+      })) as { projectId?: string; project?: { id?: string } } | undefined;
+
+      const createdProjectId = projRes?.projectId || projRes?.project?.id || null;
 
       setProjName("");
       setProjCode("");
@@ -1553,6 +1569,22 @@ function TasksWorkspaceContent() {
       setProjInchargeId("");
       setProjDesc("");
       setCreateProjectOpen(false);
+
+      if (createdProjectId) {
+        setViewMode("list");
+        setGroupByProject(true);
+        setGroupByAssignee(false);
+        setActiveStatusPage(null);
+        setSelectedTaskIds(new Set());
+        setBulkDeleteConfirmOpen(false);
+        setTablePage(1);
+        if (projectFilter !== "all" && projectFilter !== createdProjectId) {
+          setProjectFilter("all");
+        }
+        setOpenProjectGroupId(createdProjectId);
+        setPinnedProjectId(createdProjectId);
+        setHighlightedProjectId(createdProjectId);
+      }
     } catch {
       // Toast handled in mutation onError
     }
@@ -2199,14 +2231,7 @@ function TasksWorkspaceContent() {
         <div className="w-full h-full flex items-center justify-center text-xs text-[#808080]">
           Loading workplace tasks...
         </div>
-      ) : filteredTasks.length === 0 &&
-        !(
-          viewMode === "list" &&
-          groupByProject &&
-          projectFilter === "all" &&
-          !hasActiveFilters &&
-          projects.length > 0
-        ) ? (
+      ) : filteredTasks.length === 0 && viewMode !== "list" ? (
         <div className="w-full h-full flex items-center justify-center">
           {projectFilter !== "all" && projectFilter !== "none" ? (
             (() => {
@@ -2242,15 +2267,40 @@ function TasksWorkspaceContent() {
           ) : tasks.length === 0 ? (
             <EmptyState
               title="No tasks yet"
-              description="Create your first task to track work and deliverables."
+              description={
+                projects.length > 0
+                  ? `You have ${projects.length} ${
+                      projects.length === 1 ? "project" : "projects"
+                    } ready. Create your first task or view projects in List view.`
+                  : "Create your first task to track work and deliverables."
+              }
               action={
-                <button
-                  type="button"
-                  onClick={() => handleOpenCreateModal()}
-                  className="px-4 py-2 text-xs font-semibold bg-black hover:bg-[#1A1A1A] text-white rounded-lg cursor-pointer"
-                >
-                  New task
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCreateModal()}
+                    className="px-4 py-2 text-xs font-semibold bg-black hover:bg-[#1A1A1A] text-white rounded-lg cursor-pointer"
+                  >
+                    New task
+                  </button>
+                  {projects.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewMode("list");
+                        setGroupByAssignee(false);
+                        setGroupByProject(true);
+                        setOpenProjectGroupId(
+                          pinnedProjectId || projects[0]?.id || "__no_project__"
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-white border border-[#E6E6E6] hover:bg-[#F5F5F5] text-black rounded-lg cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>View Projects ({projects.length})</span>
+                    </button>
+                  )}
+                </div>
               }
             />
           ) : (
@@ -2582,7 +2632,12 @@ function TasksWorkspaceContent() {
                 onClick={() => {
                   setGroupByAssignee((prev) => {
                     const next = !prev;
-                    if (next) setGroupByProject(false);
+                    if (next) {
+                      setGroupByProject(false);
+                      setOpenAssigneeGroupId(groupedPaginatedTasks[0]?.key || null);
+                    } else {
+                      setOpenAssigneeGroupId(null);
+                    }
                     return next;
                   });
                 }}
@@ -2604,7 +2659,23 @@ function TasksWorkspaceContent() {
                 onClick={() => {
                   setGroupByProject((prev) => {
                     const next = !prev;
-                    if (next) setGroupByAssignee(false);
+                    if (next) {
+                      setGroupByAssignee(false);
+                      const firstWithTasks = groupedByProjectTasks.find((g) => g.tasks.length > 0)?.key;
+                      const fallbackKey =
+                        pinnedProjectId ||
+                        (projectFilter !== "all"
+                          ? projectFilter === "none"
+                            ? "__no_project__"
+                            : projectFilter
+                          : firstWithTasks ||
+                            groupedByProjectTasks[0]?.key ||
+                            projects[0]?.id ||
+                            "__no_project__");
+                      setOpenProjectGroupId(fallbackKey);
+                    } else {
+                      setOpenProjectGroupId(null);
+                    }
                     return next;
                   });
                 }}
@@ -2882,21 +2953,32 @@ function TasksWorkspaceContent() {
                   };
 
                   if (groupByAssignee) {
+                    if (groupedPaginatedTasks.length === 0) {
+                      return (
+                        <tr className="bg-white">
+                          <td colSpan={7} className="py-8 px-4 text-center text-xs text-[#808080]">
+                            {tasks.length === 0 ? "No tasks yet" : "No tasks match these filters"}
+                          </td>
+                        </tr>
+                      );
+                    }
                     return groupedPaginatedTasks.map((group) => {
-                      const isGroupCollapsed = Boolean(collapsedAssigneeGroups[group.key]);
+                      const isGroupOpen = openAssigneeGroupId === group.key;
                       return (
                         <React.Fragment key={group.key}>
                           <tr
+                            data-assignee-group-id={group.key}
+                            aria-expanded={isGroupOpen}
                             onClick={() => toggleAssigneeGroup(group.key)}
                             className="bg-[#FAFAFA] hover:bg-[#F2F2F2] cursor-pointer transition-colors"
                           >
                             <td colSpan={7} className="py-2 px-3">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
-                                  {isGroupCollapsed ? (
-                                    <ChevronRight className="w-3.5 h-3.5 text-[#4D4D4D]" />
-                                  ) : (
+                                  {isGroupOpen ? (
                                     <ChevronDown className="w-3.5 h-3.5 text-[#4D4D4D]" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5 text-[#4D4D4D]" />
                                   )}
                                   <span className="w-5 h-5 rounded-full bg-[#E6E6E6] text-black font-semibold text-[9px] flex items-center justify-center shrink-0">
                                     {group.initials}
@@ -2912,21 +2994,69 @@ function TasksWorkspaceContent() {
                               </div>
                             </td>
                           </tr>
-                          {!isGroupCollapsed && group.tasks.map(renderTaskTableRow)}
+                          {isGroupOpen && group.tasks.map(renderTaskTableRow)}
                         </React.Fragment>
                       );
                     });
                   }
 
                   if (groupByProject) {
-                    return groupedByProjectTasks.map((group) => {
-                      const isExpanded = expandedProjectIds[group.key] ?? true;
-                      return (
-                        <React.Fragment key={group.key}>
+                    const showEmptyProjectsBanner =
+                      projects.length === 0 && projectFilter === "all";
+                    return (
+                      <>
+                        {showEmptyProjectsBanner && (
                           <tr
-                            onClick={() => toggleProjectGroup(group.key)}
-                            className="bg-[#FAFAFA] hover:bg-[#F2F2F2] cursor-pointer transition-colors"
+                            data-testid="empty-projects-section"
+                            className="bg-[#FAFAFA] border-b border-[#E6E6E6]"
                           >
+                            <td colSpan={7} className="py-3 px-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="w-5 h-5 rounded-md bg-[#E6E6E6] text-black flex items-center justify-center shrink-0">
+                                    <Layers className="w-3 h-3" />
+                                  </span>
+                                  <span className="text-xs font-bold text-black">
+                                    No projects yet
+                                  </span>
+                                  <span className="text-xs text-[#808080]">
+                                    Create a project to group tasks and track milestones.
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setCreateProjectOpen(true)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E6E6E6] bg-white hover:bg-[#F5F5F5] text-[11px] font-semibold text-black cursor-pointer transition-colors"
+                                >
+                                  <FolderPlus className="w-3 h-3" />
+                                  <span>New project</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        {groupedByProjectTasks.map((group) => {
+                          const isExpanded = openProjectGroupId === group.key;
+                          const isHighlighted = highlightedProjectId === group.key;
+                          return (
+                            <React.Fragment key={group.key}>
+                              <tr
+                                ref={(el) => {
+                                  if (!group.isUnassignedProject) {
+                                    projectRowRefs.current[group.key] = el;
+                                  }
+                                }}
+                                data-project-group-id={group.key}
+                                data-highlighted={isHighlighted ? "true" : undefined}
+                                aria-expanded={isExpanded}
+                                onClick={() => toggleProjectGroup(group.key)}
+                                className={cn(
+                                  "cursor-pointer transition-colors",
+                                  isHighlighted
+                                    ? "bg-[#B7FF00]/20 hover:bg-[#B7FF00]/30 ring-2 ring-inset ring-black"
+                                    : "bg-[#FAFAFA] hover:bg-[#F2F2F2]"
+                                )}
+                              >
                             <td colSpan={7} className="py-2 px-3">
                               <div className="flex items-center justify-between gap-2 min-w-0 w-full">
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -3025,8 +3155,20 @@ function TasksWorkspaceContent() {
                               </tr>
                             ))}
                         </React.Fragment>
-                      );
-                    });
+                          );
+                        })}
+                      </>
+                    );
+                  }
+
+                  if (paginatedListTasks.length === 0) {
+                    return (
+                      <tr className="bg-white">
+                        <td colSpan={7} className="py-8 px-4 text-center text-xs text-[#808080]">
+                          {tasks.length === 0 ? "No tasks yet" : "No tasks match these filters"}
+                        </td>
+                      </tr>
+                    );
                   }
 
                   return paginatedListTasks.map(renderTaskTableRow);

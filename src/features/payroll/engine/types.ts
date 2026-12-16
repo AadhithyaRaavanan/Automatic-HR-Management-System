@@ -19,6 +19,59 @@ export type PayrollWeeklyOffWorkRule =
   | "count_as_extra_day"
   | "overtime_1_5x";
 
+export type KpiIncentiveMode = "fixed_bonus" | "percent_of_salary" | "slab_bonus";
+export type KpiEvaluationPeriod = "payroll_month" | "previous_month";
+export type KpiIncompleteHandling = "skip_incentive" | "flag_for_review";
+
+export interface KpiIncentiveSlab {
+  minScore: number;
+  bonusAmount?: number;
+  percentOfSalary?: number;
+}
+
+export interface KpiIncentiveConfig {
+  /** Strictly opt-in (false by default per organization). */
+  enabled: boolean;
+  mode: KpiIncentiveMode;
+  minScoreThreshold: number;
+  maxIncentiveCap: number | null;
+  fixedBonusAmount?: number;
+  percentOfMonthlySalary?: number;
+  slabs?: KpiIncentiveSlab[];
+  eligibleCategories?: string[];
+  evaluationPeriod: KpiEvaluationPeriod;
+  incompleteKpiHandling: KpiIncompleteHandling;
+}
+
+export interface PayrollKpiSnapshotInput {
+  employeeId: string;
+  employmentCategory?: string | null;
+  evaluationMonthKey: string;
+  periodFrom: string;
+  periodTo: string;
+  overallScore: number | null;
+  dataStatus?: "complete" | "partial" | "insufficient" | "unavailable";
+  unavailableSources?: string[];
+  manualOverrideAmount?: number | null;
+  manualOverrideReason?: string | null;
+  manualOverrideActorId?: string | null;
+}
+
+export interface PayrollKpiIncentiveSummary {
+  enabled: boolean;
+  applied: boolean;
+  incentiveAmount: number;
+  scoreUsed: number | null;
+  minScoreThreshold: number;
+  mode: KpiIncentiveMode;
+  evaluationMonthKey: string;
+  dataStatus: string;
+  eligibleCategory: string;
+  isOverridden: boolean;
+  overrideReason?: string | null;
+  formulaNote: string;
+}
+
 export interface PayrollPolicyConfig {
   policyVersion: string;
   timezone: string;
@@ -33,6 +86,7 @@ export interface PayrollPolicyConfig {
   /** 1..28 = day of following month; 0 = last working day of payroll month. Default: 7. */
   payoutDayOfMonth?: number;
   payoutNonWorkingAdjustment?: "previous_working_day" | "next_working_day";
+  kpiIncentiveConfig?: KpiIncentiveConfig;
 }
 
 export interface PayrollEmployeeInput {
@@ -188,7 +242,8 @@ export type PayrollExceptionCode =
   | "CONFLICTING_LEAVE"
   | "MISSING_SALARY_PROFILE"
   | "INVALID_POLICY"
-  | "ZERO_SCHEDULED_DAYS";
+  | "ZERO_SCHEDULED_DAYS"
+  | "KPI_DATA_INCOMPLETE";
 
 export interface PayrollException {
   code: PayrollExceptionCode;
@@ -210,6 +265,8 @@ export interface PayrollCalculationInput {
   leaveBalances: PayrollLeaveBalanceInput[];
   holidays: PayrollHolidayInput[];
   policy?: Partial<PayrollPolicyConfig>;
+  /** Optional KPI snapshot used ONLY when policy.kpiIncentiveConfig.enabled is true. */
+  kpiSnapshot?: PayrollKpiSnapshotInput | null;
   /** Optional YYYY-MM-DD cutoff override for deterministic evaluation/testing. Defaults to today in org timezone. */
   asOfDate?: string;
 }
@@ -244,6 +301,7 @@ export interface PayrollCalculationResult {
   otherDeductionsTotal?: number;
   totalDeductions: number;
   netPay: number;
+  kpiIncentive?: PayrollKpiIncentiveSummary | null;
   sourceIds: {
     employeeId: string;
     salaryProfileId: string | null;

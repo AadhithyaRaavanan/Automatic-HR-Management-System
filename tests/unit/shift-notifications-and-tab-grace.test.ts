@@ -21,10 +21,10 @@ describe("1-minute tab-close grace & shift notifications", () => {
     delete process.env.BREAK_OVERSTAY_GRACE_MINUTES;
   });
 
-  it("keeps session open within 1-minute tab-close grace (30s) and closes after > 1 minute (65s)", async () => {
-    const now = new Date("2026-12-01T06:00:00.000Z");
-    const lastSeen30sAgo = new Date(now.getTime() - 30_000).toISOString();
-    const lastSeen65sAgo = new Date(now.getTime() - 65_000).toISOString();
+  it("keeps open sessions active during shift even if last_seen_at is stale, and closes 20m after shift end", async () => {
+    const midShiftNow = new Date("2026-12-01T06:00:00.000Z"); // 11:30 IST (mid-shift for 09:00-17:00)
+    const lastSeen30sAgo = new Date(midShiftNow.getTime() - 30_000).toISOString();
+    const lastSeen65sAgo = new Date(midShiftNow.getTime() - 65_000).toISOString();
 
     const sessions: any[] = [
       {
@@ -67,6 +67,8 @@ describe("1-minute tab-close grace & shift notifications", () => {
                     full_name: id,
                     email: `${id}@example.com`,
                     timezone: "Asia/Kolkata",
+                    shift_start_time: "09:00:00",
+                    shift_end_time: "17:00:00",
                   },
                   error: null,
                 }),
@@ -109,13 +111,27 @@ describe("1-minute tab-close grace & shift notifications", () => {
       }),
     };
 
-    const result = await processSessionTimeouts({ adminClient, organizationId: "org-1", now });
-
-    expect(result.inactivityTimeoutMinutes).toBe(1);
-    expect(result.timedOutCount).toBe(1);
-    expect(result.timedOutSessions[0].sessionId).toBe("sess-closed-65s");
+    // During active shift (11:30 IST): neither session auto-closes
+    const midResult = await processSessionTimeouts({
+      adminClient,
+      organizationId: "org-1",
+      now: midShiftNow,
+    });
+    expect(midResult.inactivityTimeoutMinutes).toBe(20);
+    expect(midResult.timedOutCount).toBe(0);
     expect(sessions[0].check_out_at).toBeNull();
-    expect(sessions[1].check_out_at).toBe(lastSeen65sAgo);
+    expect(sessions[1].check_out_at).toBeNull();
+
+    // After shift end + 20m grace (17:25 IST = 11:55Z): both unclosed sessions auto-checkout cleanly
+    const postShiftNow = new Date("2026-12-01T11:55:00.000Z");
+    const postResult = await processSessionTimeouts({
+      adminClient,
+      organizationId: "org-1",
+      now: postShiftNow,
+    });
+    expect(postResult.timedOutCount).toBe(2);
+    expect(sessions[0].check_out_at).toBe("2026-12-01T11:50:00.000Z");
+    expect(sessions[1].check_out_at).toBe("2026-12-01T11:50:00.000Z");
   });
 
   function createShiftMockClient(opts: {

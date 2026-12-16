@@ -317,11 +317,15 @@ export async function fetchPeriodHolidaysMap(
 
   let { data: holRows, error: holErr } = await holQuery;
   if (holErr && isMissingSchemaError(holErr)) {
-    const fallback = await (supabaseAdmin as any)
+    let fbQuery = (supabaseAdmin as any)
       .from("holidays")
       .select("date, name")
       .gte("date", from)
       .lte("date", to);
+    if (organizationId && !/organization_id/i.test(String(holErr.message || ""))) {
+      fbQuery = fbQuery.eq("organization_id", organizationId);
+    }
+    const fallback = await fbQuery;
     holRows = fallback.data;
     holErr = fallback.error;
   }
@@ -646,6 +650,14 @@ export async function computeKpi(
     if (empErrIdx !== -1) sourceErrors.splice(empErrIdx, 1);
   }
 
+  if (
+    organizationId &&
+    empProfile?.organization_id &&
+    empProfile.organization_id !== organizationId
+  ) {
+    throw new Error("Forbidden: Employee does not belong to the requested organization.");
+  }
+
   const effectiveOrgId = organizationId || empProfile?.organization_id || undefined;
   const effectiveDeptId = empProfile?.department_id || null;
 
@@ -880,7 +892,11 @@ export async function computeKpi(
   }
 
   // Fetch `task_events` gracefully to reconstruct historical reassignments/reopenings/closures
-  let rawTasksList: any[] = tasksRes?.data || [];
+  const filterOrgRows = (rows: any[] | null | undefined) =>
+    (rows || []).filter(
+      (r: any) => !effectiveOrgId || !r?.organization_id || r.organization_id === effectiveOrgId
+    );
+  let rawTasksList: any[] = filterOrgRows(tasksRes?.data);
   let rawEventsList: any[] = [];
   if (!tasksRes?.error) {
     try {
@@ -952,9 +968,12 @@ export async function computeKpi(
     ? String(rawJoinedOn).slice(0, 10)
     : null;
 
-  const effectiveAttendanceDaysRaw = fallbackAttendanceDays ?? attendanceDaysRes?.data ?? [];
-  const effectiveAttendanceSessionsRaw =
-    fallbackAttendanceSessions ?? attendanceSessionsRes?.data ?? [];
+  const effectiveAttendanceDaysRaw = filterOrgRows(
+    fallbackAttendanceDays ?? attendanceDaysRes?.data
+  );
+  const effectiveAttendanceSessionsRaw = filterOrgRows(
+    fallbackAttendanceSessions ?? attendanceSessionsRes?.data
+  );
 
   // Resolve earliest real attendance date so an outdated/late joined_on never masks active workdays
   const candidateStartDates: string[] = [];
@@ -996,12 +1015,13 @@ export async function computeKpi(
     return true;
   });
   const attendanceSessions: any[] = effectiveAttendanceSessionsRaw;
-  const regularizations: any[] = fallbackApplied ? [] : regularizationsRes?.data || [];
+  const regularizations: any[] = fallbackApplied ? [] : filterOrgRows(regularizationsRes?.data);
   const leaveDaysMap = leaveRes.map;
   const holidayMap = fallbackHolidays ?? holidayRes.map;
-  let adjustments: any[] = adjustmentsRes?.data || [];
+  let adjustments: any[] = filterOrgRows(adjustmentsRes?.data);
   if (adjustmentsRes?.error && isKpiMissingTableError(adjustmentsRes.error)) {
     const fallbackAdj = await listFallbackAdjustmentsFromAuditLogs(resolveKpiAdminClient(), {
+      organizationId: effectiveOrgId,
       employeeId,
       from,
       to,

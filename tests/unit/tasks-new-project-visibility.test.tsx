@@ -26,6 +26,9 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/features", () => ({
   FEATURES: { TASKS: true },
+  isTasksEnabledForUser: () => true,
+  isKpiEnabledForUser: () => false,
+  isMfaBypassedForTestUser: () => false,
 }));
 
 vi.mock("@/lib/config/demo", () => ({

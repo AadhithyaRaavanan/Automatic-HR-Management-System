@@ -21,6 +21,7 @@ export interface PayslipPdfInput {
   payableWorkingDays: number;
   divisorDays?: number;
   grossPay: number;
+  kpiIncentiveAmount?: number;
   lopAmount?: number;
   otherDeductions?: number;
   totalDeductions: number;
@@ -76,6 +77,15 @@ export function buildPayslipPdfBytes(input: PayslipPdfInput): Uint8Array {
     { text: `Payable Working Days: ${input.payableWorkingDays}d / ${input.divisorDays ?? input.payableWorkingDays}d`, size: 10, gapAfter: 16 },
     { text: "EARNINGS BREAKDOWN", bold: true, size: 12, gapAfter: 8 },
     { text: `Gross Pay Earned: ${formatPdfCurrency(input.grossPay)}`, size: 11, gapAfter: 6 },
+    ...(typeof input.kpiIncentiveAmount === "number" && input.kpiIncentiveAmount > 0
+      ? [
+          {
+            text: `KPI Performance Incentive: +${formatPdfCurrency(input.kpiIncentiveAmount)}`,
+            size: 11,
+            gapAfter: 6,
+          },
+        ]
+      : []),
     ...(typeof input.lopAmount === "number" || input.unpaidDays > 0
       ? [
           {
