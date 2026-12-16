@@ -31,11 +31,8 @@ export function isKpiTasksTestUser(email?: string | null): boolean {
 
 export function isKpiEnabledForUser(
   email?: string | null,
-  role?: string | null
+  _role?: string | null
 ): boolean {
-  if (role !== undefined && role !== null && String(role).trim().toLowerCase() !== "admin") {
-    return false;
-  }
   return FEATURES.KPI || isKpiTasksTestUser(email);
 }
 

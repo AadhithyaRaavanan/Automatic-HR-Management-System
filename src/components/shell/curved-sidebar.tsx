@@ -69,7 +69,7 @@ const baseNavItems: NavItem[] = [
   { label: "Employees", href: "/ems", icon: Users, roles: ["hr", "admin"], group: "main" },
   { label: "Attendance", href: "/attendance", icon: Clock, group: "main" },
   { label: "Tasks", href: "/tasks", icon: CheckSquare, group: "main" },
-  { label: "KPI", href: "/kpi", icon: Target, roles: ["admin"], group: "main" },
+  { label: "KPI", href: "/kpi", icon: Target, group: "main" },
   { label: "Leave", href: "/leave", icon: CalendarDays, group: "main" },
   { label: "Payroll", href: "/payroll", icon: Wallet, group: "main" },
   { label: "Requests", href: "/requests", icon: FileCheck2, group: "main" },
@@ -223,8 +223,7 @@ export function CurvedSidebar({
     if (isDemoModeEnabled()) {
       items.push({ label: "Gallery", href: "/gallery", icon: Palette });
     }
-    const kpiEnabled =
-      isKpiEnabledForUser(session.userEmail, effectiveRole) && effectiveRole === "admin";
+    const kpiEnabled = isKpiEnabledForUser(session.userEmail);
     const tasksEnabled = isTasksEnabledForUser(session.userEmail);
 
     return items

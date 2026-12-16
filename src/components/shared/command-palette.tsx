@@ -46,7 +46,7 @@ export function CommandPalette({ open, onOpenChange, userRole = "employee" }: Co
   const { isCollapsed, toggleSidebar } = useSidebar();
   const { userEmail } = useAppSession();
   const tasksEnabled = isTasksEnabledForUser(userEmail);
-  const kpiEnabled = isKpiEnabledForUser(userEmail, userRole) && userRole === "admin";
+  const kpiEnabled = isKpiEnabledForUser(userEmail);
   const attendance = useOptionalAttendanceContext();
   const isCheckedIn = Boolean(attendance?.isCheckedIn);
   const dialogRef = React.useRef<HTMLDivElement | null>(null);

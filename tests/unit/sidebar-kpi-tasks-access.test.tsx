@@ -46,7 +46,7 @@ vi.mock("@/lib/config/demo", () => ({
 import { CurvedSidebar } from "@/components/shell/curved-sidebar";
 import { isKpiEnabledForUser, isTasksEnabledForUser } from "@/lib/features";
 
-describe("Sidebar KPI (admin-only) and Tasks visibility", () => {
+describe("Sidebar KPI and Tasks visibility for employee and admin", () => {
   beforeEach(() => {
     const store = new Map<string, string>();
     const memoryStorage = {
@@ -72,14 +72,14 @@ describe("Sidebar KPI (admin-only) and Tasks visibility", () => {
     cleanup();
   });
 
-  it("shows Tasks for employee and hides KPI for non-admin roles", () => {
+  it("shows both Tasks and KPI for employee, team_lead, manager, and hr roles", () => {
     for (const role of ["employee", "team_lead", "manager", "hr"] as const) {
       mockSession.userRole = role;
       render(<CurvedSidebar userRole={role} />);
 
       expect(screen.getByRole("link", { name: "Tasks" })).toHaveAttribute("href", "/tasks");
-      expect(screen.queryByRole("link", { name: "KPI" })).not.toBeInTheDocument();
-      expect(isKpiEnabledForUser("user@zenxea.com", role)).toBe(false);
+      expect(screen.getByRole("link", { name: "KPI" })).toHaveAttribute("href", "/kpi");
+      expect(isKpiEnabledForUser("user@zenxea.com")).toBe(true);
       expect(isTasksEnabledForUser("user@zenxea.com")).toBe(true);
       cleanup();
     }
@@ -91,7 +91,7 @@ describe("Sidebar KPI (admin-only) and Tasks visibility", () => {
 
     expect(screen.getByRole("link", { name: "Tasks" })).toHaveAttribute("href", "/tasks");
     expect(screen.getByRole("link", { name: "KPI" })).toHaveAttribute("href", "/kpi");
-    expect(isKpiEnabledForUser("admin@zenxea.com", "admin")).toBe(true);
+    expect(isKpiEnabledForUser("admin@zenxea.com")).toBe(true);
     expect(isTasksEnabledForUser("admin@zenxea.com")).toBe(true);
   });
 });
