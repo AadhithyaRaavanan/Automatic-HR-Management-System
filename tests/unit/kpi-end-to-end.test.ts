@@ -498,11 +498,16 @@ describe("KPI End-to-End Correctness, Security & Parity", () => {
     );
     expect(crossAdj.status).toBe(403);
 
-    // Org-A Manager cannot inspect Sales employee outside manager's department/reports
+    // Non-admin (Manager / Employee) MUST be denied access to /api/kpi endpoints
     const outOfDept = await getOverview(
       reqWithToken("http://localhost/api/kpi?employee_id=emp-a2&from=2026-11-02&to=2026-11-06", "tok-mgr-a")
     );
     expect(outOfDept.status).toBe(403);
+
+    const empDenied = await getOverview(
+      reqWithToken("http://localhost/api/kpi?employee_id=emp-a1&from=2026-11-02&to=2026-11-06", "tok-emp-a1")
+    );
+    expect(empDenied.status).toBe(403);
 
     // Org-A & Org-B settings remain isolated to each caller's organization
     const settingsA = await (
@@ -757,26 +762,27 @@ describe("KPI End-to-End Correctness, Security & Parity", () => {
         getDetail(
           reqWithToken(
             `http://localhost/api/kpi/detail?${periodQs}&metric=worked_hours_vs_target`,
-            "tok-mgr-a"
+            "tok-admin-a"
           )
         ),
         getTeam(
-          reqWithToken("http://localhost/api/kpi/team?from=2026-11-02&to=2026-11-03", "tok-mgr-a")
+          reqWithToken("http://localhost/api/kpi/team?from=2026-11-02&to=2026-11-03", "tok-admin-a")
         ),
         getExport(reqWithToken(`http://localhost/api/kpi/export?${periodQs}`, "tok-admin-a")),
       ]);
 
-    const empOverview = await empOverviewRes.json();
-    const mgrOverview = await mgrOverviewRes.json();
-    const admOverview = await admOverviewRes.json();
+    // Non-admin callers are strictly rejected with 403 Forbidden across KPI endpoints
+    expect(empOverviewRes.status).toBe(403);
+    expect(mgrOverviewRes.status).toBe(403);
+
+    const empOverview = await admOverviewRes.json();
     const detailHours = await detailHoursRes.json();
     const teamJson = await teamRes.json();
     const exportCsv = await exportRes.text();
 
-    // Employee, Manager, and Admin get identical results & Org-A policy overallTarget (85%)
+    // Admin gets Org-A policy overallTarget (85%) and intern employmentCategory
+    expect(admOverviewRes.status).toBe(200);
     expect(empOverview.current.overallTarget).toBe(85);
-    expect(mgrOverview.current.overallScore).toBe(empOverview.current.overallScore);
-    expect(admOverview.current.overallScore).toBe(empOverview.current.overallScore);
     expect(empOverview.current.employeeType).toBe("intern");
 
     // Team row matches exact employee score & real employmentCategory

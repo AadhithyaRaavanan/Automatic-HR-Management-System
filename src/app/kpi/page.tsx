@@ -4,6 +4,7 @@ import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
+import { FeatureOrRoleGate } from "@/components/shared/gated-destination-guard";
 import { Skeleton } from "@/components/shared/skeleton";
 import { EmptyState } from "@/components/shared/empty-state";
 import { FEATURES, isKpiEnabledForUser } from "@/lib/features";
@@ -50,9 +51,10 @@ function KpiContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { userId, userRole, userEmail, isLoaded: sessionLoaded } = useAppSession();
-  const kpiEnabled = isKpiEnabledForUser(userEmail);
+  const isAdmin = userRole === "admin";
+  const kpiEnabled = isKpiEnabledForUser(userEmail, userRole) && isAdmin;
 
-  // Redirect if feature flag is off
+  // Redirect if feature flag is off or viewer is not an admin
   React.useEffect(() => {
     if (sessionLoaded && !kpiEnabled) {
       router.replace("/dashboard");
@@ -589,6 +591,18 @@ function KpiContent() {
     atRiskGoals: goalsList.filter((g: any) => g.status === "at_risk"),
     overdueTasksCount: currentMetrics?.task_overdue_count?.value || 0,
   });
+
+  if (sessionLoaded && !isAdmin) {
+    return (
+      <FeatureOrRoleGate
+        featureEnabled={true}
+        featureName="KPI & Performance"
+        allowedRoles={["admin"]}
+      >
+        {null}
+      </FeatureOrRoleGate>
+    );
+  }
 
   // Delayed skeleton loader
   if (isInitialLoading) {

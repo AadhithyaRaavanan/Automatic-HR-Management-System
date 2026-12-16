@@ -8,6 +8,7 @@ import {
   useHRAdjustBalance,
   useHrLeaveEmployees,
 } from "../hooks/use-leave";
+import { isUnpaidLeaveCategory } from "../leave-ledger";
 import { useAppSession } from "@/components/shell/app-shell";
 import { AlertCircle, RefreshCw } from "lucide-react";
 
@@ -23,7 +24,11 @@ export function HRAdjustBalanceModal({
   preselectedEmployeeId,
 }: HRAdjustBalanceModalProps) {
   const { organizationId, userId } = useAppSession();
-  const { data: leaveTypes = [] } = useLeaveTypes();
+  const { data: rawLeaveTypes = [] } = useLeaveTypes();
+  const leaveTypes = React.useMemo(
+    () => rawLeaveTypes.filter((t) => !isUnpaidLeaveCategory(t.code, t.is_paid)),
+    [rawLeaveTypes]
+  );
   const {
     data: employees = [],
     isLoading: employeesLoading,

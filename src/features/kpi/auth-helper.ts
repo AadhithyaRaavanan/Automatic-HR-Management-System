@@ -53,14 +53,24 @@ export async function getKpiCallerContext(
       return { caller: null, errorResponse: result.response };
     }
 
-    if (!isKpiEnabledForUser(result.context.email)) {
+    const mappedRole = result.context.role as CallerContext["role"];
+
+    if (mappedRole !== "admin") {
+      return {
+        caller: null,
+        errorResponse: NextResponse.json(
+          { error: "Forbidden: KPI access is restricted to administrators." },
+          { status: 403 }
+        ),
+      };
+    }
+
+    if (!isKpiEnabledForUser(result.context.email, mappedRole)) {
       return {
         caller: null,
         errorResponse: NextResponse.json({ error: "KPI feature disabled" }, { status: 404 }),
       };
     }
-
-    const mappedRole = result.context.role as CallerContext["role"];
 
     return {
       caller: {

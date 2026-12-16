@@ -593,14 +593,14 @@ isOneToOne: false
                   ]
                 },"leave_balance_adjustments": {
                   Row: {
-                    "adjusted_by": string,"amount": number,"created_at": string,"employee_id": string,"id": string,"leave_type_id": string,"organization_id": string,"reason": string
+                    "actor_id": string | null,"adjusted_by": string,"amount": number,"created_at": string,"days": number | null,"effective_date": string | null,"employee_id": string,"entry_type": string | null,"from_date": string | null,"id": string,"idempotency_key": string | null,"leave_request_id": string | null,"leave_type_code": string | null,"leave_type_id": string,"operation_id": string | null,"organization_id": string,"posted_date": string | null,"reason": string,"reason_code": string | null,"reverses_entry_id": string | null,"to_date": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "adjusted_by": string,"amount": number,"created_at"?: string,"employee_id": string,"id"?: string,"leave_type_id": string,"organization_id": string,"reason": string
+                    "actor_id"?: string | null,"adjusted_by": string,"amount": number,"created_at"?: string,"days"?: number | null,"effective_date"?: string | null,"employee_id": string,"entry_type"?: string | null,"from_date"?: string | null,"id"?: string,"idempotency_key"?: string | null,"leave_request_id"?: string | null,"leave_type_code"?: string | null,"leave_type_id": string,"operation_id"?: string | null,"organization_id": string,"posted_date"?: string | null,"reason": string,"reason_code"?: string | null,"reverses_entry_id"?: string | null,"to_date"?: string | null
                   }
                   Update: {
-                    "adjusted_by"?: string,"amount"?: number,"created_at"?: string,"employee_id"?: string,"id"?: string,"leave_type_id"?: string,"organization_id"?: string,"reason"?: string
+                    "actor_id"?: string | null,"adjusted_by"?: string,"amount"?: number,"created_at"?: string,"days"?: number | null,"effective_date"?: string | null,"employee_id"?: string,"entry_type"?: string | null,"from_date"?: string | null,"id"?: string,"idempotency_key"?: string | null,"leave_request_id"?: string | null,"leave_type_code"?: string | null,"leave_type_id"?: string,"operation_id"?: string | null,"organization_id"?: string,"posted_date"?: string | null,"reason"?: string,"reason_code"?: string | null,"reverses_entry_id"?: string | null,"to_date"?: string | null
                   }
                   Relationships: [
                     {

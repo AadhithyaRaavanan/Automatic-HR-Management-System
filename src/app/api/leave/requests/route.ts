@@ -9,6 +9,8 @@ import {
 import {
   deriveLeaveLedgerFromState,
   evaluateLeaveApplication,
+  extractUnpaidLeaveUsage,
+  isUnpaidLeaveCategory,
   listLeaveLedgerEntries,
   normalizeLeaveCategoryCode,
   recordLeaveLedgerEntry,
@@ -428,7 +430,7 @@ export async function GET(request: NextRequest) {
           try {
             let bq = client
               .from("leave_balances")
-              .select("*, leave_types:leave_type_id (code, name)")
+              .select("*, leave_types:leave_type_id (code, name, is_paid)")
               .eq("organization_id", orgId);
             if (targetEmployeeId) bq = bq.eq("employee_id", targetEmployeeId);
             const bRes = await bq;
@@ -439,7 +441,7 @@ export async function GET(request: NextRequest) {
           try {
             let rq = client
               .from("leave_requests")
-              .select("*, leave_types:leave_type_id (code, name)")
+              .select("*, leave_types:leave_type_id (code, name, is_paid)")
               .eq("organization_id", orgId)
               .order("created_at", { ascending: false })
               .limit(120);
@@ -470,8 +472,9 @@ export async function GET(request: NextRequest) {
         existingEntries: auditEntries,
         employeeId: targetEmployeeId,
       });
+      const unpaidUsage = extractUnpaidLeaveUsage(requests, targetEmployeeId);
 
-      return NextResponse.json({ entries });
+      return NextResponse.json({ entries, unpaidUsage });
     }
 
     const config = await loadZenXeaPolicyConfig(
@@ -852,7 +855,7 @@ export async function PATCH(request: NextRequest) {
       ),
       db
         .from("leave_requests")
-        .select("*, leave_types:leave_type_id (code, name)")
+        .select("*, leave_types:leave_type_id (code, name, is_paid)")
         .eq("id", requestId)
         .maybeSingle(),
     ]);
@@ -942,66 +945,95 @@ export async function PATCH(request: NextRequest) {
 
     let reversedDays = 0;
 
-    // Reverse approved deduction ONCE with idempotency key
+    // Reverse approved deduction ONCE with idempotency key (paid leave only)
     if (priorStatus === "approved") {
       const reversalKey = `leave_cancel_reversal:${requestId}`;
       const categoryCode = normalizeLeaveCategoryCode(leaveReq.leave_types?.code);
+      const isUnpaid = isUnpaidLeaveCategory(categoryCode, leaveReq.leave_types?.is_paid);
 
-      const { data: rawBalances } = await db
-        .from("leave_balances")
-        .select("id, allocated, carried_forward, adjusted, used, period_start, period_end")
-        .eq("organization_id", orgId)
-        .eq("employee_id", leaveReq.employee_id)
-        .eq("leave_type_id", leaveReq.leave_type_id);
+      if (!isUnpaid) {
+        const { data: rawBalances } = await db
+          .from("leave_balances")
+          .select("id, allocated, carried_forward, adjusted, used, period_start, period_end")
+          .eq("organization_id", orgId)
+          .eq("employee_id", leaveReq.employee_id)
+          .eq("leave_type_id", leaveReq.leave_type_id);
 
-      const balList = deduplicateLeaveBalances((rawBalances || []) as any[], leaveReq.start_date);
-      const balanceRow = balList[0];
+        const balList = deduplicateLeaveBalances((rawBalances || []) as any[], leaveReq.start_date);
+        const balanceRow = balList[0];
 
-      if (balanceRow) {
-        const beforeAvail = Math.max(
-          0,
-          Number(balanceRow.allocated || 0) +
-            Number(balanceRow.carried_forward || 0) +
-            Number(balanceRow.adjusted || 0) -
-            Number(balanceRow.used || 0)
-        );
-        const days = Number(leaveReq.total_days || 0);
-        const ledgerRes = await recordLeaveLedgerEntry(db, {
-          dedupeKey: reversalKey,
-          organizationId: orgId,
-          employeeId: leaveReq.employee_id,
-          leaveBalanceId: balanceRow.id,
-          leaveTypeId: leaveReq.leave_type_id,
-          leaveTypeCode: categoryCode,
-          entryType: "cancellation_reversal",
-          delta: days,
-          balanceBefore: beforeAvail,
-          balanceAfter: beforeAvail + days,
-          requestId,
-          actorId: authCheck.userId,
-          reason: `Approved ${categoryCode} cancellation reversal (${leaveReq.start_date} to ${leaveReq.end_date}): ${reason}`,
-        });
+        if (balanceRow) {
+          const beforeAvail = Math.max(
+            0,
+            Number(balanceRow.allocated || 0) +
+              Number(balanceRow.carried_forward || 0) +
+              Number(balanceRow.adjusted || 0) -
+              Number(balanceRow.used || 0)
+          );
+          const days = Number(leaveReq.total_days || 0);
+          const ledgerRes = await recordLeaveLedgerEntry(db, {
+            dedupeKey: reversalKey,
+            organizationId: orgId,
+            employeeId: leaveReq.employee_id,
+            leaveBalanceId: balanceRow.id,
+            leaveTypeId: leaveReq.leave_type_id,
+            leaveTypeCode: categoryCode,
+            entryType: "cancellation_reversal",
+            canonicalType: "reversal",
+            delta: days,
+            balanceBefore: beforeAvail,
+            balanceAfter: beforeAvail + days,
+            requestId,
+            leaveRequestId: requestId,
+            actorId: authCheck.userId,
+            fromDate: leaveReq.start_date || null,
+            toDate: leaveReq.end_date || null,
+            days,
+            reasonCode: "LEAVE_CANCELLED",
+            operationId: `leave:${requestId}`,
+            effectiveDate: leaveReq.start_date || null,
+            postedDate: nowIso.slice(0, 10),
+            reason: reason || "Cancelled approved leave",
+          });
 
-        if (!ledgerRes.duplicate) {
-          const nextUsed = Math.max(0, Number(balanceRow.used || 0) - days);
-          await db
-            .from("leave_balances")
-            .update({ used: nextUsed, updated_at: nowIso })
-            .eq("id", balanceRow.id);
-          reversedDays = days;
+          if (!ledgerRes.duplicate) {
+            const nextUsed = Math.max(0, Number(balanceRow.used || 0) - days);
+            await db
+              .from("leave_balances")
+              .update({ used: nextUsed, updated_at: nowIso })
+              .eq("id", balanceRow.id);
+            reversedDays = days;
 
-          try {
-            await db.from("leave_balance_adjustments").insert({
-              organization_id: orgId,
-              employee_id: leaveReq.employee_id,
-              leave_type_id: leaveReq.leave_type_id,
-              leave_balance_id: balanceRow.id,
-              amount: days,
-              reason: `Cancellation reversal: ${reason}`,
-              adjusted_by: authCheck.userId,
-              idempotency_key: reversalKey,
-            });
-          } catch {}
+            try {
+              const adjPayload = {
+                organization_id: orgId,
+                employee_id: leaveReq.employee_id,
+                leave_type_id: leaveReq.leave_type_id,
+                leave_balance_id: balanceRow.id,
+                amount: days,
+                reason: reason || "Cancelled approved leave",
+                adjusted_by: authCheck.userId,
+                idempotency_key: reversalKey,
+              };
+              const { error: adjErr } = await db.from("leave_balance_adjustments").insert({
+                ...adjPayload,
+                entry_type: "reversal",
+                leave_type_code: categoryCode,
+                from_date: leaveReq.start_date || null,
+                to_date: leaveReq.end_date || null,
+                days,
+                leave_request_id: requestId,
+                actor_id: authCheck.userId,
+                reason_code: "LEAVE_CANCELLED",
+                operation_id: `leave:${requestId}`,
+                effective_date: leaveReq.start_date || null,
+                posted_date: nowIso.slice(0, 10),
+              });
+              if (adjErr && /column .* does not exist|schema cache/i.test(String(adjErr.message || ""))) {
+                await db.from("leave_balance_adjustments").insert(adjPayload);
+              }
+            } catch {}
+          }
         }
       }
 

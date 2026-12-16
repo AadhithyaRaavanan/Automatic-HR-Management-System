@@ -277,6 +277,7 @@ export function ensureSeparateCategoryBalances(
 
   for (const row of deduped) {
     const cat = resolveCanonicalLeaveCategory(row.leave_types?.code, row.leave_types?.name);
+    if (cat === "UNPAID" || row.leave_types?.is_paid === false) continue;
     if (!byCategory.has(cat)) {
       byCategory.set(cat, row);
     }

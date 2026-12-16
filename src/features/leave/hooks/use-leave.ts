@@ -27,7 +27,10 @@ import {
   computeLeaveBalanceBreakdown,
   countPolicyLeaveDays,
   deriveLeaveLedgerFromState,
+  isUnpaidLeaveCategory,
   normalizeLeaveCategoryCode,
+  normalizeLedgerRecordsForView,
+  type LeaveLedgerEntryInput,
   type LeaveLedgerRecord,
 } from "../zenxea-leave-engine";
 import type { LateArrivalEventRecord } from "@/features/attendance/late-arrival";
@@ -425,19 +428,24 @@ function getDemoLedger(): LeaveLedgerRecord[] {
   }
 }
 
-function appendDemoLedgerEntry(entry: Omit<LeaveLedgerRecord, "id" | "recordedAt"> & { recordedAt?: string }) {
+function appendDemoLedgerEntry(
+  entry: LeaveLedgerEntryInput & { id?: string; recordedAt?: string }
+) {
   if (typeof window === "undefined") return;
   try {
     const current = getDemoLedger();
     if (current.some((e) => e.dedupeKey === entry.dedupeKey)) {
       return; // Prevent duplicate deductions/reversals on retry
     }
-    const next: LeaveLedgerRecord = {
-      id: entry.dedupeKey,
-      recordedAt: entry.recordedAt || new Date().toISOString(),
-      ...entry,
-    };
-    localStorage.setItem("remotehr_demo_leave_ledger", JSON.stringify([next, ...current]));
+    const normalized = normalizeLedgerRecordsForView([
+      {
+        ...entry,
+        id: entry.id || entry.dedupeKey,
+        recordedAt: entry.recordedAt || new Date().toISOString(),
+      },
+    ])[0];
+    if (!normalized) return;
+    localStorage.setItem("remotehr_demo_leave_ledger", JSON.stringify([normalized, ...current]));
   } catch {}
 }
 
@@ -761,7 +769,7 @@ export function useApproveLeave() {
           );
           saveDemoRequests(updated);
 
-          if (targetReq) {
+          if (targetReq && !isUnpaidLeaveCategory(targetReq.leave_types?.code, (targetReq.leave_types as any)?.is_paid)) {
             const cat = normalizeLeaveCategoryCode(targetReq.leave_types?.code);
             const days = Number(targetReq.total_days || 0);
             appendDemoLedgerEntry({
@@ -771,11 +779,20 @@ export function useApproveLeave() {
               leaveTypeId: targetReq.leave_type_id,
               leaveTypeCode: cat,
               entryType: "approved_deduction",
+              canonicalType: "debit",
               delta: -days,
               balanceBefore: 0,
               balanceAfter: 0,
               requestId: cleanId,
-              reason: `Approved ${cat} (${targetReq.start_date} to ${targetReq.end_date}): ${trimmedNote}`,
+              leaveRequestId: cleanId,
+              fromDate: targetReq.start_date,
+              toDate: targetReq.end_date,
+              days,
+              reasonCode: "LEAVE_APPROVED",
+              operationId: `leave:${cleanId}`,
+              effectiveDate: targetReq.start_date,
+              postedDate: nowIso.slice(0, 10),
+              reason: trimmedNote || "Approved leave",
               recordedAt: nowIso,
             });
           }
@@ -988,7 +1005,11 @@ export function useCancelLeave() {
         saveDemoRequests(updated);
 
         let reversedDays = 0;
-        if (wasApproved && targetReq) {
+        if (
+          wasApproved &&
+          targetReq &&
+          !isUnpaidLeaveCategory(targetReq.leave_types?.code, (targetReq.leave_types as any)?.is_paid)
+        ) {
           const cat = normalizeLeaveCategoryCode(targetReq.leave_types?.code);
           reversedDays = Number(targetReq.total_days || 0);
           appendDemoLedgerEntry({
@@ -998,13 +1019,20 @@ export function useCancelLeave() {
             leaveTypeId: targetReq.leave_type_id,
             leaveTypeCode: cat,
             entryType: "cancellation_reversal",
+            canonicalType: "reversal",
             delta: reversedDays,
             balanceBefore: 0,
             balanceAfter: 0,
             requestId,
-            reason: `Cancelled ${cat} reversal (${targetReq.start_date} to ${targetReq.end_date}): ${
-              reason || "Cancelled by employee"
-            }`,
+            leaveRequestId: requestId,
+            fromDate: targetReq.start_date,
+            toDate: targetReq.end_date,
+            days: reversedDays,
+            reasonCode: "LEAVE_CANCELLED",
+            operationId: `leave:${requestId}`,
+            effectiveDate: targetReq.start_date,
+            postedDate: nowIso.slice(0, 10),
+            reason: reason || "Cancelled by employee",
             recordedAt: nowIso,
           });
         }
@@ -1136,6 +1164,9 @@ export function useHRAdjustBalance() {
           cachedTypes.find((t) => t.id === leaveTypeId) ||
           mockLeaveTypes.find((t) => t.id === leaveTypeId);
         const cat = normalizeLeaveCategoryCode(lt?.code || "EL");
+        if (isUnpaidLeaveCategory(cat, lt?.is_paid)) {
+          throw new Error("Unpaid leave tracks usage only and cannot hold an adjustable paid balance.");
+        }
         const nowIso = new Date().toISOString();
         const key = `hr_adj_${employeeId}_${cat}_${Date.now()}`;
         const item: DemoAdjustmentItem = {
@@ -1158,10 +1189,16 @@ export function useHRAdjustBalance() {
           leaveTypeId,
           leaveTypeCode: cat,
           entryType: "adjustment",
+          canonicalType: "adjustment",
           delta: Number(amount),
           balanceBefore: 0,
           balanceAfter: 0,
-          reason: `HR ${cat} adjustment: ${reason}`,
+          days: Math.abs(Number(amount)),
+          reasonCode: "HR_MANUAL_ADJUSTMENT",
+          operationId: `adj:${key}`,
+          effectiveDate: nowIso.slice(0, 10),
+          postedDate: nowIso.slice(0, 10),
+          reason,
           recordedAt: nowIso,
         });
         return { success: true };
@@ -1441,7 +1478,7 @@ export function useLeaveLedger(employeeId?: string | null) {
       });
       if (res.ok) {
         const json = await res.json().catch(() => ({}));
-        if (Array.isArray(json.entries) && json.entries.length > 0) {
+        if (Array.isArray(json.entries)) {
           return json.entries as LeaveLedgerRecord[];
         }
       }

@@ -1,6 +1,6 @@
 export const FEATURES = {
-  KPI: process.env.NEXT_PUBLIC_FEATURE_KPI === 'true',
-  TASKS: process.env.NEXT_PUBLIC_FEATURE_TASKS === 'true',
+  KPI: process.env.NEXT_PUBLIC_FEATURE_KPI !== 'false',
+  TASKS: process.env.NEXT_PUBLIC_FEATURE_TASKS !== 'false',
   LOCATIONS: process.env.NEXT_PUBLIC_FEATURE_LOCATIONS === 'true',
   SHIFTS: process.env.NEXT_PUBLIC_FEATURE_SHIFTS === 'true',
   AUDITS: process.env.NEXT_PUBLIC_FEATURE_AUDITS === 'true',
@@ -29,7 +29,13 @@ export function isKpiTasksTestUser(email?: string | null): boolean {
   return KPI_TASKS_TEST_EMAILS.has(normalizeTestEmail(email));
 }
 
-export function isKpiEnabledForUser(email?: string | null): boolean {
+export function isKpiEnabledForUser(
+  email?: string | null,
+  role?: string | null
+): boolean {
+  if (role !== undefined && role !== null && String(role).trim().toLowerCase() !== "admin") {
+    return false;
+  }
   return FEATURES.KPI || isKpiTasksTestUser(email);
 }
 

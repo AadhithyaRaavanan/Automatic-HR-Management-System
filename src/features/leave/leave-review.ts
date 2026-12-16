@@ -1,6 +1,7 @@
 import { loadZenXeaPolicyConfig } from "./policy-config";
 import {
   computeLeaveBalanceBreakdown,
+  isUnpaidLeaveCategory,
   normalizeLeaveCategoryCode,
   recordLeaveLedgerEntry,
 } from "./zenxea-leave-engine";
@@ -312,6 +313,22 @@ export async function executeDirectLeaveReview(
   const requestedDays = Number(leaveReq.total_days || 0);
   const policyConfig = await loadZenXeaPolicyConfig(db, resolvedOrgId);
   let matchedBalance: any = null;
+  let resolvedLeaveTypeRow: { code?: string | null; is_paid?: boolean | null } | null = null;
+  if (leaveReq.leave_type_id) {
+    try {
+      const { data: ltData } = await db
+        .from("leave_types")
+        .select("code, is_paid")
+        .eq("id", leaveReq.leave_type_id)
+        .maybeSingle();
+      if (ltData) resolvedLeaveTypeRow = ltData;
+    } catch {}
+  }
+  const leaveTypeCode = normalizeLeaveCategoryCode(resolvedLeaveTypeRow?.code);
+  const isUnpaidLeave = isUnpaidLeaveCategory(
+    resolvedLeaveTypeRow?.code,
+    resolvedLeaveTypeRow?.is_paid
+  );
 
   // 5. Approval-specific validation: locked days + balance check
   if (action === "approve") {
@@ -336,51 +353,53 @@ export async function executeDirectLeaveReview(
       } catch {}
     }
 
-    let balQuery = db
-      .from("leave_balances")
-      .select("id, allocated, carried_forward, adjusted, used, period_start, period_end")
-      .eq("employee_id", leaveReq.employee_id)
-      .eq("leave_type_id", leaveReq.leave_type_id);
+    if (!isUnpaidLeave) {
+      let balQuery = db
+        .from("leave_balances")
+        .select("id, allocated, carried_forward, adjusted, used, period_start, period_end")
+        .eq("employee_id", leaveReq.employee_id)
+        .eq("leave_type_id", leaveReq.leave_type_id);
 
-    if (resolvedOrgId) {
-      balQuery = balQuery.eq("organization_id", resolvedOrgId);
-    }
-
-    const { data: balanceRows } = await balQuery;
-    matchedBalance = selectMatchingBalanceRow(balanceRows || [], leaveReq.start_date);
-
-    if (matchedBalance) {
-      let otherPendingDays = 0;
-      if (policyConfig.reservePendingBalances) {
-        try {
-          const { data: otherPending } = await db
-            .from("leave_requests")
-            .select("id, total_days")
-            .eq("employee_id", leaveReq.employee_id)
-            .eq("leave_type_id", leaveReq.leave_type_id)
-            .eq("status", "pending");
-          if (Array.isArray(otherPending)) {
-            otherPendingDays = otherPending
-              .filter((r: any) => r.id !== requestId)
-              .reduce((acc: number, r: any) => acc + Number(r.total_days || 0), 0);
-          }
-        } catch {}
+      if (resolvedOrgId) {
+        balQuery = balQuery.eq("organization_id", resolvedOrgId);
       }
 
-      const breakdown = computeLeaveBalanceBreakdown(
-        matchedBalance,
-        otherPendingDays,
-        policyConfig
-      );
-      const available = breakdown.availableBalance;
+      const { data: balanceRows } = await balQuery;
+      matchedBalance = selectMatchingBalanceRow(balanceRows || [], leaveReq.start_date);
 
-      if (available < requestedDays) {
-        return {
-          status: 400,
-          body: {
-            error: `Insufficient leave balance. Available: ${available}, Requested: ${requestedDays}.`,
-          },
-        };
+      if (matchedBalance) {
+        let otherPendingDays = 0;
+        if (policyConfig.reservePendingBalances) {
+          try {
+            const { data: otherPending } = await db
+              .from("leave_requests")
+              .select("id, total_days")
+              .eq("employee_id", leaveReq.employee_id)
+              .eq("leave_type_id", leaveReq.leave_type_id)
+              .eq("status", "pending");
+            if (Array.isArray(otherPending)) {
+              otherPendingDays = otherPending
+                .filter((r: any) => r.id !== requestId)
+                .reduce((acc: number, r: any) => acc + Number(r.total_days || 0), 0);
+            }
+          } catch {}
+        }
+
+        const breakdown = computeLeaveBalanceBreakdown(
+          matchedBalance,
+          otherPendingDays,
+          policyConfig
+        );
+        const available = breakdown.availableBalance;
+
+        if (available < requestedDays) {
+          return {
+            status: 400,
+            body: {
+              error: `Insufficient leave balance. Available: ${available}, Requested: ${requestedDays}.`,
+            },
+          };
+        }
       }
     }
   }
@@ -433,8 +452,8 @@ export async function executeDirectLeaveReview(
     };
   }
 
-  // 7. Deduct leave balance on approval (with rollback on error)
-  if (action === "approve" && matchedBalance?.id) {
+  // 7. Deduct paid leave balance on approval (with rollback on error)
+  if (action === "approve" && !isUnpaidLeave && matchedBalance?.id) {
     const newUsed = Number(matchedBalance.used || 0) + requestedDays;
     let { error: balUpdateErr } = await db
       .from("leave_balances")
@@ -482,14 +501,34 @@ export async function executeDirectLeaveReview(
           leave_type_id: leaveReq.leave_type_id,
           adjusted_by: actorId,
           amount: -requestedDays,
-          reason: `Leave approved: ${requestId}`,
+          reason: trimmedNote || "Approved leave deduction",
         };
-        const { error: adjErr } = await db.from("leave_balance_adjustments").insert({
+        const structuredPayload = {
           ...adjPayload,
           idempotency_key: `leave_approve:${requestId}`,
-        });
-        if (adjErr && /idempotency_key|schema cache/i.test(String(adjErr.message || ""))) {
-          await db.from("leave_balance_adjustments").insert(adjPayload);
+          entry_type: "debit",
+          leave_type_code: leaveTypeCode,
+          from_date: leaveReq.start_date || null,
+          to_date: leaveReq.end_date || null,
+          days: requestedDays,
+          leave_request_id: requestId,
+          actor_id: actorId,
+          reason_code: "LEAVE_APPROVED",
+          operation_id: `leave:${requestId}`,
+          effective_date: leaveReq.start_date || null,
+          posted_date: nowIso.slice(0, 10),
+        };
+        const { error: adjErr } = await db
+          .from("leave_balance_adjustments")
+          .insert(structuredPayload);
+        if (adjErr && /column .* does not exist|idempotency_key|schema cache/i.test(String(adjErr.message || ""))) {
+          const { error: idempErr } = await db.from("leave_balance_adjustments").insert({
+            ...adjPayload,
+            idempotency_key: `leave_approve:${requestId}`,
+          });
+          if (idempErr && /idempotency_key|schema cache/i.test(String(idempErr.message || ""))) {
+            await db.from("leave_balance_adjustments").insert(adjPayload);
+          }
         }
       } catch {}
     }
@@ -529,19 +568,9 @@ export async function executeDirectLeaveReview(
       console.warn("[Leave Review Audit Error]:", auditErr);
     }
 
-    // Record immutable append-only ledger entry after LEAVE_APPROVED audit entry
-    if (action === "approve" && matchedBalance?.id) {
+    // Record immutable append-only ledger entry after LEAVE_APPROVED audit entry (paid leave only)
+    if (action === "approve" && !isUnpaidLeave && matchedBalance?.id) {
       try {
-        let leaveTypeCode = "LEAVE";
-        try {
-          const { data: ltRow } = await db
-            .from("leave_types")
-            .select("code")
-            .eq("id", leaveReq.leave_type_id)
-            .maybeSingle();
-          if (ltRow?.code) leaveTypeCode = normalizeLeaveCategoryCode(ltRow.code);
-        } catch {}
-
         const beforeAvail = Math.max(
           0,
           Number(matchedBalance.allocated || 0) +
@@ -557,12 +586,21 @@ export async function executeDirectLeaveReview(
           leaveTypeId: leaveReq.leave_type_id,
           leaveTypeCode,
           entryType: "approved_deduction",
+          canonicalType: "debit",
           delta: -requestedDays,
           balanceBefore: beforeAvail,
           balanceAfter: Math.max(0, beforeAvail - requestedDays),
           requestId,
+          leaveRequestId: requestId,
           actorId,
-          reason: `Leave approved (${leaveReq.start_date} to ${leaveReq.end_date}): ${trimmedNote}`,
+          fromDate: leaveReq.start_date || null,
+          toDate: leaveReq.end_date || null,
+          days: requestedDays,
+          reasonCode: "LEAVE_APPROVED",
+          operationId: `leave:${requestId}`,
+          effectiveDate: leaveReq.start_date || null,
+          postedDate: nowIso.slice(0, 10),
+          reason: trimmedNote || "Approved leave",
         });
       } catch {}
     }
