@@ -102,6 +102,12 @@ export async function getRetentionCreditsOverview(params: {
     readyForPayoutCount: number;
     readyForPayoutEmployees: Array<{ employeeId: string; fullName: string; heldBalance: number }>;
   };
+  monthStatus: {
+    monthKey: string;
+    approvedCount: number;
+    totalEligible: number;
+    unapprovedCount: number;
+  };
 }> {
   const { db, organizationId, callerUserId, callerRole } = params;
   const isAdmin = String(callerRole || "").toLowerCase() === "admin";
@@ -134,6 +140,12 @@ export async function getRetentionCreditsOverview(params: {
           readyForPayoutCount: 0,
           readyForPayoutEmployees: [],
         },
+        monthStatus: {
+          monthKey: activeMonth,
+          approvedCount: 0,
+          totalEligible: 0,
+          unapprovedCount: 0,
+        },
       };
     }
   }
@@ -163,7 +175,20 @@ export async function getRetentionCreditsOverview(params: {
     accountsQuery = accountsQuery.eq("employee_id", targetOnlyId);
   }
 
-  const [ledgerRes, accountsRes] = await Promise.all([ledgerQuery, accountsQuery]);
+  let monthRunsQuery = db
+    .from("payroll_runs")
+    .select("employee_id, status")
+    .eq("organization_id", organizationId)
+    .eq("payroll_month", activeMonth);
+  if (targetOnlyId) {
+    monthRunsQuery = monthRunsQuery.eq("employee_id", targetOnlyId);
+  }
+
+  const [ledgerRes, accountsRes, monthRunsRes] = await Promise.all([
+    ledgerQuery,
+    accountsQuery,
+    monthRunsQuery,
+  ]);
 
   if (ledgerRes?.error) {
     throw new Error(ledgerRes.error.message || "Failed to load retention ledger.");
@@ -305,6 +330,13 @@ export async function getRetentionCreditsOverview(params: {
     }
   }
 
+  const approvedMonthEmpIds = new Set<string>();
+  for (const run of Array.isArray(monthRunsRes?.data) ? monthRunsRes.data : []) {
+    if (eligibleIds.has(run.employee_id) && isApprovedPayrollRunStatus(run.status)) {
+      approvedMonthEmpIds.add(run.employee_id);
+    }
+  }
+
   return {
     isAdmin,
     isIntern: false,
@@ -317,6 +349,12 @@ export async function getRetentionCreditsOverview(params: {
       eligibleEmployeesCount: summaries.length,
       readyForPayoutCount: readyForPayoutEmployees.length,
       readyForPayoutEmployees,
+    },
+    monthStatus: {
+      monthKey: activeMonth,
+      approvedCount: approvedMonthEmpIds.size,
+      totalEligible: summaries.length,
+      unapprovedCount: Math.max(0, summaries.length - approvedMonthEmpIds.size),
     },
   };
 }
@@ -686,6 +724,15 @@ export async function updateRetentionAccountForEmployee(params: {
     nextAccCandidate.status = "APPROVED_FOR_RELEASE";
     nextAccCandidate.approved_for_release_at = nowIso;
   } else if (params.status === "PAID") {
+    if (
+      existingAcc?.approved_for_release_by &&
+      actorId &&
+      existingAcc.approved_for_release_by === actorId
+    ) {
+      throw new Error(
+        "Separation of duties: a second approver must release payout after release approval."
+      );
+    }
     const check = canReleaseRetentionPayout(nextAccCandidate, ledger, todayIso);
     if (!check.allowed) {
       throw new Error(`Release blocked: ${check.reasons.join(" ")}`);
@@ -696,6 +743,7 @@ export async function updateRetentionAccountForEmployee(params: {
       );
     }
 
+    const releaseReason = String(params.reason || "").trim();
     const releaseEntry: RetentionLedgerEntry = {
       organization_id: organizationId,
       employee_id: employeeId,
@@ -707,7 +755,9 @@ export async function updateRetentionAccountForEmployee(params: {
       rate: 100,
       amount: Number((-currentBal.heldBalance).toFixed(2)),
       policy_version: "2026.3.0",
-      reason: `Cash payout released · UTR ${payoutReference}`,
+      reason: releaseReason
+        ? `${releaseReason} · UTR ${payoutReference}`
+        : `Cash payout released · UTR ${payoutReference}`,
       actor_id: actorId,
     };
 

@@ -52,7 +52,7 @@ export async function PATCH(
     const msg = String(err?.message || "Failed to update retention credit account.");
     const status = /not found/i.test(msg)
       ? 404
-      : /blocked|required|excluded|valid bank/i.test(msg)
+      : /blocked|required|excluded|valid bank|separation of duties/i.test(msg)
       ? 400
       : 500;
     return NextResponse.json({ error: msg }, { status });

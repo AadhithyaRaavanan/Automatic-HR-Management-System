@@ -24,7 +24,11 @@ export async function GET(request: NextRequest) {
       monthKey,
     });
 
-    return NextResponse.json(overview);
+    return NextResponse.json(overview, {
+      headers: {
+        "Cache-Control": "no-store, no-cache, must-revalidate",
+      },
+    });
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to load retention credits." },

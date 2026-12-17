@@ -1,9 +1,11 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  ArrowRight,
   Award,
   Ban,
   CheckCircle2,
@@ -48,8 +50,16 @@ interface RetentionOverviewSummary {
   }>;
 }
 
+interface RetentionMonthStatus {
+  monthKey: string;
+  approvedCount: number;
+  totalEligible: number;
+  unapprovedCount: number;
+}
+
 interface SyncResultState {
   payrollMonth: string;
+  syncedAtLabel: string;
   syncedCount: number;
   newlyAccruedCount: number;
   excludedInternsCount: number;
@@ -135,6 +145,94 @@ function formatInr(amount: number): string {
   return `₹${Math.round(Number(amount || 0)).toLocaleString("en-IN")}`;
 }
 
+function formatMonthLabel(monthKey: string): string {
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return monthKey;
+  const [y, m] = monthKey.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-IN", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+function parseDdMmYyyyToIso(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(trimmed);
+  if (!match) return null;
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function DdMmYyyyDateInput({
+  ariaLabel,
+  valueIso,
+  disabled,
+  onCommitIso,
+}: {
+  ariaLabel: string;
+  valueIso: string | null | undefined;
+  disabled?: boolean;
+  onCommitIso: (nextIso: string | null) => void;
+}) {
+  const formattedProp = valueIso ? formatDdMmYyyy(valueIso) : "";
+  const [draft, setDraft] = React.useState<string>(formattedProp);
+
+  React.useEffect(() => {
+    setDraft(valueIso ? formatDdMmYyyy(valueIso) : "");
+  }, [valueIso]);
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      if (valueIso) {
+        onCommitIso(null);
+      }
+      return;
+    }
+    const iso = parseDdMmYyyyToIso(trimmed);
+    if (!iso) {
+      toast.error("Enter date in dd/mm/yyyy format (e.g. 15/12/2026)");
+      setDraft(formattedProp);
+      return;
+    }
+    if (iso !== (valueIso || "")) {
+      onCommitIso(iso);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      aria-label={ariaLabel}
+      placeholder="dd/mm/yyyy"
+      maxLength={10}
+      value={draft}
+      disabled={disabled}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.currentTarget.blur();
+        }
+      }}
+      className="w-28 rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-2 py-1 text-[11px] tabular-nums"
+    />
+  );
+}
+
 function PolicyDisclaimerBanner() {
   return (
     <div
@@ -144,7 +242,8 @@ function PolicyDisclaimerBanner() {
       <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
       <span>
         <strong>Policy note:</strong> Retention credit terms, 2-month notice &amp; KT
-        forfeiture/release wording, and tax treatment should be verified with legal/HR counsel.
+        forfeiture/release wording, founder/management eligibility, and tax treatment should be
+        confirmed with HR/leadership and legal counsel.
       </span>
     </div>
   );
@@ -173,12 +272,14 @@ export function RetentionCreditsTab({
     readyForPayoutCount: 0,
     readyForPayoutEmployees: [],
   });
+  const [monthStatus, setMonthStatus] = React.useState<RetentionMonthStatus | null>(null);
   const [lastSyncResult, setLastSyncResult] = React.useState<SyncResultState | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
   const [departmentFilter, setDepartmentFilter] = React.useState<string>("ALL");
   const [expandedRows, setExpandedRows] = React.useState<Record<string, boolean>>({});
   const [payoutTarget, setPayoutTarget] = React.useState<RetentionEmployeeSummary | null>(null);
   const [payoutReference, setPayoutReference] = React.useState<string>("");
+  const [releaseReason, setReleaseReason] = React.useState<string>("");
   const [confirmModal, setConfirmModal] = React.useState<ConfirmModalState | null>(null);
 
   React.useEffect(() => {
@@ -188,13 +289,15 @@ export function RetentionCreditsTab({
   }, [selectedMonthKey]);
 
   const loadData = React.useCallback(
-    async (monthOverride?: string) => {
+    async (monthOverride?: string, opts?: { silent?: boolean }) => {
       const targetMonth = monthOverride || syncMonth;
-      setLoading(true);
+      if (!opts?.silent) {
+        setLoading(true);
+      }
       setLoadError(null);
       try {
         const res = await fetch(
-          `/api/payroll/retention-credits?month=${encodeURIComponent(targetMonth)}`,
+          `/api/payroll/retention-credits?month=${encodeURIComponent(targetMonth)}&_t=${Date.now()}`,
           { cache: "no-store" }
         );
         const json = await res.json();
@@ -215,11 +318,14 @@ export function RetentionCreditsTab({
             readyForPayoutEmployees: [],
           }
         );
+        setMonthStatus(json.monthStatus ?? null);
         onVisibilityResolved?.(!json.isIntern);
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : "Failed to load retention credits");
       } finally {
-        setLoading(false);
+        if (!opts?.silent) {
+          setLoading(false);
+        }
       }
     },
     [onVisibilityResolved, syncMonth]
@@ -246,8 +352,14 @@ export function RetentionCreditsTab({
         throw new Error(json?.error || "Failed to sync month");
       }
 
+      const nowLabel = new Date().toLocaleTimeString("en-IN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
       const syncState: SyncResultState = {
         payrollMonth: json.payrollMonth ?? syncMonth,
+        syncedAtLabel: `${formatDdMmYyyy(new Date().toISOString())} ${nowLabel}`,
         syncedCount: Number(json.syncedCount ?? 0),
         newlyAccruedCount: Number(json.newlyAccruedCount ?? 0),
         excludedInternsCount: Number(json.excludedInternsCount ?? 0),
@@ -271,7 +383,7 @@ export function RetentionCreditsTab({
         );
       }
 
-      await loadData(syncMonth);
+      await loadData(syncMonth, { silent: true });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Sync failed");
     } finally {
@@ -295,8 +407,31 @@ export function RetentionCreditsTab({
       if (!res.ok) {
         throw new Error(json?.error || "Update failed");
       }
+
+      if (json?.account) {
+        setEmployees((prev) =>
+          prev.map((emp) => {
+            if (emp.employeeId !== employeeId) return emp;
+            const updatedAcc = {
+              ...emp.account,
+              ...json.account,
+              notice_end_date:
+                json.account.notice_end_date ??
+                computeNoticeEndDate(
+                  json.account.notice_start_date,
+                  json.account.notice_period_months || 2
+                ),
+            };
+            return {
+              ...emp,
+              account: updatedAcc,
+            };
+          })
+        );
+      }
+
       toast.success(successMsg);
-      await loadData(syncMonth);
+      await loadData(syncMonth, { silent: true });
       return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Update failed");
@@ -313,8 +448,13 @@ export function RetentionCreditsTab({
       return;
     }
     const ref = payoutReference.trim();
-    if (!ref) {
-      toast.error("Please enter a valid bank UTR / payout reference before releasing payout");
+    if (!ref || ref.length < 5) {
+      toast.error("Please enter a valid bank UTR / payout reference (min 5 chars)");
+      return;
+    }
+    const reasonText = releaseReason.trim();
+    if (reasonText.length < 3) {
+      toast.error("Please enter a release reason for the audit log");
       return;
     }
     const ok = await patchEmployeeAccount(
@@ -322,12 +462,14 @@ export function RetentionCreditsTab({
       {
         status: "PAID",
         payout_reference: ref,
+        reason: reasonText,
       },
       `Retention credit payout released for ${payoutTarget.fullName}`
     );
     if (ok) {
       setPayoutTarget(null);
       setPayoutReference("");
+      setReleaseReason("");
     }
   };
 
@@ -349,8 +491,8 @@ export function RetentionCreditsTab({
       return;
     }
     if (confirmModal.kind === "forfeit") {
-      if (!confirmModal.reason.trim()) {
-        toast.error("A reason is required to forfeit retention credits");
+      if (confirmModal.reason.trim().length < 3) {
+        toast.error("A reason (min 3 characters) is required to forfeit retention credits");
         return;
       }
       const ok = await patchEmployeeAccount(
@@ -370,8 +512,8 @@ export function RetentionCreditsTab({
         toast.error("Enter a non-zero adjustment amount");
         return;
       }
-      if (!confirmModal.reason.trim()) {
-        toast.error("A reason is required for manual adjustments");
+      if (confirmModal.reason.trim().length < 3) {
+        toast.error("A reason (min 3 characters) is required for manual adjustments");
         return;
       }
       const ok = await patchEmployeeAccount(
@@ -415,10 +557,10 @@ export function RetentionCreditsTab({
       "Held Balance (INR)",
       "Forfeited (INR)",
       "Released (INR)",
-      "Notice Start",
-      "Notice End (+2m)",
+      "Notice Start (dd/mm/yyyy)",
+      "Notice End (+2m dd/mm/yyyy)",
       "KT Completed",
-      "Relieving Date",
+      "Relieving Date (dd/mm/yyyy)",
       "Payout Ref",
     ];
     const rows = filteredEmployees.map((emp) => {
@@ -635,10 +777,40 @@ export function RetentionCreditsTab({
     return acc;
   }, {});
 
+  const showUnapprovedCallout =
+    summary.accruedThisMonth === 0 &&
+    monthStatus &&
+    monthStatus.unapprovedCount > 0 &&
+    monthStatus.approvedCount === 0;
+
   // Admin management view
   return (
     <div className="space-y-4">
       <PolicyDisclaimerBanner />
+
+      {showUnapprovedCallout && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/30 bg-sky-500/5 px-4 py-3 text-xs text-sky-900 dark:text-sky-200"
+        >
+          <div className="flex items-center gap-2">
+            <Info className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+            <span>
+              No approved <strong>{formatMonthLabel(syncMonth)}</strong> payroll yet for{" "}
+              <strong>{monthStatus.unapprovedCount}</strong>{" "}
+              {monthStatus.unapprovedCount === 1 ? "employee" : "employees"}. Retention credits
+              accrue only after payroll runs are approved.
+            </span>
+          </div>
+          <Link
+            href={`/payroll?tab=runs&month=${encodeURIComponent(syncMonth)}`}
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/30 bg-white dark:bg-zinc-900 px-3 py-1.5 font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-zinc-800"
+          >
+            Go to Period Calculation &amp; Apply
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      )}
 
       {/* 4 Summary Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -689,12 +861,15 @@ export function RetentionCreditsTab({
           <div className="mt-1.5 text-2xl font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
             {summary.readyForPayoutCount}
           </div>
-          <div className="mt-1 text-[11px] text-zinc-500 truncate" title={summary.readyForPayoutEmployees.map((e) => e.fullName).join(", ")}>
+          <div
+            className="mt-1 text-[11px] text-zinc-500 truncate"
+            title={summary.readyForPayoutEmployees.map((e) => e.fullName).join(", ")}
+          >
             {summary.readyForPayoutEmployees.length > 0
               ? summary.readyForPayoutEmployees
                   .map((e) => `${e.fullName} (${formatInr(e.heldBalance)})`)
                   .join(", ")
-              : "No employees currently meet KT + 2m notice + relieving"}
+              : "KT + 2m notice + relieving required"}
           </div>
         </div>
       </div>
@@ -782,6 +957,9 @@ export function RetentionCreditsTab({
               <span className="text-amber-700 dark:text-amber-400">
                 {lastSyncResult.skipped.length} skipped
               </span>
+              <span className="ml-2 font-normal text-zinc-500">
+                Last synced at {lastSyncResult.syncedAtLabel}
+              </span>
             </div>
             <button
               type="button"
@@ -791,6 +969,16 @@ export function RetentionCreditsTab({
               Dismiss
             </button>
           </div>
+
+          {lastSyncResult.synced.length > 0 && (
+            <div className="mt-1.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+              Synced:{" "}
+              {lastSyncResult.synced
+                .map((s) => `${s.fullName} (${formatInr(s.creditAmount)})`)
+                .join(", ")}
+            </div>
+          )}
+
           {lastSyncResult.skipped.length > 0 && (
             <div className="mt-2 flex flex-wrap gap-2">
               {Object.entries(skippedByReason).map(([reason, items]) => (
@@ -819,10 +1007,20 @@ export function RetentionCreditsTab({
               <th className="px-3 py-2.5 font-medium">Employee</th>
               <th className="px-3 py-2.5 font-medium text-right">Held Balance</th>
               <th className="px-3 py-2.5 font-medium">Status</th>
-              <th className="px-3 py-2.5 font-medium">Notice Start / End (+2m)</th>
+              <th
+                className="px-3 py-2.5 font-medium"
+                title="2-month notice rule: Notice End Date is automatically calculated as +2 months from Notice Start (dd/mm/yyyy)."
+              >
+                Notice Start / End (+2m)
+              </th>
               <th className="px-3 py-2.5 font-medium">KT Sign-off</th>
               <th className="px-3 py-2.5 font-medium">Relieving Date</th>
-              <th className="px-3 py-2.5 font-medium text-right">Actions</th>
+              <th
+                className="px-3 py-2.5 font-medium text-right"
+                title="Release Payout requires positive held balance, KT completed, 2-month notice satisfied, relieving date reached, and bank UTR verification."
+              >
+                Actions
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
@@ -872,8 +1070,7 @@ export function RetentionCreditsTab({
                               {emp.fullName}
                             </div>
                             <div className="text-[11px] text-zinc-500">
-                              {emp.designation || emp.department || "Employee"} · Accrued{" "}
-                              {formatInr(emp.totalAccrued)}
+                              {emp.designation || emp.department || "Employee"}
                             </div>
                           </div>
                         </div>
@@ -907,25 +1104,23 @@ export function RetentionCreditsTab({
                       </td>
 
                       <td className="px-3 py-2.5">
-                        <input
-                          type="date"
-                          aria-label={`Notice start date for ${emp.fullName}`}
-                          value={emp.account.notice_start_date ?? ""}
+                        <DdMmYyyyDateInput
+                          ariaLabel={`Notice start date for ${emp.fullName}`}
+                          valueIso={emp.account.notice_start_date}
                           disabled={isSaving || emp.lifecycleStatus === "PAID"}
-                          onChange={(e) =>
+                          onCommitIso={(nextIso) =>
                             patchEmployeeAccount(
                               emp.employeeId,
-                              { notice_start_date: e.target.value || null },
+                              { notice_start_date: nextIso },
                               `Updated notice start date for ${emp.fullName}`
                             )
                           }
-                          className="rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-1.5 py-1 text-[11px]"
                         />
-                        <div className="mt-0.5 text-[10px] text-zinc-500">
-                          {computedNoticeEnd
-                            ? `Notice End: ${formatDdMmYyyy(computedNoticeEnd)}`
-                            : "2-month notice rule"}
-                        </div>
+                        {computedNoticeEnd && (
+                          <div className="mt-0.5 text-[10px] text-zinc-500">
+                            Notice End: {formatDdMmYyyy(computedNoticeEnd)}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-3 py-2.5">
@@ -958,25 +1153,18 @@ export function RetentionCreditsTab({
                       </td>
 
                       <td className="px-3 py-2.5">
-                        <input
-                          type="date"
-                          aria-label={`Relieving date for ${emp.fullName}`}
-                          value={emp.account.relieving_date ?? ""}
+                        <DdMmYyyyDateInput
+                          ariaLabel={`Relieving date for ${emp.fullName}`}
+                          valueIso={emp.account.relieving_date}
                           disabled={isSaving || emp.lifecycleStatus === "PAID"}
-                          onChange={(e) =>
+                          onCommitIso={(nextIso) =>
                             patchEmployeeAccount(
                               emp.employeeId,
-                              { relieving_date: e.target.value || null },
+                              { relieving_date: nextIso },
                               `Updated relieving date for ${emp.fullName}`
                             )
                           }
-                          className="rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-1.5 py-1 text-[11px]"
                         />
-                        {emp.account.relieving_date && (
-                          <div className="mt-0.5 text-[10px] text-zinc-500">
-                            {formatDdMmYyyy(emp.account.relieving_date)}
-                          </div>
-                        )}
                       </td>
 
                       <td className="px-3 py-2.5 text-right">
@@ -986,7 +1174,7 @@ export function RetentionCreditsTab({
                             disabled={isSaving || emp.lifecycleStatus === "PAID"}
                             title={
                               emp.releaseCheck.allowed
-                                ? "Release retention payout with UTR"
+                                ? "Release retention payout via normal payout UTR verification"
                                 : emp.releaseCheck.reasons.join(" · ")
                             }
                             onClick={() => {
@@ -996,6 +1184,7 @@ export function RetentionCreditsTab({
                               }
                               setPayoutTarget(emp);
                               setPayoutReference(emp.account.payout_reference ?? "");
+                              setReleaseReason("");
                             }}
                             className={cn(
                               "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium",
@@ -1043,13 +1232,6 @@ export function RetentionCreditsTab({
                               </>
                             )}
                         </div>
-                        {!emp.releaseCheck.allowed &&
-                          emp.lifecycleStatus !== "PAID" &&
-                          emp.lifecycleStatus !== "FORFEITED" && (
-                            <div className="mt-1 text-[10px] text-zinc-400">
-                              {emp.releaseCheck.reasons[0]}
-                            </div>
-                          )}
                       </td>
                     </tr>
 
@@ -1138,7 +1320,7 @@ export function RetentionCreditsTab({
         </table>
       </div>
 
-      {/* Payout UTR Modal */}
+      {/* Payout UTR & Reason Modal */}
       {payoutTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-xl">
@@ -1149,23 +1331,49 @@ export function RetentionCreditsTab({
               </h3>
             </div>
             <p className="mt-1 text-xs text-zinc-500">
-              Confirm bank transfer / UTR reference to release{" "}
+              Routes{" "}
               <strong className="text-zinc-800 dark:text-zinc-200">
                 {formatInr(payoutTarget.heldBalance)}
               </strong>{" "}
-              via an append-only <code className="text-[11px]">RELEASE</code> ledger entry.
+              through the normal payout flow with UTR verification and an append-only{" "}
+              <code className="text-[11px]">RELEASE</code> audit entry.
             </p>
-            <div className="mt-3">
-              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Bank UTR / Payout Reference
-              </label>
-              <input
-                type="text"
-                value={payoutReference}
-                onChange={(e) => setPayoutReference(e.target.value)}
-                placeholder="e.g. UTR-HDFC-20261215-001"
-                className="mt-1 w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-xs"
-              />
+            <div className="mt-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-[11px] text-zinc-600 dark:text-zinc-400">
+              KT: {payoutTarget.account.kt_completed ? "Verified" : "Pending"} · Notice End:{" "}
+              {formatDdMmYyyy(
+                payoutTarget.account.notice_end_date ??
+                  computeNoticeEndDate(
+                    payoutTarget.account.notice_start_date,
+                    payoutTarget.account.notice_period_months || 2
+                  )
+              )}{" "}
+              · Relieving: {formatDdMmYyyy(payoutTarget.account.relieving_date)}
+            </div>
+            <div className="mt-3 space-y-2.5">
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Bank UTR / Payout Reference (required)
+                </label>
+                <input
+                  type="text"
+                  value={payoutReference}
+                  onChange={(e) => setPayoutReference(e.target.value)}
+                  placeholder="e.g. UTR-HDFC-20261215-001"
+                  className="mt-1 w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Release Reason / Approval Note (required)
+                </label>
+                <input
+                  type="text"
+                  value={releaseReason}
+                  onChange={(e) => setReleaseReason(e.target.value)}
+                  placeholder="e.g. 2-month notice & KT verified by HR"
+                  className="mt-1 w-full rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-3 py-2 text-xs"
+                />
+              </div>
             </div>
             <div className="mt-4 flex justify-end gap-2">
               <button

@@ -612,6 +612,9 @@ describe("Retention Credits engine, service & RBAC", () => {
     });
     expect(overview.employees[0].lifecycleStatus).toBe("PAID");
     expect(overview.employees[0].heldBalance).toBe(0);
+    expect(overview.summary.totalAccruedOrg).toBe(bal.grossAccrued);
+    expect(overview.summary.onHoldTotal).toBe(0);
+    expect(overview.summary.forfeitedTotal).toBe(bal.forfeitedAmount);
   });
 
   it("extractPayableSalaryFromPayrollRun extracts payable & LOP cleanly", () => {
@@ -757,17 +760,135 @@ describe("RetentionCreditsTab UI", () => {
     });
 
     expect(screen.getByText(/Policy note:/i)).toBeInTheDocument();
+    expect(screen.getByText(/founder\/management eligibility/i)).toBeInTheDocument();
     expect(screen.getByText(/Mahesh waran \(₹3,600\)/)).toBeInTheDocument();
     expect(screen.getByText(/Notice End: 01\/12\/2026/)).toBeInTheDocument();
 
-    // Trigger Sync Month and check honest skipped report
+    // Trigger Sync Month and check honest skipped report + timestamp
     fireEvent.click(screen.getByRole("button", { name: /Sync Month/i }));
 
     await waitFor(() => {
       expect(screen.getByText(/Sync Report for 2026-11/i)).toBeInTheDocument();
     });
+    expect(screen.getByText(/Last synced at/i)).toBeInTheDocument();
     expect(screen.getByText(/Intern \(excluded\):/i)).toBeInTheDocument();
     expect(screen.getByText(/Payroll not approved:/i)).toBeInTheDocument();
+  });
+
+  it("persists dd/mm/yyyy Notice Start Date in table immediately and shows unapproved payroll callout", async () => {
+    let savedNoticeStart: string | null = null;
+    let savedNoticeEnd: string | null = null;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body || "{}"));
+        savedNoticeStart = body.notice_start_date ?? null;
+        savedNoticeEnd = savedNoticeStart ? "2027-02-01" : null;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            account: {
+              employee_id: "emp-1",
+              notice_period_months: 2,
+              notice_start_date: savedNoticeStart,
+              notice_end_date: savedNoticeEnd,
+              kt_completed: false,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          isAdmin: true,
+          isIntern: false,
+          employees: [
+            {
+              employeeId: "emp-1",
+              fullName: "Mahesh waran",
+              designation: "Developer",
+              department: "Engineering",
+              totalAccrued: 0,
+              heldBalance: 0,
+              releasedAmount: 0,
+              forfeitedAmount: 0,
+              latestMonthlyCredit: 0,
+              latestPayrollMonth: null,
+              monthsCount: 0,
+              lifecycleStatus: "ACCRUING",
+              releaseCheck: { allowed: false, reasons: ["No held balance"], noticeEndDate: savedNoticeEnd },
+              account: {
+                id: "acc-1",
+                organization_id: "org-1",
+                employee_id: "emp-1",
+                notice_period_months: 2,
+                notice_start_date: savedNoticeStart,
+                notice_end_date: savedNoticeEnd,
+                relieving_date: null,
+                kt_completed: false,
+                kt_notes: null,
+                kt_verified_by: null,
+                kt_verified_at: null,
+                status: "ACCRUING",
+                approved_for_release_by: null,
+                approved_for_release_at: null,
+                payout_reference: null,
+                payout_released_by: null,
+                payout_released_at: null,
+                forfeited_by: null,
+                forfeited_at: null,
+              },
+              ledger: [],
+            },
+          ],
+          summary: {
+            accruedThisMonth: 0,
+            onHoldTotal: 0,
+            forfeitedTotal: 0,
+            totalAccruedOrg: 0,
+            eligibleEmployeesCount: 1,
+            readyForPayoutCount: 0,
+            readyForPayoutEmployees: [],
+          },
+          monthStatus: {
+            monthKey: "2026-12",
+            approvedCount: 0,
+            totalEligible: 1,
+            unapprovedCount: 1,
+          },
+        }),
+        { status: 200 }
+      );
+    }) as any;
+
+    render(
+      <RetentionCreditsTab
+        organizationId="org-1"
+        userRole="admin"
+        selectedMonthKey="2026-12"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Mahesh waran")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText(/No approved/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Go to Period Calculation & Apply/i })).toHaveAttribute(
+      "href",
+      "/payroll?tab=runs&month=2026-12"
+    );
+
+    const noticeInput = screen.getByLabelText("Notice start date for Mahesh waran");
+    fireEvent.change(noticeInput, { target: { value: "01/12/2026" } });
+    fireEvent.blur(noticeInput);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Notice End: 01\/02\/2027/)).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText("Notice start date for Mahesh waran")).toHaveValue("01/12/2026");
   });
 
   it("renders Employee read-only view with ledger entries and hides admin controls", async () => {
