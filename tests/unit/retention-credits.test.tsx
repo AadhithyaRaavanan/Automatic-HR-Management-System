@@ -984,4 +984,121 @@ describe("RetentionCreditsTab UI", () => {
     expect(screen.getByText("ACCRUAL")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Sync Month/i })).not.toBeInTheDocument();
   });
+
+  it("updates Pending KT to KT Done immediately in the row UI after Confirm KT Completion", async () => {
+    const baseEmp = {
+      employeeId: "emp-1",
+      fullName: "Aadhithya Raavanan",
+      designation: "Founder",
+      department: "Management",
+      totalAccrued: 0,
+      heldBalance: 0,
+      releasedAmount: 0,
+      forfeitedAmount: 0,
+      latestMonthlyCredit: 0,
+      latestPayrollMonth: null,
+      monthsCount: 0,
+      lifecycleStatus: "ACCRUING",
+      releaseCheck: { allowed: false, reasons: ["No held balance"], noticeEndDate: null },
+      account: {
+        id: "acc-1",
+        organization_id: "org-1",
+        employee_id: "emp-1",
+        notice_period_months: 2,
+        notice_start_date: null,
+        notice_end_date: null,
+        relieving_date: null,
+        kt_completed: false,
+        kt_notes: null,
+        kt_verified_by: null,
+        kt_verified_at: null,
+        status: "ACCRUING",
+        approved_for_release_by: null,
+        approved_for_release_at: null,
+        payout_reference: null,
+        payout_released_by: null,
+        payout_released_at: null,
+        forfeited_by: null,
+        forfeited_at: null,
+      },
+      ledger: [],
+    };
+    const baseSummary = {
+      accruedThisMonth: 0,
+      onHoldTotal: 0,
+      forfeitedTotal: 0,
+      totalAccruedOrg: 0,
+      eligibleEmployeesCount: 1,
+      readyForPayoutCount: 0,
+      readyForPayoutEmployees: [],
+    };
+    const baseMonthStatus = {
+      monthKey: "2026-11",
+      approvedCount: 0,
+      totalEligible: 1,
+      unapprovedCount: 1,
+    };
+
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        const updatedEmp = {
+          ...baseEmp,
+          account: {
+            ...baseEmp.account,
+            kt_completed: true,
+            kt_verified_by: "admin-1",
+            kt_verified_at: "2026-12-17T11:55:00Z",
+          },
+        };
+        return new Response(
+          JSON.stringify({
+            success: true,
+            account: updatedEmp.account,
+            overview: {
+              isAdmin: true,
+              isIntern: false,
+              employees: [updatedEmp],
+              summary: baseSummary,
+              monthStatus: baseMonthStatus,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          isAdmin: true,
+          isIntern: false,
+          employees: [baseEmp],
+          summary: baseSummary,
+          monthStatus: baseMonthStatus,
+        }),
+        { status: 200 }
+      );
+    }) as any;
+
+    render(
+      <RetentionCreditsTab
+        organizationId="org-1"
+        userRole="admin"
+        selectedMonthKey="2026-11"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhithya Raavanan")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Pending KT/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Confirm KT Completion — Aadhithya Raavanan/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Confirm$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /KT Done/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /Pending KT/i })).not.toBeInTheDocument();
+  });
 });

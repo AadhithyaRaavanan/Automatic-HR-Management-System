@@ -231,7 +231,16 @@ function PayrollWorkspace() {
 
   // Sync drawer/month/cleaned query state -> URL without bouncing tab state
   React.useEffect(() => {
-    if (!isLoaded || !pathname) return;
+    if (!isLoaded || !pathname || !didResolveInitialTabRef.current) return;
+    if (
+      (tabParam === "profiles" ||
+        tabParam === "runs" ||
+        tabParam === "my_payslips" ||
+        tabParam === "retention_credits") &&
+      activeTab !== tabParam
+    ) {
+      return;
+    }
     if (!isAdminOrHr && activeTab === "retention_credits" && !retentionEligibilityChecked) {
       return;
     }
@@ -246,6 +255,7 @@ function PayrollWorkspace() {
     pathname,
     router,
     searchParams,
+    tabParam,
     activeTab,
     buildCleanedUrlParams,
   ]);

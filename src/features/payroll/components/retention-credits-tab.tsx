@@ -159,7 +159,7 @@ function parseDdMmYyyyToIso(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(trimmed);
+  const match = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/.exec(trimmed);
   if (!match) return null;
   const day = Number(match[1]);
   const month = Number(match[2]);
@@ -398,17 +398,25 @@ export function RetentionCreditsTab({
   ): Promise<boolean> => {
     setSavingEmpId(employeeId);
     try {
-      const res = await fetch(`/api/payroll/retention-credits/${employeeId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const res = await fetch(
+        `/api/payroll/retention-credits/${employeeId}?month=${encodeURIComponent(syncMonth)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          cache: "no-store",
+          body: JSON.stringify(payload),
+        }
+      );
       const json = await res.json();
       if (!res.ok) {
         throw new Error(json?.error || "Update failed");
       }
 
-      if (json?.account) {
+      if (json?.overview && Array.isArray(json.overview.employees)) {
+        setEmployees(json.overview.employees);
+        if (json.overview.summary) setSummary(json.overview.summary);
+        if (json.overview.monthStatus !== undefined) setMonthStatus(json.overview.monthStatus);
+      } else if (json?.account) {
         setEmployees((prev) =>
           prev.map((emp) => {
             if (emp.employeeId !== employeeId) return emp;
@@ -428,10 +436,12 @@ export function RetentionCreditsTab({
             };
           })
         );
+        await loadData(syncMonth, { silent: true });
+      } else {
+        await loadData(syncMonth, { silent: true });
       }
 
       toast.success(successMsg);
-      await loadData(syncMonth, { silent: true });
       return true;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Update failed");

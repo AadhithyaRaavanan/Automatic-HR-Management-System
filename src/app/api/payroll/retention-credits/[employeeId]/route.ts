@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveTenantCaller } from "@/features/auth/tenant-context";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { updateRetentionAccountForEmployee } from "@/features/payroll/server/retention-credits-service";
+import {
+  getRetentionCreditsOverview,
+  updateRetentionAccountForEmployee,
+} from "@/features/payroll/server/retention-credits-service";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +28,9 @@ export async function PATCH(
     const body = await request.json().catch(() => ({}));
     const db = getAdminClient() as any;
 
+    const { searchParams } = new URL(request.url);
+    const monthKey = searchParams.get("month") || (typeof body.month_key === "string" ? body.month_key : null);
+
     const account = await updateRetentionAccountForEmployee({
       db,
       organizationId: auth.context.organizationId,
@@ -47,7 +53,18 @@ export async function PATCH(
         typeof body.adjustment_amount === "number" ? body.adjustment_amount : undefined,
     });
 
-    return NextResponse.json({ success: true, account });
+    const overview = await getRetentionCreditsOverview({
+      db,
+      organizationId: auth.context.organizationId,
+      callerUserId: auth.context.userId,
+      callerRole: auth.context.role,
+      monthKey,
+    });
+
+    return NextResponse.json(
+      { success: true, account, overview },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
   } catch (err: any) {
     const msg = String(err?.message || "Failed to update retention credit account.");
     const status = /not found/i.test(msg)
