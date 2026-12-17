@@ -171,7 +171,7 @@ describe("KPI Week Alignment & Insufficient Data Guardrail", () => {
     expect(screen.getByText("Insufficient data")).toBeInTheDocument();
   });
 
-  it("3. Returns null overallScore ('Insufficient data') when tasks are unassigned even if all 3 attendance/hours metrics are 100%, and marks Sunday 2026-12-06 as Weekly Off", async () => {
+  it("3. Calculates overallScore from finalized attendance and hours when tasks are unassigned, and marks Sunday 2026-12-06 as Weekly Off", async () => {
     mockState.attendance_days = [
       { employee_id: "emp-low-data", work_date: "2026-12-04", status: "present", is_late: false, total_minutes: 480 },
       { employee_id: "emp-low-data", work_date: "2026-12-05", status: "present", is_late: false, total_minutes: 480 },
@@ -185,11 +185,30 @@ describe("KPI Week Alignment & Insufficient Data Guardrail", () => {
 
     const res = await computeKpi("emp-low-data", "2026-12-04", "2026-12-07", "full_time", "org-1");
     expect(res.metrics.tasks_completed_vs_assigned.value).toBeNull();
-    expect(res.overallScore).toBeNull();
+    expect(res.overallScore).toBe(100);
 
     const sunDec6 = res.calendarDays.find((d) => d.date === "2026-12-06");
     expect(sunDec6?.status).toBe("weekend");
     expect(sunDec6?.label).toBe("Weekly Off");
     expect(res.actionableMissingDates).not.toContain("2026-12-06");
+  });
+
+  it("4. Proportionally normalizes attendance and hours weights when tasks are unassigned", async () => {
+    mockState.attendance_days = [
+      { employee_id: "emp-low-data", work_date: "2026-12-03", status: "present", is_late: false, total_minutes: 480 },
+      { employee_id: "emp-low-data", work_date: "2026-12-04", status: "present", is_late: true, total_minutes: 360 },
+    ];
+    mockState.attendance_sessions = [
+      { id: "s1", employee_id: "emp-low-data", work_date: "2026-12-03", check_in_at: "2026-12-03T03:30:00Z", check_out_at: "2026-12-03T11:30:00Z", source: "web" },
+      { id: "s2", employee_id: "emp-low-data", work_date: "2026-12-04", check_in_at: "2026-12-04T05:30:00Z", check_out_at: "2026-12-04T11:30:00Z", source: "web" },
+    ];
+
+    const res = await computeKpi("emp-low-data", "2026-12-03", "2026-12-04", "full_time", "org-1");
+    expect(res.metrics.on_time_check_in_rate.value).toBe(50);
+    expect(res.metrics.days_worked_vs_expected.value).toBe(100);
+    expect(res.metrics.worked_hours_vs_target.value).toBe(88);
+    expect(res.metrics.tasks_completed_vs_assigned.value).toBeNull();
+    // (50 * 0.20 + 100 * 0.20 + 88 * 0.25) / 0.65 = 52 / 0.65 = 80
+    expect(res.overallScore).toBe(80);
   });
 });

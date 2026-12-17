@@ -1688,11 +1688,12 @@ export async function computeKpi(
     typeof metricsRaw.on_time_check_in_rate.value === "number" ||
     typeof metricsRaw.days_worked_vs_expected.value === "number" ||
     typeof metricsRaw.worked_hours_vs_target.value === "number";
+  const hasFinalizedAttendance = finalizedPunctualityDays > 0;
 
   const overallScore =
     sourceErrors.length === 0 &&
-    hasTaskMetric &&
     hasAttendanceOrHoursMetric &&
+    (hasTaskMetric || hasFinalizedAttendance) &&
     dataPointsCount >= 3 &&
     totalWeight > 0
       ? Math.round(weightedSum / totalWeight)
