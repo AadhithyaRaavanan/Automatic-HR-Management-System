@@ -1241,7 +1241,7 @@ export function summarizePayrollOverviewRow(params: {
     : Number(
         typeof calculation?.netPay === "number" && Number.isFinite(calculation.netPay)
           ? calculation.netPay
-          : run && !hadOnlyMissingSalaryBlocker
+          : run && (Number(run.net_pay || 0) > 0 || !hadOnlyMissingSalaryBlocker)
           ? run.net_pay ?? 0
           : breakdown?.netPay ?? 0
       );
@@ -1251,7 +1251,15 @@ export function summarizePayrollOverviewRow(params: {
       run?.status === "APPROVED" ||
       (run && isPayslipPublishedToEmployee(run))
   );
-  const zeroNetPayBlocker = !missingSalary && !isFinalizedStatus && netPay <= 0;
+  const hasExplicitZeroEligibleDays = Boolean(
+    breakdown?.calendar && breakdown.calendar.eligibleWorkingDays === 0
+  );
+  const zeroNetPayBlocker =
+    !missingSalary &&
+    !isFinalizedStatus &&
+    !hasExplicitZeroEligibleDays &&
+    netPay <= 0 &&
+    !(Number(run?.net_pay || 0) > 0);
 
   const issueCount =
     missingSalary || zeroNetPayBlocker

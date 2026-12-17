@@ -61,9 +61,11 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
   // Index attendance rows by date and detect duplicate/conflicting attendance records
   const attendanceByDate = new Map<string, PayrollAttendanceDayInput[]>();
   for (const row of params.attendanceDays) {
-    const existing = attendanceByDate.get(row.work_date) || [];
-    existing.push(row);
-    attendanceByDate.set(row.work_date, existing);
+    const key = String(row.work_date || "").slice(0, 10);
+    if (!key) continue;
+    const existing = attendanceByDate.get(key) || [];
+    existing.push({ ...row, work_date: key });
+    attendanceByDate.set(key, existing);
   }
 
   // Index approved regularizations by date
@@ -71,9 +73,11 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
   const usedRegIds = new Set<string>();
   for (const reg of params.regularizations || []) {
     if (isApprovedStatus(reg.status)) {
-      const list = approvedRegByDate.get(reg.work_date) || [];
-      list.push(reg);
-      approvedRegByDate.set(reg.work_date, list);
+      const key = String(reg.work_date || "").slice(0, 10);
+      if (!key) continue;
+      const list = approvedRegByDate.get(key) || [];
+      list.push({ ...reg, work_date: key });
+      approvedRegByDate.set(key, list);
     }
   }
 
@@ -356,7 +360,9 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
 
     // Collect overlapping leave requests for this working date
     const overlappingLeaves = params.leaveRequests.filter(
-      (lr) => lr.start_date <= date && lr.end_date >= date
+      (lr) =>
+        String(lr.start_date || "").slice(0, 10) <= date &&
+        String(lr.end_date || "").slice(0, 10) >= date
     );
     const pendingLeaves = overlappingLeaves.filter((lr) => isPendingStatus(lr.status));
     const approvedLeaves = overlappingLeaves.filter((lr) => isApprovedStatus(lr.status));

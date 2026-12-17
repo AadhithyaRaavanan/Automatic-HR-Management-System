@@ -437,6 +437,15 @@ export async function POST(request: NextRequest) {
             status: r.status,
           })),
         });
+        const demoEmp = listDevDemoDirectoryEmployees().find((e) => e.employeeId === employeeId);
+        const overviewRow = demoEmp
+          ? summarizePayrollOverviewRow({
+              employee: demoEmp,
+              monthKey,
+              run: res.run,
+              calculation: res.liveCalculation,
+            })
+          : null;
         return NextResponse.json({
           run: res.run,
           isStale: false,
@@ -448,6 +457,7 @@ export async function POST(request: NextRequest) {
             monthKey,
             employeeId
           ),
+          overviewRow,
           paymentMethod: "net_banking",
           maskedPaymentDestination: "Bank on file",
         });
@@ -672,6 +682,34 @@ export async function POST(request: NextRequest) {
         monthKey
       );
 
+      const overviewRow = summarizePayrollOverviewRow({
+        employee: {
+          employeeId,
+          fullName: loaded.input.employee.full_name,
+          email: loaded.input.employee.email || "",
+          department: "",
+          designation: "",
+          joinedOn: loaded.input.employee.joined_on,
+          status: loaded.input.employee.status || "active",
+          profile: {
+            id: loaded.input.salaryProfile?.id || null,
+            monthlySalary: Number(loaded.input.salaryProfile?.monthly_salary || 0),
+            paymentMethod: loaded.paymentMethod || "net_banking",
+            netBankingRail: "IMPS",
+            upiId: "",
+            upiIdMasked: "",
+            bankName: "",
+            accountHolder: "",
+            maskedAccount: "",
+            ifsc: "",
+            updatedAt: "",
+          },
+        },
+        monthKey,
+        run: upsertRes.data,
+        calculation,
+      });
+
       return NextResponse.json({
         run: upsertRes.data,
         isStale: false,
@@ -679,6 +717,7 @@ export async function POST(request: NextRequest) {
         revisionSummary,
         revisions,
         exceptions: enrichPayrollExceptions(calculation.exceptions, monthKey, employeeId),
+        overviewRow,
         paymentMethod: loaded.paymentMethod,
         maskedPaymentDestination: loaded.maskedPaymentDestination,
       });

@@ -936,4 +936,105 @@ describe("Payroll 7 critical fixes", () => {
     expect(row!.scheduledDays).toBe(27);
     expect(row!.primaryIssue).not.toContain("2026-12-12");
   });
+
+  it("13. Does not mark positive recalculated run as Blocked with ₹0 and ignores pre-join/holiday/timestamped attendance false MISSING_ATTENDANCE", () => {
+    const mahesh: DirectoryPayrollEmployee = {
+      employeeId: "emp-mahesh-pos",
+      fullName: "Mahesh waran",
+      email: "mahesh@example.com",
+      department: "Marketing",
+      designation: "Specialist",
+      joinedOn: "2026-11-03",
+      status: "active",
+      profile: {
+        id: "prof-mahesh",
+        monthlySalary: 12500,
+        paymentMethod: "net_banking",
+        netBankingRail: "IMPS",
+        upiId: "",
+        upiIdMasked: "",
+        bankName: "",
+        accountHolder: "",
+        maskedAccount: "",
+        ifsc: "",
+        updatedAt: "2026-12-16",
+      },
+    };
+
+    // Positive net_pay on run (even if calculation omitted & stale MISSING_SALARY_PROFILE existed) never triggers zeroNetPayBlocker
+    const overviewRow = summarizePayrollOverviewRow({
+      employee: mahesh,
+      monthKey: "2026-11",
+      run: {
+        id: "run-mahesh-nov",
+        status: "DRAFT",
+        net_pay: 11957,
+        payable_working_days: 22,
+        unpaid_days: 0,
+        has_blocking_exceptions: false,
+        exceptions: [
+          {
+            code: "MISSING_SALARY_PROFILE",
+            severity: "blocking",
+            message: "Stale missing salary",
+          },
+        ],
+      },
+    });
+    expect(overviewRow.status).toBe("Draft");
+    expect(overviewRow.netPay).toBe(11957);
+    expect(overviewRow.primaryIssue).toBe("Ready");
+    expect(overviewRow.needsReview).toBe(false);
+
+    // Pre-join month (2026-10) with eligibleWorkingDays === 0 does not trigger Zero net pay blocker
+    const preJoinCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-10",
+      employee: { id: "emp-akash", full_name: "Akash Kumar", joined_on: "2026-11-03" },
+      holidays: [],
+      asOfDate: "2026-12-16",
+    });
+    const preJoinCalc = calculateEmployeePayroll({
+      monthKey: "2026-10",
+      employee: { id: "emp-akash", full_name: "Akash Kumar", joined_on: "2026-11-03" },
+      salaryProfile: { id: "p-akash", employee_id: "emp-akash", monthly_salary: 10000, earnings: [], fixed_deductions: [] },
+      attendanceDays: [],
+      regularizations: [],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-16",
+    });
+    expect(preJoinCal.eligibleWorkingDays).toBe(0);
+    const octRow = summarizePayrollOverviewRow({
+      employee: { ...mahesh, employeeId: "emp-akash", fullName: "Akash Kumar", joinedOn: "2026-11-03" },
+      monthKey: "2026-10",
+      calculation: preJoinCalc,
+    });
+    expect(octRow.primaryIssue).toBe("Ready");
+    expect(octRow.status).toBe("Draft");
+
+    // Akash Kumar joining 2026-11-03 with holiday + timestamped attendance_days has zero MISSING_ATTENDANCE
+    const novCal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: { id: "emp-akash", full_name: "Akash Kumar", joined_on: "2026-11-03" },
+      holidays: [{ id: "h-nov-9", date: "2026-11-09", name: "Holiday", is_active: true, is_paid: true }],
+      asOfDate: "2026-12-16",
+    });
+    const novCalc = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { id: "emp-akash", full_name: "Akash Kumar", joined_on: "2026-11-03" },
+      salaryProfile: { id: "p-akash", employee_id: "emp-akash", monthly_salary: 10000, earnings: [], fixed_deductions: [] },
+      attendanceDays: novCal.eligibleWorkingDates.map((d, idx) => ({
+        work_date: idx === 0 ? `${d}T00:00:00.000Z` : d,
+        status: idx < 4 ? "absent" : "present",
+        total_minutes: idx < 4 ? 0 : 480,
+      })),
+      regularizations: [],
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [{ id: "h-nov-9", date: "2026-11-09", name: "Holiday", is_active: true, is_paid: true }],
+      asOfDate: "2026-12-16",
+    });
+    expect(novCalc.exceptions.filter((e) => e.code === "MISSING_ATTENDANCE")).toEqual([]);
+  });
 });

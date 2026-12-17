@@ -517,6 +517,13 @@ export function PayrollRunsTab({
         exceptions: Array.isArray(data.exceptions) ? data.exceptions : exceptions,
         maskedPaymentDestination: data.maskedPaymentDestination ?? maskedDest,
       });
+      if (data?.overviewRow) {
+        setOverviewRows((prev) =>
+          prev.some((r) => r.employeeId === employee.employeeId)
+            ? prev.map((r) => (r.employeeId === employee.employeeId ? data.overviewRow : r))
+            : [data.overviewRow, ...prev]
+        );
+      }
       toast.success(`Saved ${monthLabel} draft for ${employee.fullName}.`);
       await fetchOverview();
     } catch {
@@ -1245,7 +1252,7 @@ export function PayrollRunsTab({
         actionLabel: "Set Salary",
       };
     }
-    if (/zero net pay/i.test(issue)) {
+    if (/zero net pay/i.test(issue) && row.netPay <= 0) {
       return {
         hasProblem: true,
         explanation: "Net pay is ₹0 despite active salary — verify attendance/LOP.",

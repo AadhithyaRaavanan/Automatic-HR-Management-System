@@ -158,8 +158,37 @@ export async function permanentlyDeleteEmployee(
     safeDbOp(supabaseAdmin.from("projects").update({ created_by: context.userId }).eq("created_by", targetUserId)),
   ]);
 
-  // 3. Remove dependent employee records across optional & core tables
+  // 3. Remove dependent employee records across optional & core tables (never mutate/delete payroll_audit_logs)
+  const finalizedPayrollRes = (await safeDbOp(
+    supabaseAdmin
+      .from("payroll_runs")
+      .select("id, payroll_month, status")
+      .eq("employee_id", targetUserId)
+      .in("status", ["APPROVED", "PAYOUT_PENDING", "PAID"])
+      .limit(1)
+  )) as any;
+  if (
+    !finalizedPayrollRes?.error &&
+    Array.isArray(finalizedPayrollRes?.data) &&
+    finalizedPayrollRes.data.length > 0
+  ) {
+    const snap = finalizedPayrollRes.data[0];
+    return {
+      ok: false,
+      status: 409,
+      error: `Cannot permanently delete employee with finalized payroll snapshot (${snap.payroll_month} · ${snap.status}). Deactivate the employee instead to preserve immutable payroll records.`,
+    };
+  }
+
   await Promise.all([
+    safeDbOp(supabaseAdmin.from("payroll_profiles").delete().eq("employee_id", targetUserId)),
+    safeDbOp(
+      supabaseAdmin
+        .from("payroll_runs")
+        .delete()
+        .eq("employee_id", targetUserId)
+        .in("status", ["DRAFT", "NEEDS_REVIEW"])
+    ),
     safeDbOp(supabaseAdmin.from("task_time_logs").delete().eq("employee_id", targetUserId)),
     safeDbOp(supabaseAdmin.from("task_comments").delete().eq("author_id", targetUserId)),
     safeDbOp(supabaseAdmin.from("attendance_sessions").delete().eq("employee_id", targetUserId)),
