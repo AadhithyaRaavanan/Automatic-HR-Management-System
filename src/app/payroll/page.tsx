@@ -10,9 +10,10 @@ import type { PayrollPolicyConfig } from "@/features/payroll/engine/types";
 import { PayProfilesTab } from "@/features/payroll/components/pay-profiles-tab";
 import { PayrollRunsTab } from "@/features/payroll/components/payroll-runs-tab";
 import { MyPayslipsView } from "@/features/payroll/components/my-payslips-view";
-import { AlertTriangle, FileText, PlayCircle, RefreshCw, UserCog, Wallet } from "lucide-react";
+import { RetentionCreditsTab } from "@/features/payroll/components/retention-credits-tab";
+import { AlertTriangle, Award, FileText, PlayCircle, RefreshCw, UserCog, Wallet } from "lucide-react";
 
-type PayrollTab = "profiles" | "runs" | "my_payslips";
+type PayrollTab = "profiles" | "runs" | "my_payslips" | "retention_credits";
 
 export default function PayrollPage() {
   return (
@@ -74,11 +75,19 @@ function PayrollWorkspace() {
       : "summary";
 
   const [activeTab, setActiveTab] = React.useState<PayrollTab>(() => {
-    if (tabParam === "profiles" || tabParam === "runs" || tabParam === "my_payslips") {
+    if (
+      tabParam === "profiles" ||
+      tabParam === "runs" ||
+      tabParam === "my_payslips" ||
+      tabParam === "retention_credits"
+    ) {
       return tabParam;
     }
     return isAdminOrHr ? "runs" : "my_payslips";
   });
+  const [retentionTabVisible, setRetentionTabVisible] = React.useState<boolean>(
+    () => userRole === "admin"
+  );
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>(monthParam);
   const [drawerOpen, setDrawerOpen] = React.useState<boolean>(() => Boolean(empParam));
   const [detailTab, setDetailTab] = React.useState<"summary" | "leave" | "notifications" | "audit">(
@@ -132,11 +141,20 @@ function PayrollWorkspace() {
   React.useEffect(() => {
     if (!isLoaded) return;
     if (!isAdminOrHr) {
-      setActiveTab("my_payslips");
+      if (tabParam === "retention_credits" && retentionTabVisible) {
+        setActiveTab("retention_credits");
+      } else if (activeTab !== "retention_credits" || !retentionTabVisible) {
+        setActiveTab("my_payslips");
+      }
       didResolveInitialTabRef.current = true;
       return;
     }
-    if (tabParam === "profiles" || tabParam === "runs" || tabParam === "my_payslips") {
+    if (
+      tabParam === "profiles" ||
+      tabParam === "runs" ||
+      tabParam === "my_payslips" ||
+      tabParam === "retention_credits"
+    ) {
       setActiveTab(tabParam);
       didResolveInitialTabRef.current = true;
       return;
@@ -145,7 +163,7 @@ function PayrollWorkspace() {
       didResolveInitialTabRef.current = true;
       setActiveTab("runs");
     }
-  }, [isLoaded, isAdminOrHr, tabParam]);
+  }, [isLoaded, isAdminOrHr, tabParam, retentionTabVisible, activeTab]);
 
   // Sync URL query state (?month=YYYY-MM&employee=<id>&tab=...) for back/forward & refresh
   React.useEffect(() => {
@@ -387,6 +405,22 @@ function PayrollWorkspace() {
           <FileText className="w-3.5 h-3.5" />
           <span>My Payslips</span>
         </button>
+
+        {(userRole === "admin" || retentionTabVisible) && (
+          <button
+            type="button"
+            onClick={() => handleTabChange("retention_credits")}
+            className={cn(
+              "px-4 py-2 rounded-full text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0",
+              activeTab === "retention_credits"
+                ? "bg-brand-purple text-white shadow-sm"
+                : "text-text-secondary hover:text-text-primary bg-card-subtle hover:bg-card border border-border-light"
+            )}
+          >
+            <Award className="w-3.5 h-3.5" />
+            <span>Retention Credits</span>
+          </button>
+        )}
       </nav>
 
       {/* Tab Content (mounted and toggled via hidden to prevent unmount/height-collapse jumps) */}
@@ -464,6 +498,20 @@ function PayrollWorkspace() {
           aria-hidden={activeTab !== "my_payslips"}
         >
           <MyPayslipsView />
+        </div>
+
+        <div
+          className={activeTab === "retention_credits" && (userRole === "admin" || retentionTabVisible) ? "block" : "hidden"}
+          aria-hidden={activeTab !== "retention_credits"}
+        >
+          <RetentionCreditsTab
+            organizationId={organizationId}
+            userRole={userRole}
+            selectedMonthKey={selectedMonthKey}
+            onVisibilityResolved={(visible) => {
+              setRetentionTabVisible(userRole === "admin" || visible);
+            }}
+          />
         </div>
       </div>
     </div>
