@@ -310,4 +310,121 @@ describe("1-minute tab-close grace & shift notifications", () => {
       })
     );
   });
+
+  it("skips shift-late alerts on approved full-day leave, company days off, and Sundays", async () => {
+    const buildClientWithSkip = (opts: { onLeave?: boolean; holiday?: boolean }) => ({
+      from: vi.fn((table: string) => {
+        if (table === "employees") {
+          return {
+            select: () => {
+              const chain: any = {
+                eq: () => chain,
+                then: (resolve: any) =>
+                  resolve({
+                    data: [
+                      {
+                        id: "emp-1",
+                        organization_id: "org-1",
+                        full_name: "Leave User",
+                        email: "leave@example.com",
+                        timezone: "Asia/Kolkata",
+                        shift_start_time: "09:00:00",
+                        shift_end_time: "17:00:00",
+                        status: "active",
+                      },
+                    ],
+                    error: null,
+                  }),
+              };
+              return chain;
+            },
+          };
+        }
+        if (table === "attendance_policies") {
+          return {
+            select: () => {
+              const chain: any = {
+                eq: () => chain,
+                order: () => chain,
+                limit: () => chain,
+                maybeSingle: async () => ({ data: { grace_minutes: 15 }, error: null }),
+              };
+              return chain;
+            },
+          };
+        }
+        if (table === "attendance_sessions") {
+          return {
+            select: () => {
+              const chain: any = {
+                eq: () => chain,
+                then: (resolve: any) => resolve({ data: [], error: null }),
+              };
+              return chain;
+            },
+          };
+        }
+        if (table === "leave_requests") {
+          return {
+            select: () => {
+              const chain: any = {
+                eq: () => chain,
+                lte: () => chain,
+                gte: () => chain,
+                limit: () => chain,
+                maybeSingle: async () => ({
+                  data: opts.onLeave ? { id: "leave-1" } : null,
+                  error: null,
+                }),
+              };
+              return chain;
+            },
+          };
+        }
+        if (table === "company_days_off") {
+          return {
+            select: () => {
+              const chain: any = {
+                eq: () => chain,
+                limit: () => chain,
+                maybeSingle: async () => ({
+                  data: opts.holiday ? { id: "hol-1" } : null,
+                  error: null,
+                }),
+              };
+              return chain;
+            },
+          };
+        }
+        return {
+          select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+        };
+      }),
+    });
+
+    // Tuesday 2026-12-01 09:30 IST on approved full-day leave
+    const leaveRes = await processShiftNotifications({
+      adminClient: buildClientWithSkip({ onLeave: true }),
+      employeeId: "emp-1",
+      now: new Date("2026-12-01T04:00:00.000Z"),
+    });
+    expect(leaveRes.sent).toHaveLength(0);
+
+    // Tuesday 2026-12-01 09:30 IST on company holiday
+    const holRes = await processShiftNotifications({
+      adminClient: buildClientWithSkip({ holiday: true }),
+      employeeId: "emp-1",
+      now: new Date("2026-12-01T04:00:00.000Z"),
+    });
+    expect(holRes.sent).toHaveLength(0);
+
+    // Sunday 2026-12-06 09:30 IST
+    const sunRes = await processShiftNotifications({
+      adminClient: buildClientWithSkip({}),
+      employeeId: "emp-1",
+      now: new Date("2026-12-06T04:00:00.000Z"),
+    });
+    expect(sunRes.sent).toHaveLength(0);
+    expect(mockNotify).not.toHaveBeenCalled();
+  });
 });

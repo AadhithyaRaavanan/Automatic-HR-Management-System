@@ -50,6 +50,56 @@ async function resolveOrgGraceMinutes(adminClient: any, organizationId: string |
   return 15;
 }
 
+async function isEmployeeOnApprovedFullLeave(
+  adminClient: any,
+  employeeId: string,
+  workDate: string
+): Promise<boolean> {
+  try {
+    const query = adminClient
+      .from("leave_requests")
+      .select("id")
+      .eq("employee_id", employeeId)
+      .eq("status", "approved")
+      .eq("day_part", "full")
+      .lte("start_date", workDate)
+      .gte("end_date", workDate);
+    if (typeof query?.limit === "function") {
+      const { data } = await query.limit(1).maybeSingle();
+      return Boolean(data?.id);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function isCompanyDayOff(
+  adminClient: any,
+  organizationId: string | null,
+  workDate: string
+): Promise<boolean> {
+  try {
+    let query = adminClient.from("company_days_off").select("id").eq("date", workDate);
+    if (organizationId && typeof query?.eq === "function") {
+      query = query.eq("organization_id", organizationId);
+    }
+    if (typeof query?.limit === "function") {
+      const { data } = await query.limit(1).maybeSingle();
+      return Boolean(data?.id);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isSundayDate(workDate: string): boolean {
+  const [y, m, d] = workDate.split("-").map(Number);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return false;
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0;
+}
+
 async function hasExistingNotification(
   adminClient: any,
   userId: string,
@@ -100,6 +150,7 @@ export async function processShiftNotifications(options: {
   }
 
   const graceCache = new Map<string, number>();
+  const holidayCache = new Map<string, boolean>();
 
   for (const emp of employees) {
     if (!emp?.id) continue;
@@ -137,6 +188,13 @@ export async function processShiftNotifications(options: {
     const shiftEndUtcMs = shiftStartUtcMs + shiftDurationMins * 60_000;
 
     const orgKey = emp.organization_id || "__default__";
+    const orgDayOffKey = `${orgKey}:${workDate}`;
+    let dayOff = holidayCache.get(orgDayOffKey);
+    if (dayOff === undefined) {
+      dayOff = isSundayDate(workDate) || (await isCompanyDayOff(adminClient, emp.organization_id || null, workDate));
+      holidayCache.set(orgDayOffKey, dayOff);
+    }
+
     let graceMinutes = graceCache.get(orgKey);
     if (graceMinutes === undefined) {
       graceMinutes = await resolveOrgGraceMinutes(adminClient, emp.organization_id || null);
@@ -162,6 +220,9 @@ export async function processShiftNotifications(options: {
     const endShort = shiftEndTime.slice(0, 5);
 
     if (!hasAnySessionToday) {
+      if (dayOff || (await isEmployeeOnApprovedFullLeave(adminClient, emp.id, workDate))) {
+        continue;
+      }
       if (nowMs >= preStartMs && nowMs < lateMs) {
         const dedupeKey = `shift-starting-soon:${emp.id}:${workDate}`;
         if (!(await hasExistingNotification(adminClient, emp.id, dedupeKey))) {

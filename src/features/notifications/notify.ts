@@ -172,17 +172,37 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
         if (!error) {
           inAppCount = Array.isArray(data) ? data.length : 0;
         } else {
-          // Only fall back to direct insert if conflict target isn't applicable (never strip org or coerce type)
+          // Only fall back to direct insert if conflict target isn't applicable (partial unique index on dedupe_key)
           const errMsg = String(error?.message || "");
           if (/on conflict|no unique or exclusion constraint/i.test(errMsg)) {
-            const { data: insData, error: insErr } = await (supabaseAdmin.from("notifications") as any)
-              .insert(rows)
-              .select("id");
-            if (!insErr) {
-              inAppCount = Array.isArray(insData) ? insData.length : rows.length;
+            let rowsToInsert = rows;
+            if (dedupeKey) {
+              try {
+                const { data: existingRows } = await (supabaseAdmin.from("notifications") as any)
+                  .select("user_id")
+                  .eq("dedupe_key", dedupeKey)
+                  .in("user_id", allowedInAppUserIds);
+                if (Array.isArray(existingRows) && existingRows.length > 0) {
+                  const existingUserIds = new Set(existingRows.map((r: any) => r.user_id));
+                  rowsToInsert = rows.filter((r) => !existingUserIds.has(r.user_id));
+                }
+              } catch {}
+            }
+
+            if (rowsToInsert.length === 0) {
+              inAppCount = 0;
             } else {
-              insertErrorMessage = insErr.message;
-              console.error("[notify] Direct notification insert failed:", insErr);
+              const { data: insData, error: insErr } = await (supabaseAdmin.from("notifications") as any)
+                .insert(rowsToInsert)
+                .select("id");
+              if (!insErr) {
+                inAppCount = Array.isArray(insData) ? insData.length : rowsToInsert.length;
+              } else if (insErr.code === "23505" || /duplicate key/i.test(String(insErr.message || ""))) {
+                inAppCount = 0;
+              } else {
+                insertErrorMessage = insErr.message;
+                console.error("[notify] Direct notification insert failed:", insErr);
+              }
             }
           } else {
             insertErrorMessage = errMsg || "Failed to insert notifications";
@@ -195,73 +215,71 @@ export async function notify(params: NotifyParams): Promise<NotifyResult> {
       }
     }
 
-    // 5. Asynchronous Email Dispatch (non-blocking)
+    // 5. Email Dispatch (awaited so serverless runtimes do not freeze before SMTP completes)
     let emailCount = 0;
     if (allowedEmailUserIds.length > 0) {
-      (async () => {
-        try {
-          // Fetch employee emails and names scoped to organizationId when provided
-          let empQuery = (supabaseAdmin.from("employees") as any)
-            .select("id, email, full_name")
-            .in("id", allowedEmailUserIds);
-          if (organizationId && typeof empQuery.eq === "function") {
-            empQuery = empQuery.eq("organization_id", organizationId);
-          }
-          const { data: emps } = await empQuery;
+      try {
+        // Fetch employee emails and names scoped to organizationId when provided
+        let empQuery = (supabaseAdmin.from("employees") as any)
+          .select("id, email, full_name")
+          .in("id", allowedEmailUserIds);
+        if (organizationId && typeof empQuery.eq === "function") {
+          empQuery = empQuery.eq("organization_id", organizationId);
+        }
+        const { data: emps } = await empQuery;
 
-          const emailMap = new Map<string, { email: string; name?: string }>();
-          if (emps) {
-            emps.forEach((e: any) => {
-              if (e.email) emailMap.set(e.id, { email: e.email, name: e.full_name || undefined });
-            });
-          }
+        const emailMap = new Map<string, { email: string; name?: string }>();
+        if (emps) {
+          emps.forEach((e: any) => {
+            if (e.email) emailMap.set(e.id, { email: e.email, name: e.full_name || undefined });
+          });
+        }
 
-          // For any missing from employees, fallback to auth.users
-          const missingIds = allowedEmailUserIds.filter((uid) => !emailMap.has(uid));
-          for (const uid of missingIds) {
-            try {
-              const { data: authUser } = await supabaseAdmin.auth.admin.getUserById(uid);
-              if (authUser?.user?.email) {
-                emailMap.set(uid, {
-                  email: authUser.user.email,
-                  name: (authUser.user.user_metadata as any)?.full_name || undefined,
-                });
-              }
-            } catch {}
-          }
+        // For any missing from employees, fallback to auth.users
+        const missingIds = allowedEmailUserIds.filter((uid) => !emailMap.has(uid));
+        for (const uid of missingIds) {
+          try {
+            const { data: authUser } = await supabaseAdmin.auth.admin.getUserById(uid);
+            if (authUser?.user?.email) {
+              emailMap.set(uid, {
+                email: authUser.user.email,
+                name: (authUser.user.user_metadata as any)?.full_name || undefined,
+              });
+            }
+          } catch {}
+        }
 
-          // Dispatch emails with single transient retry
-          for (const [, recipient] of Array.from(emailMap.entries())) {
-            if (recipient.email) {
-              const payload = {
-                to: recipient.email,
-                recipientName: recipient.name,
-                title,
-                body,
-                link,
-              };
-              let res = await sendNotificationEmail(payload).catch((err) => ({
+        // Dispatch emails with single transient retry
+        for (const [, recipient] of Array.from(emailMap.entries())) {
+          if (recipient.email) {
+            const payload = {
+              to: recipient.email,
+              recipientName: recipient.name,
+              title,
+              body,
+              link,
+            };
+            let res = await sendNotificationEmail(payload).catch((err) => ({
+              success: false,
+              error: err?.message || String(err),
+            }));
+            if (!res?.success) {
+              await new Promise((r) => setTimeout(r, 250));
+              res = await sendNotificationEmail(payload).catch((err) => ({
                 success: false,
                 error: err?.message || String(err),
               }));
-              if (!res?.success) {
-                await new Promise((r) => setTimeout(r, 250));
-                res = await sendNotificationEmail(payload).catch((err) => ({
-                  success: false,
-                  error: err?.message || String(err),
-                }));
-              }
-              if (res?.success) {
-                emailCount++;
-              } else {
-                console.error(`[notify] Email delivery failed for ${recipient.email}:`, (res as any)?.error || "unknown error");
-              }
+            }
+            if (res?.success) {
+              emailCount++;
+            } else {
+              console.error(`[notify] Email delivery failed for ${recipient.email}:`, (res as any)?.error || "unknown error");
             }
           }
-        } catch (emailErr) {
-          console.error("[notify] Error in email dispatch loop:", emailErr);
         }
-      })().catch(() => {});
+      } catch (emailErr) {
+        console.error("[notify] Error in email dispatch loop:", emailErr);
+      }
     }
 
     return {

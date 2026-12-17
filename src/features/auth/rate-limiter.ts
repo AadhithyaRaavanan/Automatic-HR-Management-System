@@ -7,7 +7,7 @@ const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 
 // In-memory fallback cache for fast local testing and offline execution
-const fallbackMemoryMap = new Map<string, { attempts: number; lockedUntil: number | null }>();
+const fallbackMemoryMap = new Map<string, { attempts: number; lockedUntil: number | null; updatedAt: number }>();
 
 export function getRateLimitKey(ip: string, email: string, scope = "auth"): string {
   const cleanEmail = email.toLowerCase().trim();
@@ -127,11 +127,14 @@ export async function recordFailure(key: string): Promise<void> {
       const getData = await getRes.json();
       let currentAttempts = 0;
       if (getData.result) {
-        currentAttempts = JSON.parse(getData.result).attempts || 0;
+        const parsed = JSON.parse(getData.result);
+        const lockExpired = Boolean(parsed.lockedUntil && now >= parsed.lockedUntil);
+        const windowExpired = Boolean(parsed.updatedAt && now - parsed.updatedAt >= LOCKOUT_WINDOW_MS);
+        currentAttempts = lockExpired || windowExpired ? 0 : parsed.attempts || 0;
       }
       const newAttempts = currentAttempts + 1;
       const lockedUntil = newAttempts >= MAX_FAILED_ATTEMPTS ? now + LOCKOUT_WINDOW_MS : null;
-      const payload = JSON.stringify({ attempts: newAttempts, lockedUntil });
+      const payload = JSON.stringify({ attempts: newAttempts, lockedUntil, updatedAt: now });
 
       await fetch(`${redisUrl}/set/${encodeURIComponent(`ratelimit:${key}`)}?ex=900`, {
         method: "POST",
@@ -150,11 +153,23 @@ export async function recordFailure(key: string): Promise<void> {
       const { getAdminClient } = await import("@/lib/supabase/admin");
       const admin = getAdminClient();
       const { data: existing } = await (admin.from("auth_rate_limits") as any)
-        .select("attempts")
+        .select("attempts, locked_until, updated_at")
         .eq("key", key)
         .maybeSingle();
 
-      const newAttempts = ((existing as any)?.attempts || 0) + 1;
+      const existingRow = existing as {
+        attempts?: number;
+        locked_until?: string | null;
+        updated_at?: string | null;
+      } | null;
+      const lockExpired = Boolean(
+        existingRow?.locked_until && now >= new Date(existingRow.locked_until).getTime()
+      );
+      const windowExpired = Boolean(
+        existingRow?.updated_at && now - new Date(existingRow.updated_at).getTime() >= LOCKOUT_WINDOW_MS
+      );
+      const baseAttempts = lockExpired || windowExpired ? 0 : existingRow?.attempts || 0;
+      const newAttempts = baseAttempts + 1;
       const lockedUntil = newAttempts >= MAX_FAILED_ATTEMPTS ? new Date(now + LOCKOUT_WINDOW_MS).toISOString() : null;
 
       await (admin.from("auth_rate_limits") as any).upsert({
@@ -177,10 +192,12 @@ export async function recordFailure(key: string): Promise<void> {
     throw new Error("[RateLimiter] In-memory rate limiting fallback is strictly disabled in production.");
   }
 
-  const mem = fallbackMemoryMap.get(key) || { attempts: 0, lockedUntil: null };
-  const newAttempts = mem.attempts + 1;
+  const mem = fallbackMemoryMap.get(key) || { attempts: 0, lockedUntil: null, updatedAt: now };
+  const lockExpired = Boolean(mem.lockedUntil && now >= mem.lockedUntil);
+  const windowExpired = now - mem.updatedAt >= LOCKOUT_WINDOW_MS;
+  const newAttempts = (lockExpired || windowExpired ? 0 : mem.attempts) + 1;
   const lockedUntil = newAttempts >= MAX_FAILED_ATTEMPTS ? now + LOCKOUT_WINDOW_MS : null;
-  fallbackMemoryMap.set(key, { attempts: newAttempts, lockedUntil });
+  fallbackMemoryMap.set(key, { attempts: newAttempts, lockedUntil, updatedAt: now });
 }
 
 /**

@@ -23,6 +23,22 @@ export function isSmtpTransportConfigured(): boolean {
   return false;
 }
 
+function getSmtpEnvelopeSender(displayName = "Pulse"): {
+  from: string;
+  replyTo?: string;
+} {
+  const authenticatedUser = process.env.SMTP_USER?.trim();
+  if (authenticatedUser) {
+    return {
+      from: `${displayName} <${authenticatedUser}>`,
+      replyTo: authenticatedUser,
+    };
+  }
+  return {
+    from: process.env.SMTP_FROM?.trim() || `${displayName} <business@zenxea.com>`,
+  };
+}
+
 export function getSmtpTransporter() {
   if (!isSmtpTransportConfigured() || !nodemailer) return null;
 
@@ -356,9 +372,9 @@ export async function sendWelcomeCredentialsEmail(params: SendInviteEmailParams)
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
           html: htmlContent,
@@ -616,9 +632,9 @@ export async function sendOnboardingSubmittedEmail(params: SendOnboardingSubmitt
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "onboarding@remotehr.io"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to: recipients.join(", "),
           subject,
           html,
@@ -674,20 +690,22 @@ export async function sendPasswordResetEmail(params: SendPasswordResetParams): P
   messageId?: string;
   error?: string;
 }> {
-  const { to } = params;
+  const { to, otpCode } = params;
   const subject = `Reset Your Pulse Account Password`;
   const htmlContent = buildPasswordResetEmailHtml(params);
+  const textContent = `We received a request to reset the password for your Pulse account.\n\nYour 6-digit verification code is: ${otpCode}\n\nEnter this code on the password reset screen to continue. If you did not request this, you can safely ignore this email.`;
 
   // 1. Prioritize Hostinger SMTP if configured
   if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
+          text: textContent,
           html: htmlContent,
         });
         return { success: true, messageId: info.messageId };
@@ -706,6 +724,7 @@ export async function sendPasswordResetEmail(params: SendPasswordResetParams): P
         from: fromAddress,
         to: [to],
         subject,
+        text: textContent,
         html: htmlContent,
       });
 
@@ -738,11 +757,9 @@ export async function sendMfaResetEmail(params: SendMfaResetParams): Promise<{
       const transporter = getSmtpTransporter();
       if (transporter) {
         // Guarantee from address matches authenticated mailbox to avoid SPF/DMARC rejection
-        const authenticatedUser = process.env.SMTP_USER || "business@zenxea.com";
-        const fromAddress = `Pulse <${authenticatedUser}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
-          replyTo: authenticatedUser,
+          ...sender,
           to,
           subject,
           text: textContent,
@@ -840,20 +857,34 @@ export async function sendNotificationEmail(params: SendNotificationEmailParams)
   messageId?: string;
   error?: string;
 }> {
-  const { to, title } = params;
+  const { to, recipientName, title, body, link } = params;
   const subject = `[Pulse] ${title}`;
   const htmlContent = buildNotificationEmailHtml(params);
+  const siteUrl = getSiteUrl();
+  const actionUrl = link
+    ? link.startsWith("http")
+      ? link
+      : `${siteUrl}${link.startsWith("/") ? "" : "/"}${link}`
+    : null;
+  const textParts = [
+    recipientName ? `Hi ${recipientName},` : null,
+    title,
+    body,
+    actionUrl ? `View in Pulse: ${actionUrl}` : null,
+  ].filter(Boolean);
+  const textContent = textParts.join("\n\n");
 
   // 1. Hostinger SMTP
   if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
+          text: textContent,
           html: htmlContent,
         });
         return { success: true, messageId: info.messageId };
@@ -872,6 +903,7 @@ export async function sendNotificationEmail(params: SendNotificationEmailParams)
         from: fromAddress,
         to: [to],
         subject,
+        text: textContent,
         html: htmlContent,
       });
       if (response.error) {
@@ -995,10 +1027,9 @@ export async function sendEarlyCheckoutEmail(params: SendEarlyCheckoutEmailParam
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress =
-          process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
           html: htmlContent,
@@ -1132,10 +1163,9 @@ export async function sendBreakTimeoutEmail(params: SendBreakTimeoutEmailParams)
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress =
-          process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
           html: htmlContent,
@@ -1268,10 +1298,9 @@ export async function sendInactivityAutoLogoutEmail(
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress =
-          process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
           html: htmlContent,
@@ -1520,9 +1549,9 @@ export async function sendOnboardingApprovalEmail(params: SendApprovalEmailParam
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
           html: htmlContent,
@@ -1742,9 +1771,9 @@ export async function sendAdminOnboardingDossierEmail(params: SendAdminDossierEm
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse HR <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse HR");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
           html: htmlContent,
@@ -1864,20 +1893,22 @@ export async function sendMagicLinkEmail(params: SendMagicLinkParams): Promise<{
   messageId?: string;
   error?: string;
 }> {
-  const { to } = params;
+  const { to, magicLink } = params;
   const subject = `Your Secure Sign-In Link for Pulse`;
   const htmlContent = buildMagicLinkEmailHtml(params);
+  const textContent = `You requested passwordless sign-in for your Pulse workplace account.\n\nOpen this one-time link to sign in:\n${magicLink}\n\nIf you did not request this login, please contact your workplace administrator.`;
 
   // 1. Hostinger SMTP
   if (isSmtpTransportConfigured()) {
     try {
       const transporter = getSmtpTransporter();
       if (transporter) {
-        const fromAddress = process.env.SMTP_FROM || `Pulse <${process.env.SMTP_USER || "business@zenxea.com"}>`;
+        const sender = getSmtpEnvelopeSender("Pulse");
         const info = await transporter.sendMail({
-          from: fromAddress,
+          ...sender,
           to,
           subject,
+          text: textContent,
           html: htmlContent,
         });
         return { success: true, messageId: info.messageId };
@@ -1896,6 +1927,7 @@ export async function sendMagicLinkEmail(params: SendMagicLinkParams): Promise<{
         from: fromAddress,
         to: [to],
         subject,
+        text: textContent,
         html: htmlContent,
       });
 
