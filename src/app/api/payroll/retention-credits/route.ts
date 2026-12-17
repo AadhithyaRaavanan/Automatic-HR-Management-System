@@ -13,12 +13,15 @@ export async function GET(request: NextRequest) {
   if ("response" in auth) return auth.response;
 
   try {
+    const { searchParams } = new URL(request.url);
+    const monthKey = searchParams.get("month");
     const db = getAdminClient() as any;
     const overview = await getRetentionCreditsOverview({
       db,
       organizationId: auth.context.organizationId,
       callerUserId: auth.context.userId,
       callerRole: auth.context.role,
+      monthKey,
     });
 
     return NextResponse.json(overview);

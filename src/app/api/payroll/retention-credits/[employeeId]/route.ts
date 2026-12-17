@@ -42,6 +42,9 @@ export async function PATCH(
       status: body.status || undefined,
       payoutReference:
         body.payout_reference !== undefined ? body.payout_reference : undefined,
+      reason: body.reason !== undefined ? body.reason : undefined,
+      adjustmentAmount:
+        typeof body.adjustment_amount === "number" ? body.adjustment_amount : undefined,
     });
 
     return NextResponse.json({ success: true, account });
@@ -49,7 +52,7 @@ export async function PATCH(
     const msg = String(err?.message || "Failed to update retention credit account.");
     const status = /not found/i.test(msg)
       ? 404
-      : /required|excluded/i.test(msg)
+      : /blocked|required|excluded|valid bank/i.test(msg)
       ? 400
       : 500;
     return NextResponse.json({ error: msg }, { status });

@@ -25,14 +25,27 @@ export type Database = {
           Tables: {
             "employee_retention_accounts": {
                   Row: {
-                    "created_at": string,"employee_id": string,"id": string,"kt_completed": boolean,"kt_notes": string | null,"notice_period_months": number,"notice_start_date": string | null,"organization_id": string,"payout_reference": string | null,"payout_released_at": string | null,"relieving_date": string | null,"status": string,"updated_at": string,"updated_by": string | null
+                    "approved_for_release_at": string | null,"approved_for_release_by": string | null,"created_at": string,"employee_id": string,"forfeited_at": string | null,"forfeited_by": string | null,"id": string,"kt_completed": boolean,"kt_notes": string | null,"kt_verified_at": string | null,"kt_verified_by": string | null,"notice_end_date": string | null,"notice_period_months": number,"notice_start_date": string | null,"organization_id": string,"payout_reference": string | null,"payout_released_at": string | null,"payout_released_by": string | null,"relieving_date": string | null,"status": string,"updated_at": string,"updated_by": string | null
                   }
                   ComputedFields: never
                   Insert: {
-                    "created_at"?: string,"employee_id": string,"id"?: string,"kt_completed"?: boolean,"kt_notes"?: string | null,"notice_period_months"?: number,"notice_start_date"?: string | null,"organization_id": string,"payout_reference"?: string | null,"payout_released_at"?: string | null,"relieving_date"?: string | null,"status"?: string,"updated_at"?: string,"updated_by"?: string | null
+                    "approved_for_release_at"?: string | null,"approved_for_release_by"?: string | null,"created_at"?: string,"employee_id": string,"forfeited_at"?: string | null,"forfeited_by"?: string | null,"id"?: string,"kt_completed"?: boolean,"kt_notes"?: string | null,"kt_verified_at"?: string | null,"kt_verified_by"?: string | null,"notice_end_date"?: string | null,"notice_period_months"?: number,"notice_start_date"?: string | null,"organization_id": string,"payout_reference"?: string | null,"payout_released_at"?: string | null,"payout_released_by"?: string | null,"relieving_date"?: string | null,"status"?: string,"updated_at"?: string,"updated_by"?: string | null
                   }
                   Update: {
-                    "created_at"?: string,"employee_id"?: string,"id"?: string,"kt_completed"?: boolean,"kt_notes"?: string | null,"notice_period_months"?: number,"notice_start_date"?: string | null,"organization_id"?: string,"payout_reference"?: string | null,"payout_released_at"?: string | null,"relieving_date"?: string | null,"status"?: string,"updated_at"?: string,"updated_by"?: string | null
+                    "approved_for_release_at"?: string | null,"approved_for_release_by"?: string | null,"created_at"?: string,"employee_id"?: string,"forfeited_at"?: string | null,"forfeited_by"?: string | null,"id"?: string,"kt_completed"?: boolean,"kt_notes"?: string | null,"kt_verified_at"?: string | null,"kt_verified_by"?: string | null,"notice_end_date"?: string | null,"notice_period_months"?: number,"notice_start_date"?: string | null,"organization_id"?: string,"payout_reference"?: string | null,"payout_released_at"?: string | null,"payout_released_by"?: string | null,"relieving_date"?: string | null,"status"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: []
+                },
+            "employee_retention_ledger": {
+                  Row: {
+                    "actor_id": string | null,"amount": number,"basis_amount": number,"created_at": string,"employee_id": string,"entry_type": string,"id": string,"organization_id": string,"payroll_month": string,"payroll_run_id": string | null,"policy_version": string,"rate": number,"reason": string | null,"run_version": number
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "actor_id"?: string | null,"amount": number,"basis_amount"?: number,"created_at"?: string,"employee_id": string,"entry_type": string,"id"?: string,"organization_id": string,"payroll_month": string,"payroll_run_id"?: string | null,"policy_version"?: string,"rate"?: number,"reason"?: string | null,"run_version"?: number
+                  }
+                  Update: {
+                    "actor_id"?: string | null,"amount"?: number,"basis_amount"?: number,"created_at"?: string,"employee_id"?: string,"entry_type"?: string,"id"?: string,"organization_id"?: string,"payroll_month"?: string,"payroll_run_id"?: string | null,"policy_version"?: string,"rate"?: number,"reason"?: string | null,"run_version"?: number
                   }
                   Relationships: []
                 },

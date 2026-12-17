@@ -28,6 +28,7 @@ export async function POST(request: NextRequest) {
       db,
       organizationId: auth.context.organizationId,
       payrollMonth,
+      actorId: auth.context.userId,
     });
 
     return NextResponse.json({
