@@ -63,6 +63,7 @@ export function RetentionCreditsTab({
   onVisibilityResolved,
 }: RetentionCreditsTabProps) {
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
   const [syncing, setSyncing] = React.useState(false);
   const [savingEmpId, setSavingEmpId] = React.useState<string | null>(null);
   const [syncMonth, setSyncMonth] = React.useState<string>(selectedMonthKey || "2026-12");
@@ -86,6 +87,7 @@ export function RetentionCreditsTab({
 
   const loadData = React.useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const headers: Record<string, string> = {};
       if (organizationId) headers["x-organization-id"] = organizationId;
@@ -96,6 +98,7 @@ export function RetentionCreditsTab({
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json) {
+        setLoadError(json?.error || "Failed to load retention credits.");
         return;
       }
       const internFlag = Boolean(json.isIntern);
@@ -107,7 +110,7 @@ export function RetentionCreditsTab({
       }
       onVisibilityResolved?.(!internFlag);
     } catch {
-      // Keep quiet on initial probe errors
+      setLoadError("Network error while loading retention credits.");
     } finally {
       setLoading(false);
     }
@@ -210,6 +213,22 @@ export function RetentionCreditsTab({
 
   if (isIntern) {
     return null;
+  }
+
+  if (loadError) {
+    return (
+      <div className="rounded-2xl bg-card border border-rose-200 p-6 shadow-sm flex flex-wrap items-center justify-between gap-3 text-xs text-rose-800">
+        <span>{loadError}</span>
+        <button
+          type="button"
+          onClick={loadData}
+          className="px-3 py-1.5 rounded-lg bg-card border border-rose-200 font-bold hover:bg-rose-50 inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Retry</span>
+        </button>
+      </div>
+    );
   }
 
   // Employee Read-Only View
