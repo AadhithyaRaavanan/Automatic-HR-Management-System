@@ -23,6 +23,32 @@ export type Database = {
           }
         },"public": {
           Tables: {
+            "employee_retention_accounts": {
+                  Row: {
+                    "created_at": string,"employee_id": string,"id": string,"kt_completed": boolean,"kt_notes": string | null,"notice_period_months": number,"notice_start_date": string | null,"organization_id": string,"payout_reference": string | null,"payout_released_at": string | null,"relieving_date": string | null,"status": string,"updated_at": string,"updated_by": string | null
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"employee_id": string,"id"?: string,"kt_completed"?: boolean,"kt_notes"?: string | null,"notice_period_months"?: number,"notice_start_date"?: string | null,"organization_id": string,"payout_reference"?: string | null,"payout_released_at"?: string | null,"relieving_date"?: string | null,"status"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Update: {
+                    "created_at"?: string,"employee_id"?: string,"id"?: string,"kt_completed"?: boolean,"kt_notes"?: string | null,"notice_period_months"?: number,"notice_start_date"?: string | null,"organization_id"?: string,"payout_reference"?: string | null,"payout_released_at"?: string | null,"relieving_date"?: string | null,"status"?: string,"updated_at"?: string,"updated_by"?: string | null
+                  }
+                  Relationships: []
+                },
+            "employee_retention_credits": {
+                  Row: {
+                    "base_salary_snapshot": number,"created_at": string,"credit_amount": number,"credit_percentage": number,"employee_id": string,"id": string,"lop_amount_snapshot": number,"organization_id": string,"payable_salary_snapshot": number,"payroll_month": string,"status": string,"updated_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "base_salary_snapshot"?: number,"created_at"?: string,"credit_amount"?: number,"credit_percentage"?: number,"employee_id": string,"id"?: string,"lop_amount_snapshot"?: number,"organization_id": string,"payable_salary_snapshot"?: number,"payroll_month": string,"status"?: string,"updated_at"?: string
+                  }
+                  Update: {
+                    "base_salary_snapshot"?: number,"created_at"?: string,"credit_amount"?: number,"credit_percentage"?: number,"employee_id"?: string,"id"?: string,"lop_amount_snapshot"?: number,"organization_id"?: string,"payable_salary_snapshot"?: number,"payroll_month"?: string,"status"?: string,"updated_at"?: string
+                  }
+                  Relationships: []
+                },
             "approval_delegations": {
                   Row: {
                     "created_at": string,"created_by": string,"delegate_id": string,"delegator_id": string,"ends_on": string,"id": string,"is_active": boolean,"organization_id": string,"reason": string | null,"revoked_at": string | null,"revoked_by": string | null,"starts_on": string,"updated_at": string
