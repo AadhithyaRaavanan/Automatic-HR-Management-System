@@ -88,29 +88,16 @@ function PayrollWorkspace() {
   const [retentionTabVisible, setRetentionTabVisible] = React.useState<boolean>(
     () => userRole === "admin"
   );
+  const [retentionEligibilityChecked, setRetentionEligibilityChecked] = React.useState<boolean>(
+    () => userRole === "admin"
+  );
   const [selectedMonthKey, setSelectedMonthKey] = React.useState<string>(monthParam);
   const [drawerOpen, setDrawerOpen] = React.useState<boolean>(() => Boolean(empParam));
   const [detailTab, setDetailTab] = React.useState<"summary" | "leave" | "notifications" | "audit">(
     detailTabParam
   );
   const didResolveInitialTabRef = React.useRef(false);
-
-  const handleTabChange = React.useCallback(
-    (nextTab: PayrollTab) => {
-      if (nextTab === activeTab) return;
-      if (typeof window !== "undefined") {
-        const container = findScrollableAncestor(workspaceRef.current);
-        pendingScrollRef.current = {
-          container,
-          top: container ? container.scrollTop : 0,
-          winX: window.scrollX,
-          winY: window.scrollY,
-        };
-      }
-      setActiveTab(nextTab);
-    },
-    [activeTab]
-  );
+  const lastObservedTabParamRef = React.useRef<string | null>(tabParam);
 
   React.useLayoutEffect(() => {
     const snap = pendingScrollRef.current;
@@ -138,72 +125,129 @@ function PayrollWorkspace() {
   const [migrationPending, setMigrationPending] = React.useState<boolean>(false);
   const [directoryError, setDirectoryError] = React.useState<string | null>(null);
 
+  const buildCleanedUrlParams = React.useCallback(
+    (nextTab: PayrollTab) => {
+      const next = new URLSearchParams(searchParams.toString());
+      // Strip stray bare tab keys such as `?tab=runs&retention_credits`
+      for (const tabKey of ["profiles", "runs", "my_payslips", "retention_credits"]) {
+        if (next.has(tabKey) && !next.get(tabKey)) {
+          next.delete(tabKey);
+        }
+      }
+      next.set("tab", nextTab);
+      if (nextTab === "runs") {
+        next.set("month", selectedMonthKey);
+        if (drawerOpen && selectedEmployeeId) {
+          next.set("employee", selectedEmployeeId);
+          next.delete("employee_id");
+          if (detailTab !== "summary") {
+            next.set("detailTab", detailTab);
+          } else {
+            next.delete("detailTab");
+          }
+        } else {
+          next.delete("employee");
+          next.delete("employee_id");
+          next.delete("detailTab");
+        }
+      } else {
+        if (nextTab === "retention_credits" && selectedMonthKey) {
+          next.set("month", selectedMonthKey);
+        }
+        next.delete("employee");
+        next.delete("employee_id");
+        next.delete("detailTab");
+      }
+      return next;
+    },
+    [searchParams, selectedMonthKey, drawerOpen, selectedEmployeeId, detailTab]
+  );
+
+  const handleTabChange = React.useCallback(
+    (nextTab: PayrollTab) => {
+      if (nextTab === activeTab) return;
+      if (typeof window !== "undefined") {
+        const container = findScrollableAncestor(workspaceRef.current);
+        pendingScrollRef.current = {
+          container,
+          top: container ? container.scrollTop : 0,
+          winX: window.scrollX,
+          winY: window.scrollY,
+        };
+      }
+      setActiveTab(nextTab);
+      if (pathname) {
+        const nextStr = buildCleanedUrlParams(nextTab).toString();
+        if (nextStr !== searchParams.toString()) {
+          router.replace(`${pathname}?${nextStr}`, { scroll: false });
+        }
+      }
+    },
+    [activeTab, pathname, buildCleanedUrlParams, searchParams, router]
+  );
+
+  // Sync external URL ?tab= changes (initial load or browser back/forward) -> state
   React.useEffect(() => {
     if (!isLoaded) return;
+    const isInitial = !didResolveInitialTabRef.current;
+    const tabParamChanged = tabParam !== lastObservedTabParamRef.current;
+    lastObservedTabParamRef.current = tabParam;
+
     if (!isAdminOrHr) {
-      if (tabParam === "retention_credits" && retentionTabVisible) {
-        setActiveTab("retention_credits");
-      } else if (activeTab !== "retention_credits" || !retentionTabVisible) {
+      if (tabParam === "retention_credits" && (!retentionEligibilityChecked || retentionTabVisible)) {
+        if (activeTab !== "retention_credits") setActiveTab("retention_credits");
+      } else if (retentionEligibilityChecked && !retentionTabVisible && activeTab === "retention_credits") {
+        setActiveTab("my_payslips");
+      } else if (isInitial || (tabParamChanged && tabParam !== "retention_credits")) {
         setActiveTab("my_payslips");
       }
       didResolveInitialTabRef.current = true;
       return;
     }
-    if (
-      tabParam === "profiles" ||
-      tabParam === "runs" ||
-      tabParam === "my_payslips" ||
-      tabParam === "retention_credits"
-    ) {
-      setActiveTab(tabParam);
-      didResolveInitialTabRef.current = true;
-      return;
-    }
-    if (!didResolveInitialTabRef.current) {
-      didResolveInitialTabRef.current = true;
-      setActiveTab("runs");
-    }
-  }, [isLoaded, isAdminOrHr, tabParam, retentionTabVisible, activeTab]);
 
-  // Sync URL query state (?month=YYYY-MM&employee=<id>&tab=...) for back/forward & refresh
+    if (isInitial || tabParamChanged) {
+      didResolveInitialTabRef.current = true;
+      if (
+        tabParam === "profiles" ||
+        tabParam === "runs" ||
+        tabParam === "my_payslips" ||
+        tabParam === "retention_credits"
+      ) {
+        if (activeTab !== tabParam) setActiveTab(tabParam);
+        return;
+      }
+      if (isInitial) {
+        setActiveTab("runs");
+      }
+    }
+  }, [
+    isLoaded,
+    isAdminOrHr,
+    tabParam,
+    retentionTabVisible,
+    retentionEligibilityChecked,
+    activeTab,
+  ]);
+
+  // Sync drawer/month/cleaned query state -> URL without bouncing tab state
   React.useEffect(() => {
     if (!isLoaded || !pathname) return;
-    const next = new URLSearchParams(searchParams.toString());
-    next.set("tab", activeTab);
-    if (activeTab === "runs") {
-      next.set("month", selectedMonthKey);
-      if (drawerOpen && selectedEmployeeId) {
-        next.set("employee", selectedEmployeeId);
-        next.delete("employee_id");
-        if (detailTab !== "summary") {
-          next.set("detailTab", detailTab);
-        } else {
-          next.delete("detailTab");
-        }
-      } else {
-        next.delete("employee");
-        next.delete("employee_id");
-        next.delete("detailTab");
-      }
-    } else {
-      next.delete("employee");
-      next.delete("employee_id");
-      next.delete("detailTab");
+    if (!isAdminOrHr && activeTab === "retention_credits" && !retentionEligibilityChecked) {
+      return;
     }
-    const nextStr = next.toString();
+    const nextStr = buildCleanedUrlParams(activeTab).toString();
     if (nextStr !== searchParams.toString()) {
       router.replace(`${pathname}?${nextStr}`, { scroll: false });
     }
   }, [
     isLoaded,
+    isAdminOrHr,
+    retentionEligibilityChecked,
     pathname,
     router,
     searchParams,
     activeTab,
-    selectedMonthKey,
-    drawerOpen,
-    selectedEmployeeId,
-    detailTab,
+    buildCleanedUrlParams,
   ]);
 
   const loadDirectory = React.useCallback(async () => {
@@ -509,6 +553,7 @@ function PayrollWorkspace() {
             userRole={userRole}
             selectedMonthKey={selectedMonthKey}
             onVisibilityResolved={(visible) => {
+              setRetentionEligibilityChecked(true);
               setRetentionTabVisible(userRole === "admin" || visible);
             }}
           />
