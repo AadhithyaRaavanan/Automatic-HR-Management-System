@@ -8,6 +8,8 @@ const mockState: {
   employees: any[];
   attendance_days: any[];
   attendance_sessions: any[];
+  leave_requests: any[];
+  leave_types: any[];
 } = {
   employees: [
     {
@@ -23,6 +25,8 @@ const mockState: {
   ],
   attendance_days: [],
   attendance_sessions: [],
+  leave_requests: [],
+  leave_types: [],
 };
 
 function makeQuery(table: string) {
@@ -210,5 +214,61 @@ describe("KPI Week Alignment & Insufficient Data Guardrail", () => {
     expect(res.metrics.tasks_completed_vs_assigned.value).toBeNull();
     // (50 * 0.20 + 100 * 0.20 + 88 * 0.25) / 0.65 = 52 / 0.65 = 80
     expect(res.overallScore).toBe(80);
+  });
+
+  it("5. Credits approved paid leave neutrally while excluding unpaid/LOP leave from hours and attendance credits", async () => {
+    mockState.leave_types = [
+      { id: "lt-cl", code: "CL", name: "Casual Leave", is_paid: true },
+      { id: "lt-unpaid", code: "UNPAID", name: "Unpaid Leave", is_paid: false },
+    ];
+    // Mon 2026-12-07: Present (8h)
+    // Tue 2026-12-08: Approved Paid CL (full day) -> excluded from expected, +8h credit
+    // Wed 2026-12-09: Approved Unpaid Leave (full day) -> stays in expected, +0h credit
+    // Thu 2026-12-10: Half-day Paid CL + Half-day Unpaid Leave -> 0.5d expected, +4h credit
+    // Fri 2026-12-11: Present (8h)
+    mockState.attendance_days = [
+      { employee_id: "emp-low-data", work_date: "2026-12-07", status: "present", is_late: false, total_minutes: 480 },
+      { employee_id: "emp-low-data", work_date: "2026-12-11", status: "present", is_late: false, total_minutes: 480 },
+    ];
+    mockState.attendance_sessions = [
+      { id: "s1", employee_id: "emp-low-data", work_date: "2026-12-07", check_in_at: "2026-12-07T03:30:00Z", check_out_at: "2026-12-07T11:30:00Z", source: "web" },
+      { id: "s2", employee_id: "emp-low-data", work_date: "2026-12-11", check_in_at: "2026-12-11T03:30:00Z", check_out_at: "2026-12-11T11:30:00Z", source: "web" },
+    ];
+    mockState.leave_requests = [
+      { employee_id: "emp-low-data", leave_type_id: "lt-cl", start_date: "2026-12-08", end_date: "2026-12-08", day_part: "full", status: "approved" },
+      { employee_id: "emp-low-data", leave_type_id: "lt-unpaid", start_date: "2026-12-09", end_date: "2026-12-09", day_part: "full", status: "approved" },
+      { employee_id: "emp-low-data", leave_type_id: "lt-cl", start_date: "2026-12-10", end_date: "2026-12-10", day_part: "first_half", status: "approved" },
+      { employee_id: "emp-low-data", leave_type_id: "lt-unpaid", start_date: "2026-12-10", end_date: "2026-12-10", day_part: "second_half", status: "approved" },
+    ];
+
+    const res = await computeKpi("emp-low-data", "2026-12-07", "2026-12-11", "full_time", "org-1");
+
+    // Paid leave = 1.5d (8h + 4h = 12h credit); unpaid leave = 1.5d (0h credit)
+    // Expected days = 5 - 1.5 = 3.5; worked = 2 -> 2/3.5 = 57%
+    expect(res.eligibleDaysElapsed).toBe(3.5);
+    expect(res.metrics.days_worked_vs_expected.value).toBe(57);
+    expect(res.hoursBreakdown.leaveCreditMinutes).toBe(720); // 12h paid only
+    // Effective hours = 16h worked + 12h paid leave = 28h / 40h target = 70%
+    expect(res.metrics.worked_hours_vs_target.value).toBe(70);
+    expect(res.metrics.on_time_check_in_rate.value).toBe(100);
+    // (100 * 0.20 + 57 * 0.20 + 70 * 0.25) / 0.65 = 48.9 / 0.65 = 75%
+    expect(res.overallScore).toBe(75);
+
+    const paidDay = res.calendarDays.find((d) => d.date === "2026-12-08");
+    const unpaidDay = res.calendarDays.find((d) => d.date === "2026-12-09");
+    const mixedDay = res.calendarDays.find((d) => d.date === "2026-12-10");
+    expect(paidDay?.label).toBe("Approved Leave");
+    expect(unpaidDay?.label).toBe("Unpaid Leave");
+    expect(mixedDay?.label).toBe("Paid + Unpaid Leave");
+
+    const unpaidHourRow = res.metricDetails.worked_hours_vs_target.rows.find((r) => r.date === "2026-12-09");
+    const mixedHourRow = res.metricDetails.worked_hours_vs_target.rows.find((r) => r.date === "2026-12-10");
+    expect(unpaidHourRow?.checkIn).toBe("0.0 hrs effective");
+    expect(unpaidHourRow?.statusText).toBe("Unpaid Leave");
+    expect(mixedHourRow?.checkIn).toBe("4.0 hrs effective");
+
+    // Cleanup shared mock state
+    mockState.leave_requests = [];
+    mockState.leave_types = [];
   });
 });

@@ -8,6 +8,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { KPI_CONFIG, EmployeeTypeKpiTargets } from "@/features/kpi/config";
 import { getKolkataToday } from "@/features/kpi/date-helper";
 import { getEmployeeWorkDate } from "@/lib/date/timezone";
+import { isUnpaidLeaveCategory } from "@/features/leave/leave-ledger";
 import { isKpiMissingTableError, resolveKpiAdminClient } from "@/features/kpi/goals-store";
 import { listFallbackAdjustmentsFromAuditLogs } from "@/features/kpi/adjustments-store";
 import {
@@ -54,6 +55,8 @@ export interface KpiCalendarDay {
   label: string;
   workedMinutes: number;
   leaveFraction: number;
+  paidLeaveFraction?: number;
+  unpaidLeaveFraction?: number;
   holidayName?: string;
   hasPendingCorrection?: boolean;
   isLiveSession?: boolean;
@@ -220,13 +223,18 @@ export function filterPeriodTasks<T extends {
 }
 
 export interface ApprovedLeaveDayInfo {
-  weight: number; // 0.5 or 1.0
+  weight: number; // 0.5 or 1.0 (total approved leave on date, paid + unpaid)
+  paidWeight: number; // 0, 0.5, or 1.0 (credited & excused in KPI)
+  unpaidWeight: number; // 0, 0.5, or 1.0 (NOT credited / NOT excused in KPI)
   dayPart: string;
+  isUnpaid: boolean;
+  leaveTypeCode?: string | null;
 }
 
 /**
  * Fetches approved leave dates from `leave_requests` (`start_date`, `end_date`, `day_part`)
- * with fractional half-day handling (`first_half` / `second_half` = 0.5) and capped overlap.
+ * joined with `leave_types` (`code`, `is_paid`) so paid leave (CL/SL/EL) remains neutral
+ * while unpaid/LOP leave receives no paid hours or attendance excuse in KPI.
  */
 export async function fetchApprovedLeaveDaysMap(
   employeeId: string,
@@ -237,11 +245,23 @@ export async function fetchApprovedLeaveDaysMap(
 
   let res = await (supabaseAdmin as any)
     .from("leave_requests")
-    .select("start_date, end_date, day_part, total_days, status")
+    .select(
+      "start_date, end_date, day_part, total_days, status, leave_type_id, leave_types:leave_type_id (code, name, is_paid)"
+    )
     .eq("employee_id", employeeId)
     .eq("status", "approved")
     .lte("start_date", to)
     .gte("end_date", from);
+
+  if (res.error && isMissingSchemaError(res.error)) {
+    res = await (supabaseAdmin as any)
+      .from("leave_requests")
+      .select("start_date, end_date, day_part, total_days, status, leave_type_id")
+      .eq("employee_id", employeeId)
+      .eq("status", "approved")
+      .lte("start_date", to)
+      .gte("end_date", from);
+  }
 
   if (res.error && isMissingSchemaError(res.error)) {
     res = await (supabaseAdmin as any)
@@ -253,12 +273,45 @@ export async function fetchApprovedLeaveDaysMap(
       .gte("end_date", from);
   }
 
-  for (const leave of res.data || []) {
+  const rows: any[] = res.data || [];
+
+  // Fallback lookup for leave_types when embedded join is absent (e.g., fallback select or unit mocks)
+  const missingTypeIds = Array.from(
+    new Set(
+      rows
+        .filter((r) => r?.leave_type_id && !r?.leave_types)
+        .map((r) => String(r.leave_type_id))
+    )
+  );
+  const leaveTypesById = new Map<string, { code?: string | null; is_paid?: boolean | null }>();
+  if (missingTypeIds.length > 0) {
+    try {
+      const ltRes = await (supabaseAdmin as any)
+        .from("leave_types")
+        .select("id, code, name, is_paid")
+        .in("id", missingTypeIds);
+      if (!ltRes?.error) {
+        for (const lt of ltRes?.data || []) {
+          if (lt?.id) leaveTypesById.set(String(lt.id), lt);
+        }
+      }
+    } catch {
+      // Minimal test mocks may omit leave_types table; leave defaults to paid
+    }
+  }
+
+  for (const leave of rows) {
     const sStr = leave.start_date;
     const eStr = leave.end_date;
     if (!sStr || !eStr) continue;
     const part = String(leave.day_part || "full").toLowerCase();
     const dayWeight = part === "first_half" || part === "second_half" ? 0.5 : 1.0;
+
+    const leaveTypeMeta =
+      leave.leave_types ||
+      (leave.leave_type_id ? leaveTypesById.get(String(leave.leave_type_id)) : null) ||
+      null;
+    const isUnpaid = isUnpaidLeaveCategory(leaveTypeMeta?.code, leaveTypeMeta?.is_paid);
 
     const clampedStart = sStr < from ? from : sStr;
     const clampedEnd = eStr > to ? to : eStr;
@@ -267,11 +320,20 @@ export async function fetchApprovedLeaveDaysMap(
     while (curL <= endL) {
       const iso = curL.toISOString().slice(0, 10);
       const existing = leaveMap.get(iso);
-      // Clamp combined overlapping leaves on one date at 1.0 full day max
-      const combinedWeight = Math.min(1, (existing?.weight || 0) + dayWeight);
+      // Clamp combined overlapping leaves on one date at 1.0 full day max; paid credit takes precedence
+      const paidWeight = Math.min(1, (existing?.paidWeight || 0) + (isUnpaid ? 0 : dayWeight));
+      const unpaidWeight = Math.min(
+        Math.max(0, 1 - paidWeight),
+        (existing?.unpaidWeight || 0) + (isUnpaid ? dayWeight : 0)
+      );
+      const combinedWeight = Math.min(1, paidWeight + unpaidWeight);
       leaveMap.set(iso, {
         weight: combinedWeight,
+        paidWeight,
+        unpaidWeight,
         dayPart: combinedWeight >= 1 ? "full" : part,
+        isUnpaid: unpaidWeight > 0 && paidWeight === 0,
+        leaveTypeCode: leaveTypeMeta?.code || existing?.leaveTypeCode || null,
       });
       curL.setUTCDate(curL.getUTCDate() + 1);
     }
@@ -1078,6 +1140,7 @@ export async function computeKpi(
   let totalCalendarWeekdays = 0;
   let holidayCreditWeekdays = 0;
   let leaveCreditWeekdays = 0;
+  let unpaidLeaveWeekdays = 0;
 
   if (effectiveScheduleEnd >= effectiveStart) {
     const curD = new Date(`${effectiveStart}T00:00:00Z`);
@@ -1092,9 +1155,13 @@ export async function computeKpi(
           holidayCreditWeekdays += 1;
         } else {
           const leaveInfo = leaveDaysMap.get(dateStr);
-          const leaveFraction = leaveInfo ? leaveInfo.weight : 0;
-          leaveCreditWeekdays += leaveFraction;
-          const expectedFraction = Math.max(0, 1 - leaveFraction);
+          // Only paid leave (CL/SL/EL) reduces expected days and grants paid hours credit;
+          // unpaid / LOP leave remains in expectedWorkingDays with 0h credit.
+          const paidLeaveFraction = leaveInfo ? leaveInfo.paidWeight : 0;
+          const unpaidLeaveFraction = leaveInfo ? leaveInfo.unpaidWeight : 0;
+          leaveCreditWeekdays += paidLeaveFraction;
+          unpaidLeaveWeekdays += unpaidLeaveFraction;
+          const expectedFraction = Math.max(0, 1 - paidLeaveFraction);
           if (expectedFraction > 0) {
             expectedDateFractionMap.set(dateStr, expectedFraction);
           }
@@ -1248,8 +1315,14 @@ export async function computeKpi(
 
   const creditedDays = holidayCreditWeekdays + leaveCreditWeekdays;
   const daysWorkedBreakdown =
-    creditedDays > 0
-      ? `${fmtCount(attendedScheduledWeight)} worked + ${fmtCount(creditedDays)} leave/holiday days`
+    creditedDays > 0 || unpaidLeaveWeekdays > 0
+      ? [
+          `${fmtCount(attendedScheduledWeight)} worked`,
+          creditedDays > 0 ? `+ ${fmtCount(creditedDays)} paid leave/holiday days` : null,
+          unpaidLeaveWeekdays > 0 ? `(${fmtCount(unpaidLeaveWeekdays)} unpaid leave)` : null,
+        ]
+          .filter(Boolean)
+          .join(" ")
       : `${fmtCount(attendedScheduledWeight)} worked days`;
 
   // Diagnostic attendance counters
@@ -1324,7 +1397,11 @@ export async function computeKpi(
   const hoursTargetRate = targetConfig.hoursTargetRate ?? 100;
   let hoursRate: number | null = null;
   let hoursDisplay = "No data";
-  if (!sourceErrors.includes("attendance_days") && targetMinutes > 0 && (workedMinutes > 0 || creditedDays > 0)) {
+  if (
+    !sourceErrors.includes("attendance_days") &&
+    targetMinutes > 0 &&
+    (workedMinutes > 0 || creditedDays > 0 || (unpaidLeaveWeekdays > 0 && attendanceDays.length > 0))
+  ) {
     hoursRate = Math.min(120, Math.round((effectiveMinutes / targetMinutes) * 100));
     hoursDisplay = `${(effectiveMinutes / 60).toFixed(1)}h / ${(targetMinutes / 60).toFixed(1)}h (${hoursRate}%)`;
   }
@@ -1428,13 +1505,23 @@ export async function computeKpi(
         date: dateStr,
         weekday,
         status: leaveInfo ? (leaveInfo.weight < 1 ? "partial_leave" : "leave") : "future",
-        label: leaveInfo ? "Approved Leave" : "Upcoming",
+        label: leaveInfo
+          ? leaveInfo.isUnpaid
+            ? "Unpaid Leave"
+            : leaveInfo.unpaidWeight > 0
+            ? "Paid + Unpaid Leave"
+            : "Approved Leave"
+          : "Upcoming",
         workedMinutes: 0,
         leaveFraction: leaveInfo?.weight || 0,
+        paidLeaveFraction: leaveInfo?.paidWeight || 0,
+        unpaidLeaveFraction: leaveInfo?.unpaidWeight || 0,
       });
     } else {
       const leaveInfo = leaveDaysMap.get(dateStr);
       const leaveFraction = leaveInfo?.weight || 0;
+      const paidLeaveFraction = leaveInfo?.paidWeight || 0;
+      const unpaidLeaveFraction = leaveInfo?.unpaidWeight || 0;
       const rec = dayRecordMap.get(dateStr);
       const daySess = sessionsByDate.get(dateStr) || [];
       const hasOpenLive = dateStr === todayIso && daySess.some((s) => s.check_in_at && !s.check_out_at);
@@ -1450,9 +1537,15 @@ export async function computeKpi(
           date: dateStr,
           weekday,
           status: "leave",
-          label: "Approved Leave",
+          label: leaveInfo?.isUnpaid
+            ? "Unpaid Leave"
+            : unpaidLeaveFraction > 0
+            ? "Paid + Unpaid Leave"
+            : "Approved Leave",
           workedMinutes: dayMinutes,
           leaveFraction: 1,
+          paidLeaveFraction,
+          unpaidLeaveFraction,
         });
       } else if (hasOpenLive && !isPresent) {
         calendarDays.push({
@@ -1462,6 +1555,8 @@ export async function computeKpi(
           label: "Live Shift",
           workedMinutes: dayMinutes,
           leaveFraction,
+          paidLeaveFraction,
+          unpaidLeaveFraction,
           isLiveSession: true,
         });
       } else if (isPresent || hasOpenLive) {
@@ -1479,12 +1574,16 @@ export async function computeKpi(
           label: rec?.is_late
             ? "Late Check-In"
             : leaveFraction > 0
-            ? "Half-Day Worked + Leave"
+            ? leaveInfo?.isUnpaid
+              ? "Half-Day Worked + Unpaid Leave"
+              : "Half-Day Worked + Leave"
             : isHalfDay
             ? "Half Day"
             : "Present",
           workedMinutes: dayMinutes,
           leaveFraction,
+          paidLeaveFraction,
+          unpaidLeaveFraction,
           isLiveSession: hasOpenLive,
         });
       } else if (isPending) {
@@ -1496,6 +1595,8 @@ export async function computeKpi(
           label: "Correction Pending",
           workedMinutes: 0,
           leaveFraction,
+          paidLeaveFraction,
+          unpaidLeaveFraction,
           hasPendingCorrection: true,
         });
       } else if (rec?.status === "absent") {
@@ -1506,6 +1607,8 @@ export async function computeKpi(
           label: "Absent",
           workedMinutes: 0,
           leaveFraction,
+          paidLeaveFraction,
+          unpaidLeaveFraction,
         });
       } else {
         actionableMissingDates.push(dateStr);
@@ -1516,6 +1619,8 @@ export async function computeKpi(
           label: "Missing Check-In",
           workedMinutes: 0,
           leaveFraction,
+          paidLeaveFraction,
+          unpaidLeaveFraction,
         });
       }
     }
@@ -1567,7 +1672,7 @@ export async function computeKpi(
       status: evaluateMetricStatus("days_worked_vs_expected", daysWorkedRate, daysWorkedTargetRate),
       displayValue: daysWorkedDisplay,
       breakdown: daysWorkedBreakdown,
-      details: `Scheduled elapsed weekdays up to ${effectiveEnd} minus holidays and approved leave (${fmtCount(expectedWorkingDays)} expected).`,
+      details: `Scheduled elapsed weekdays up to ${effectiveEnd} minus holidays and approved paid leave (${fmtCount(expectedWorkingDays)} expected${unpaidLeaveWeekdays > 0 ? `; ${fmtCount(unpaidLeaveWeekdays)} unpaid leave day(s) not excused` : ""}).`,
     }),
     early_check_outs: applyAdj("early_check_outs", {
       key: "early_check_outs",
@@ -1713,7 +1818,9 @@ export async function computeKpi(
     .filter((d) => d.workedMinutes > 0 || d.leaveFraction > 0 || d.status === "holiday")
     .map((d) => {
       const workedHrs = (d.workedMinutes / 60).toFixed(1);
-      const leaveCreditMins = d.status === "holiday" ? 0 : Math.round(d.leaveFraction * dailyTargetMinutes);
+      const paidFrac = d.paidLeaveFraction ?? d.leaveFraction;
+      const unpaidFrac = d.unpaidLeaveFraction ?? 0;
+      const leaveCreditMins = d.status === "holiday" ? 0 : Math.round(paidFrac * dailyTargetMinutes);
       const holidayCreditMins = d.status === "holiday" ? dailyTargetMinutes : 0;
       const effHrs = ((d.workedMinutes + leaveCreditMins + holidayCreditMins) / 60).toFixed(1);
 
@@ -1721,7 +1828,8 @@ export async function computeKpi(
       if (d.workedMinutes > 0) {
         parts.push(`${workedHrs}h worked${d.isLiveSession ? " (incl. live shift)" : ""}`);
       }
-      if (leaveCreditMins > 0) parts.push(`${(leaveCreditMins / 60).toFixed(1)}h leave credit`);
+      if (leaveCreditMins > 0) parts.push(`${(leaveCreditMins / 60).toFixed(1)}h paid leave credit`);
+      if (unpaidFrac > 0) parts.push(`${fmtCount(unpaidFrac)}d unpaid leave (0h credit)`);
       if (holidayCreditMins > 0) parts.push(`${(holidayCreditMins / 60).toFixed(1)}h holiday credit`);
 
       return {
@@ -1731,6 +1839,8 @@ export async function computeKpi(
         statusText:
           d.status === "holiday"
             ? "Holiday"
+            : unpaidFrac >= 1 && paidFrac === 0
+            ? "Unpaid Leave"
             : d.leaveFraction >= 1
             ? "Leave"
             : d.leaveFraction > 0
@@ -1800,7 +1910,7 @@ export async function computeKpi(
     },
     days_worked_vs_expected: {
       metric: "days_worked_vs_expected",
-      explanation: `Compares attended scheduled workdays (${fmtCount(attendedScheduledWeight)}) against elapsed scheduled weekdays (${fmtCount(expectedWorkingDays)}) after crediting ${fmtCount(holidayCreditWeekdays)} holiday/company days off and ${fmtCount(leaveCreditWeekdays)} approved leave days (overlapping credits counted once).`,
+      explanation: `Compares attended scheduled workdays (${fmtCount(attendedScheduledWeight)}) against elapsed scheduled weekdays (${fmtCount(expectedWorkingDays)}) after crediting ${fmtCount(holidayCreditWeekdays)} holiday/company days off and ${fmtCount(leaveCreditWeekdays)} approved paid leave days${unpaidLeaveWeekdays > 0 ? ` (${fmtCount(unpaidLeaveWeekdays)} unpaid leave day(s) remain in scheduled target)` : ""} (overlapping credits counted once).`,
       formula:
         expectedWorkingDays > 0
           ? `${fmtCount(attendedScheduledWeight)} worked / ${fmtCount(expectedWorkingDays)} scheduled = ${daysWorkedRate ?? 0}%`
@@ -1810,7 +1920,7 @@ export async function computeKpi(
     },
     worked_hours_vs_target: {
       metric: "worked_hours_vs_target",
-      explanation: `Combines ${(finalizedWorkedMinutes / 60).toFixed(1)}h finalized + ${(liveWorkedMinutes / 60).toFixed(1)}h live shift worked hours with ${(leaveCreditMinutes / 60).toFixed(1)}h approved leave credits and ${(holidayCreditMinutes / 60).toFixed(1)}h holiday credits against your ${(dailyTargetMinutes / 60).toFixed(1)}h/day policy target.`,
+      explanation: `Combines ${(finalizedWorkedMinutes / 60).toFixed(1)}h finalized + ${(liveWorkedMinutes / 60).toFixed(1)}h live shift worked hours with ${(leaveCreditMinutes / 60).toFixed(1)}h approved paid leave credits${unpaidLeaveWeekdays > 0 ? ` (${fmtCount(unpaidLeaveWeekdays)} unpaid leave day(s) receive 0h credit)` : ""} and ${(holidayCreditMinutes / 60).toFixed(1)}h holiday credits against your ${(dailyTargetMinutes / 60).toFixed(1)}h/day policy target.`,
       formula: `(${(workedMinutes / 60).toFixed(1)}h worked + ${(leaveCreditMinutes / 60).toFixed(1)}h leave + ${(holidayCreditMinutes / 60).toFixed(1)}h holiday) = ${(effectiveMinutes / 60).toFixed(1)}h / ${(targetMinutes / 60).toFixed(1)}h target`,
       limitationNote: anomalyFlags.length > 0 ? `Needs review: ${anomalyFlags.join(" · ")}` : null,
       adjustment: makeAdjMeta("worked_hours_vs_target"),
