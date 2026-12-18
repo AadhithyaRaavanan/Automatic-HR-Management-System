@@ -412,6 +412,124 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ batch: true, results, overview: overviewRes.rows });
     }
 
+    // 1b. Batch Approve Ready runs for selected/all employees in org
+    if (action === "approve" && batch) {
+      const targetIds: string[] = Array.isArray(body.employeeIds)
+        ? body.employeeIds.map((id: any) => String(id || "").trim()).filter(Boolean)
+        : [];
+      const directory = await listOrgPayrollDirectory(db, auth.context.organizationId).catch(() => ({
+        employees: [],
+        migrationPending: true,
+      }));
+      const targetEmployees =
+        targetIds.length > 0
+          ? directory.employees.filter((e) => targetIds.includes(e.employeeId))
+          : directory.employees;
+
+      const results: Array<{
+        employeeId: string;
+        fullName: string;
+        ok: boolean;
+        status?: string;
+        code?: string;
+        reason?: string;
+      }> = [];
+
+      for (const emp of targetEmployees) {
+        if (emp.employeeId === auth.context.userId && auth.context.role !== "admin") {
+          results.push({
+            employeeId: emp.employeeId,
+            fullName: emp.fullName,
+            ok: false,
+            code: "SELF_APPROVAL_FORBIDDEN",
+            reason: "Maker-checker separation prohibits approving your own payroll run.",
+          });
+          continue;
+        }
+        try {
+          const loaded = await loadEmployeePayrollInput({
+            db,
+            organizationId: auth.context.organizationId,
+            employeeId: emp.employeeId,
+            monthKey,
+          });
+          const calculation = calculateEmployeePayroll(loaded.input);
+          const inputFingerprint = computePayrollInputFingerprint(loaded.input);
+          const upsertRes = await upsertPayrollDraftSnapshot({
+            db,
+            organizationId: auth.context.organizationId,
+            actorId: auth.context.userId,
+            calculation,
+            inputFingerprint,
+            paymentMethod: loaded.paymentMethod,
+            maskedPaymentDestination: loaded.maskedPaymentDestination,
+          });
+          if (!upsertRes.ok) {
+            results.push({
+              employeeId: emp.employeeId,
+              fullName: emp.fullName,
+              ok: false,
+              code: upsertRes.code || "CALCULATE_FAILED",
+              reason: upsertRes.error,
+            });
+            continue;
+          }
+          const approveRes = await transitionPayrollRunStatus({
+            db,
+            organizationId: auth.context.organizationId,
+            runId: upsertRes.data.id,
+            actorId: auth.context.userId,
+            toStatus: "APPROVED",
+            currentInputFingerprint: inputFingerprint,
+          });
+          if (!approveRes.ok) {
+            results.push({
+              employeeId: emp.employeeId,
+              fullName: emp.fullName,
+              ok: false,
+              code: approveRes.code || "APPROVE_FAILED",
+              reason: approveRes.error,
+            });
+            continue;
+          }
+          results.push({
+            employeeId: emp.employeeId,
+            fullName: emp.fullName,
+            ok: true,
+            status: approveRes.data.status,
+          });
+        } catch (err: any) {
+          results.push({
+            employeeId: emp.employeeId,
+            fullName: emp.fullName,
+            ok: false,
+            code: "APPROVE_ERROR",
+            reason: err?.message || "Unexpected error during approval.",
+          });
+        }
+      }
+
+      const overviewRes = await buildPayrollMonthOverview({
+        db,
+        organizationId: auth.context.organizationId,
+        monthKey,
+        employeesOverride: directory.employees,
+      }).catch(() => ({ rows: [] }));
+
+      const approvedCount = results.filter((r) => r.ok).length;
+      const skipped = results.filter((r) => !r.ok);
+
+      return NextResponse.json({
+        batch: true,
+        action: "approve",
+        approvedCount,
+        skippedCount: skipped.length,
+        results,
+        skipped,
+        overview: overviewRes.rows,
+      });
+    }
+
     if (!employeeId) {
       return NextResponse.json({ error: "employeeId is required." }, { status: 400 });
     }

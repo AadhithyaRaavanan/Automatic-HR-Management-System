@@ -400,4 +400,83 @@ describe("Payroll Overview-First UX, Drawer, Unified Statuses & URL Sync", () =>
     expect(screen.queryByText(/Missing attendance record on scheduled working day 2026-10-15/i)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Approve Ready \(1\)/i })).not.toBeDisabled();
   });
+
+  it("surfaces per-employee skip reasons when Approve Ready skips runs", async () => {
+    const readyRow1: PayrollMonthOverviewRow = {
+      employeeId: "emp-1",
+      fullName: "Mahesh waran",
+      department: "Engineering",
+      designation: "Developer",
+      status: "Draft",
+      issueCount: 0,
+      primaryIssue: "Ready",
+      needsReview: false,
+      payableDays: 25,
+      scheduledDays: 25,
+      netPay: 14957,
+      unresolvedDays: 0,
+      unpaidDays: 0,
+    };
+
+    const maheshEmp: DirectoryPayrollEmployee = {
+      ...emp1,
+      fullName: "Mahesh waran",
+      profile: { ...emp1.profile, monthlySalary: 15000 },
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/payroll/overview")) {
+          return new Response(JSON.stringify({ rows: [readyRow1] }), { status: 200 });
+        }
+        if (url.includes("/api/payroll/runs") && init?.method === "POST") {
+          const body = JSON.parse(String(init.body || "{}"));
+          if (body.action === "calculate") {
+            return new Response(
+              JSON.stringify({
+                error:
+                  "Payroll snapshot v1 is APPROVED and cannot be overwritten. Create a revision instead.",
+                code: "SNAPSHOT_IMMUTABLE",
+              }),
+              { status: 409 }
+            );
+          }
+        }
+        return new Response(
+          JSON.stringify({ run: null, liveCalculation: null, exceptions: [], revisions: [] }),
+          { status: 200 }
+        );
+      })
+    );
+
+    render(
+      <PayrollRunsTab
+        employee={maheshEmp}
+        employees={[maheshEmp]}
+        selectedEmployeeId="emp-1"
+        onSelectEmployee={vi.fn()}
+        userRole="admin"
+        initialMonthKey="2026-10"
+        initialOverviewRows={[readyRow1]}
+        initialDrawerOpen={false}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve Ready \(1\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Approve Ready Payroll Runs/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Approve \(1\)/i }));
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("Bulk approval skipped 1 employee(s)");
+      expect(alert).toHaveTextContent("Mahesh waran");
+      expect(alert).toHaveTextContent("SNAPSHOT_IMMUTABLE");
+      expect(alert).toHaveTextContent(/cannot be overwritten/i);
+    });
+  });
 });

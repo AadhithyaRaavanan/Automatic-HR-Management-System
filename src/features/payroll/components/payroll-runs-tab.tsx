@@ -260,6 +260,9 @@ export function PayrollRunsTab({
   const [kpiOverrideModalOpen, setKpiOverrideModalOpen] = React.useState(false);
   const [kpiOverrideAmountInput, setKpiOverrideAmountInput] = React.useState("0");
   const [kpiOverrideReasonInput, setKpiOverrideReasonInput] = React.useState("");
+  const [bulkApproveSkipped, setBulkApproveSkipped] = React.useState<
+    Array<{ employeeId: string; fullName: string; code: string; reason: string }>
+  >([]);
 
   const [run, setRun] = React.useState<PersistedPayrollRunRow | null>(initialRun);
   const [isStale, setIsStale] = React.useState(false);
@@ -654,11 +657,18 @@ export function PayrollRunsTab({
       return;
     }
     setBusyAction("bulk-approve");
+    setBulkApproveSkipped([]);
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (organizationId) headers["x-organization-id"] = organizationId;
       let approvedCount = 0;
-      let skippedCount = 0;
+      const skippedDetails: Array<{
+        employeeId: string;
+        fullName: string;
+        code: string;
+        reason: string;
+      }> = [];
+
       for (const row of readyCandidates) {
         const calcRes = await fetch("/api/payroll/runs", {
           method: "POST",
@@ -673,7 +683,14 @@ export function PayrollRunsTab({
         const calcData = await calcRes.json().catch(() => null);
         const runId = calcData?.run?.id;
         if (!calcRes.ok || !runId) {
-          skippedCount++;
+          skippedDetails.push({
+            employeeId: row.employeeId,
+            fullName: row.fullName,
+            code: String(calcData?.code || "CALCULATE_FAILED"),
+            reason: String(
+              calcData?.error || `Calculate failed (${calcRes.status} ${calcRes.statusText})`
+            ),
+          });
           continue;
         }
         const appRes = await fetch("/api/payroll/runs", {
@@ -687,10 +704,18 @@ export function PayrollRunsTab({
             monthKey: selectedMonthKey,
           }),
         });
+        const appData = await appRes.json().catch(() => null);
         if (appRes.ok) {
           approvedCount++;
         } else {
-          skippedCount++;
+          skippedDetails.push({
+            employeeId: row.employeeId,
+            fullName: row.fullName,
+            code: String(appData?.code || "APPROVE_FAILED"),
+            reason: String(
+              appData?.error || `Approval failed (${appRes.status} ${appRes.statusText})`
+            ),
+          });
         }
       }
       runCacheRef.current.clear();
@@ -698,9 +723,20 @@ export function PayrollRunsTab({
       await fetchRunState({ forceFresh: true });
       setSelectedRowIds(new Set());
       setBulkApproveConfirmOpen(false);
-      toast.success(
-        `Approved ${approvedCount} Ready payroll run(s)${skippedCount > 0 ? ` (${skippedCount} skipped)` : ""}.`
-      );
+      setBulkApproveSkipped(skippedDetails);
+
+      if (approvedCount === 0 && skippedDetails.length > 0) {
+        const first = skippedDetails[0];
+        toast.error(
+          `Approved 0 Ready payroll run(s) (${skippedDetails.length} skipped): ${first.fullName} — ${first.reason}`
+        );
+      } else if (skippedDetails.length > 0) {
+        toast.warning(
+          `Approved ${approvedCount} Ready payroll run(s) (${skippedDetails.length} skipped — see details below).`
+        );
+      } else {
+        toast.success(`Approved ${approvedCount} Ready payroll run(s).`);
+      }
     } catch {
       toast.error("Network error during bulk approval.");
     } finally {
@@ -1804,6 +1840,37 @@ export function PayrollRunsTab({
                   <span>Approve Ready ({overviewSummary.selectedReadyRows.length})</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {bulkApproveSkipped.length > 0 && (
+            <div
+              role="alert"
+              className="mx-4 mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-900 dark:text-rose-200"
+            >
+              <div className="flex items-center justify-between gap-2 font-semibold">
+                <span>
+                  Bulk approval skipped {bulkApproveSkipped.length} employee(s)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBulkApproveSkipped([])}
+                  className="text-[11px] font-medium hover:underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <ul className="mt-2 space-y-1 text-[11px]">
+                {bulkApproveSkipped.map((item) => (
+                  <li key={item.employeeId}>
+                    <strong>{item.fullName}</strong>{" "}
+                    <code className="rounded bg-rose-500/15 px-1 py-0.5 text-[10px]">
+                      {item.code}
+                    </code>
+                    : {item.reason}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </div>
