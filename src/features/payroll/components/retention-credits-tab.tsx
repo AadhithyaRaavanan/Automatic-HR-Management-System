@@ -8,6 +8,7 @@ import {
   ArrowRight,
   Award,
   Ban,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -19,6 +20,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Wallet,
+  X,
 } from "lucide-react";
 import { cn, sanitizeCsvCell } from "@/lib/utils";
 import {
@@ -179,23 +181,36 @@ function DdMmYyyyDateInput({
   ariaLabel,
   valueIso,
   disabled,
+  saving,
   onCommitIso,
 }: {
   ariaLabel: string;
   valueIso: string | null | undefined;
   disabled?: boolean;
+  saving?: boolean;
   onCommitIso: (nextIso: string | null) => void;
 }) {
   const formattedProp = valueIso ? formatDdMmYyyy(valueIso) : "";
   const [draft, setDraft] = React.useState<string>(formattedProp);
+  const [validationError, setValidationError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     setDraft(valueIso ? formatDdMmYyyy(valueIso) : "");
+    setValidationError(null);
   }, [valueIso]);
+
+  const parsedDraftIso = React.useMemo(() => {
+    const trimmed = draft.trim();
+    if (!trimmed) return "";
+    return parseDdMmYyyyToIso(trimmed);
+  }, [draft]);
+
+  const isDirty = draft.trim() !== formattedProp;
 
   const commit = () => {
     const trimmed = draft.trim();
     if (!trimmed) {
+      setValidationError(null);
       if (valueIso) {
         onCommitIso(null);
       }
@@ -203,33 +218,87 @@ function DdMmYyyyDateInput({
     }
     const iso = parseDdMmYyyyToIso(trimmed);
     if (!iso) {
-      toast.error("Enter date in dd/mm/yyyy format (e.g. 15/12/2026)");
-      setDraft(formattedProp);
+      const msg = "Use dd/mm/yyyy (e.g. 15/12/2026)";
+      setValidationError(msg);
+      toast.error(msg);
       return;
     }
+    setValidationError(null);
     if (iso !== (valueIso || "")) {
       onCommitIso(iso);
     }
   };
 
   return (
-    <input
-      type="text"
-      inputMode="numeric"
-      aria-label={ariaLabel}
-      placeholder="dd/mm/yyyy"
-      maxLength={10}
-      value={draft}
-      disabled={disabled}
-      onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.currentTarget.blur();
-        }
-      }}
-      className="w-28 rounded border border-zinc-300 dark:border-zinc-700 bg-transparent px-2 py-1 text-[11px] tabular-nums"
-    />
+    <div className="inline-flex flex-col gap-0.5">
+      <div
+        className={cn(
+          "inline-flex items-center gap-1 rounded border bg-white dark:bg-zinc-950 px-1.5 py-0.5 transition",
+          validationError
+            ? "border-rose-500 ring-1 ring-rose-500/40"
+            : "border-zinc-300 dark:border-zinc-700 focus-within:border-zinc-900 focus-within:ring-1 focus-within:ring-zinc-900 dark:focus-within:border-lime-400 dark:focus-within:ring-lime-400",
+          disabled && "opacity-60"
+        )}
+      >
+        <Calendar className="h-3 w-3 shrink-0 text-zinc-400" />
+        <input
+          type="text"
+          inputMode="numeric"
+          aria-label={ariaLabel}
+          title="Enter date as dd/mm/yyyy and press Enter or click Save"
+          placeholder="dd/mm/yyyy"
+          maxLength={10}
+          value={draft}
+          disabled={disabled}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (validationError) setValidationError(null);
+          }}
+          onBlur={() => {
+            if (isDirty) commit();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              setDraft(formattedProp);
+              setValidationError(null);
+            }
+          }}
+          className="w-[5.25rem] bg-transparent py-0.5 text-[11px] text-zinc-900 dark:text-zinc-100 tabular-nums focus:outline-none"
+        />
+        {isDirty && parsedDraftIso && !disabled && (
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={commit}
+            className="rounded bg-zinc-900 dark:bg-lime-400 px-1.5 py-0.5 text-[10px] font-medium text-white dark:text-zinc-950 hover:opacity-90"
+          >
+            Save
+          </button>
+        )}
+        {!isDirty && valueIso && !disabled && (
+          <button
+            type="button"
+            aria-label={`Clear ${ariaLabel}`}
+            title="Clear date"
+            onClick={() => onCommitIso(null)}
+            className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+      {saving && (
+        <span className="text-[10px] text-zinc-500">Saving...</span>
+      )}
+      {validationError && (
+        <span role="alert" className="text-[10px] text-rose-600 dark:text-rose-400">
+          {validationError}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -274,8 +343,19 @@ export function RetentionCreditsTab({
   });
   const [monthStatus, setMonthStatus] = React.useState<RetentionMonthStatus | null>(null);
   const [lastSyncResult, setLastSyncResult] = React.useState<SyncResultState | null>(null);
-  const [statusFilter, setStatusFilter] = React.useState<string>("ALL");
-  const [departmentFilter, setDepartmentFilter] = React.useState<string>("ALL");
+  const [actionError, setActionError] = React.useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = React.useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("retention_status") || "ALL";
+    }
+    return "ALL";
+  });
+  const [departmentFilter, setDepartmentFilter] = React.useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("retention_dept") || "ALL";
+    }
+    return "ALL";
+  });
   const [expandedRows, setExpandedRows] = React.useState<Record<string, boolean>>({});
   const [payoutTarget, setPayoutTarget] = React.useState<RetentionEmployeeSummary | null>(null);
   const [payoutReference, setPayoutReference] = React.useState<string>("");
@@ -341,15 +421,18 @@ export function RetentionCreditsTab({
       return;
     }
     setSyncing(true);
+    setActionError(null);
     try {
       const res = await fetch("/api/payroll/retention-credits/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ payrollMonth: syncMonth }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(json?.error || "Failed to sync month");
+        throw new Error(
+          `Sync failed (${res.status}): ${json?.error || res.statusText || "Failed to sync month"}`
+        );
       }
 
       const nowLabel = new Date().toLocaleTimeString("en-IN", {
@@ -385,7 +468,9 @@ export function RetentionCreditsTab({
 
       await loadData(syncMonth, { silent: true });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Sync failed");
+      const msg = err instanceof Error ? err.message : "Sync failed";
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setSyncing(false);
     }
@@ -397,6 +482,7 @@ export function RetentionCreditsTab({
     successMsg: string
   ): Promise<boolean> => {
     setSavingEmpId(employeeId);
+    setActionError(null);
     try {
       const res = await fetch(
         `/api/payroll/retention-credits/${employeeId}?month=${encodeURIComponent(syncMonth)}`,
@@ -407,9 +493,11 @@ export function RetentionCreditsTab({
           body: JSON.stringify(payload),
         }
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(json?.error || "Update failed");
+        throw new Error(
+          `Update failed (${res.status}): ${json?.error || res.statusText || "Request failed"}`
+        );
       }
 
       if (json?.overview && Array.isArray(json.overview.employees)) {
@@ -444,7 +532,9 @@ export function RetentionCreditsTab({
       toast.success(successMsg);
       return true;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Update failed");
+      const msg = err instanceof Error ? err.message : "Update failed";
+      setActionError(msg);
+      toast.error(msg);
       return false;
     } finally {
       setSavingEmpId(null);
@@ -546,12 +636,45 @@ export function RetentionCreditsTab({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [employees]);
 
+  const syncFiltersToUrl = React.useCallback((nextStatus: string, nextDept: string) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (nextStatus && nextStatus !== "ALL") {
+      url.searchParams.set("retention_status", nextStatus);
+    } else {
+      url.searchParams.delete("retention_status");
+    }
+    if (nextDept && nextDept !== "ALL") {
+      url.searchParams.set("retention_dept", nextDept);
+    } else {
+      url.searchParams.delete("retention_dept");
+    }
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, []);
+
+  const handleStatusFilterChange = (nextStatus: string) => {
+    setStatusFilter(nextStatus);
+    syncFiltersToUrl(nextStatus, departmentFilter);
+  };
+
+  const handleDepartmentFilterChange = (nextDept: string) => {
+    setDepartmentFilter(nextDept);
+    syncFiltersToUrl(statusFilter, nextDept);
+  };
+
   const filteredEmployees = React.useMemo(() => {
     return employees.filter((emp) => {
-      if (statusFilter !== "ALL" && emp.lifecycleStatus !== statusFilter) {
+      if (statusFilter === "KT_PENDING") {
+        if (emp.account.kt_completed) return false;
+      } else if (statusFilter === "KT_COMPLETED") {
+        if (!emp.account.kt_completed) return false;
+      } else if (statusFilter !== "ALL" && emp.lifecycleStatus !== statusFilter) {
         return false;
       }
-      if (departmentFilter !== "ALL" && (emp.department ?? "") !== departmentFilter) {
+      if (
+        departmentFilter !== "ALL" &&
+        (emp.department ?? "").trim().toLowerCase() !== departmentFilter.trim().toLowerCase()
+      ) {
         return false;
       }
       return true;
@@ -901,6 +1024,13 @@ export function RetentionCreditsTab({
             type="button"
             onClick={handleSyncMonth}
             disabled={syncing}
+            title={
+              syncing
+                ? "Sync in progress..."
+                : monthStatus && monthStatus.approvedCount === 0
+                ? `No approved payroll run for ${syncMonth} yet — syncing will report skipped employees`
+                : `Sync approved payroll runs for ${syncMonth}`
+            }
             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-lime-400 px-3 py-1.5 text-xs font-medium text-white dark:text-zinc-950 hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={cn("h-3.5 w-3.5", syncing && "animate-spin")} />
@@ -914,10 +1044,12 @@ export function RetentionCreditsTab({
             <select
               aria-label="Filter by status"
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs"
+              onChange={(e) => handleStatusFilterChange(e.target.value)}
+              className="cursor-pointer rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs text-zinc-900 dark:text-zinc-100"
             >
               <option value="ALL">All statuses</option>
+              <option value="KT_PENDING">KT Pending</option>
+              <option value="KT_COMPLETED">KT Done</option>
               <option value="ACCRUING">Accruing</option>
               <option value="ELIGIBLE">Eligible</option>
               <option value="APPROVED_FOR_RELEASE">Ready for Payout</option>
@@ -928,8 +1060,8 @@ export function RetentionCreditsTab({
             <select
               aria-label="Filter by department"
               value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              className="rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs"
+              onChange={(e) => handleDepartmentFilterChange(e.target.value)}
+              className="cursor-pointer rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs text-zinc-900 dark:text-zinc-100"
             >
               <option value="ALL">All departments</option>
               {departments.map((dept) => (
@@ -938,6 +1070,20 @@ export function RetentionCreditsTab({
                 </option>
               ))}
             </select>
+
+            {(statusFilter !== "ALL" || departmentFilter !== "ALL") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("ALL");
+                  setDepartmentFilter("ALL");
+                  syncFiltersToUrl("ALL", "ALL");
+                }}
+                className="rounded-md px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                Clear filters
+              </button>
+            )}
           </div>
 
           <button
@@ -950,6 +1096,26 @@ export function RetentionCreditsTab({
           </button>
         </div>
       </div>
+
+      {/* Action Error Banner */}
+      {actionError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-800 dark:text-rose-200"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <span>{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-[11px] font-medium hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Structured Sync Report Banner */}
       {lastSyncResult && (
@@ -1118,6 +1284,7 @@ export function RetentionCreditsTab({
                           ariaLabel={`Notice start date for ${emp.fullName}`}
                           valueIso={emp.account.notice_start_date}
                           disabled={isSaving || emp.lifecycleStatus === "PAID"}
+                          saving={isSaving}
                           onCommitIso={(nextIso) =>
                             patchEmployeeAccount(
                               emp.employeeId,
@@ -1137,6 +1304,13 @@ export function RetentionCreditsTab({
                         <button
                           type="button"
                           disabled={isSaving || emp.lifecycleStatus === "PAID"}
+                          title={
+                            emp.lifecycleStatus === "PAID"
+                              ? "Locked: retention payout has already been released"
+                              : emp.account.kt_completed
+                              ? "Click to revert Knowledge Transfer (KT) status"
+                              : "Click to confirm Knowledge Transfer (KT) sign-off"
+                          }
                           onClick={() =>
                             setConfirmModal({
                               kind: "kt",
@@ -1167,6 +1341,7 @@ export function RetentionCreditsTab({
                           ariaLabel={`Relieving date for ${emp.fullName}`}
                           valueIso={emp.account.relieving_date}
                           disabled={isSaving || emp.lifecycleStatus === "PAID"}
+                          saving={isSaving}
                           onCommitIso={(nextIso) =>
                             patchEmployeeAccount(
                               emp.employeeId,
@@ -1213,6 +1388,7 @@ export function RetentionCreditsTab({
                                 <button
                                   type="button"
                                   disabled={isSaving}
+                                  title="Record a manual retention credit adjustment (reason required)"
                                   onClick={() =>
                                     setConfirmModal({
                                       kind: "adjust",
@@ -1227,7 +1403,12 @@ export function RetentionCreditsTab({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={isSaving}
+                                  disabled={isSaving || emp.heldBalance <= 0}
+                                  title={
+                                    emp.heldBalance <= 0
+                                      ? "Disabled: ₹0 held balance to forfeit"
+                                      : "Forfeit held retention credits (reason required)"
+                                  }
                                   onClick={() =>
                                     setConfirmModal({
                                       kind: "forfeit",
@@ -1235,7 +1416,7 @@ export function RetentionCreditsTab({
                                       reason: "",
                                     })
                                   }
-                                  className="rounded-md border border-rose-500/30 px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-500/10"
+                                  className="rounded-md border border-rose-500/30 px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-500/10 disabled:opacity-40 disabled:cursor-not-allowed"
                                 >
                                   Forfeit
                                 </button>

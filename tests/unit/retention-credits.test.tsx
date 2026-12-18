@@ -655,6 +655,7 @@ describe("RetentionCreditsTab UI", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    window.history.replaceState(null, "", "/payroll?tab=retention_credits&month=2026-11");
   });
 
   afterEach(() => {
@@ -1100,5 +1101,160 @@ describe("RetentionCreditsTab UI", () => {
       expect(screen.getByRole("button", { name: /KT Done/i })).toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: /Pending KT/i })).not.toBeInTheDocument();
+  });
+
+  it("updates filter dropdowns (KT Pending, Digital Marketing), syncs URL, shows inline date Save/validation, and renders error banner on non-2xx API responses", async () => {
+    const makeEmp = (id: string, fullName: string, department: string, ktCompleted: boolean, heldBalance: number) => ({
+      employeeId: id,
+      fullName,
+      designation: "Specialist",
+      department,
+      totalAccrued: heldBalance,
+      heldBalance,
+      releasedAmount: 0,
+      forfeitedAmount: 0,
+      latestMonthlyCredit: heldBalance,
+      latestPayrollMonth: heldBalance > 0 ? "2026-11" : null,
+      monthsCount: heldBalance > 0 ? 1 : 0,
+      lifecycleStatus: "ACCRUING",
+      releaseCheck: { allowed: false, reasons: ["KT incomplete"], noticeEndDate: null },
+      account: {
+        id: `acc-${id}`,
+        organization_id: "org-1",
+        employee_id: id,
+        notice_period_months: 2,
+        notice_start_date: null,
+        notice_end_date: null,
+        relieving_date: null,
+        kt_completed: ktCompleted,
+        kt_notes: null,
+        kt_verified_by: null,
+        kt_verified_at: null,
+        status: "ACCRUING",
+        approved_for_release_by: null,
+        approved_for_release_at: null,
+        payout_reference: null,
+        payout_released_by: null,
+        payout_released_at: null,
+        forfeited_by: null,
+        forfeited_at: null,
+      },
+      ledger: [],
+    });
+
+    const emp1 = makeEmp("emp-1", "Aadhithya Raavanan", "Digital Marketing", false, 0);
+    const emp2 = makeEmp("emp-2", "Mahesh waran", "Engineering", true, 1800);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/sync")) {
+        return new Response(JSON.stringify({ error: "Database error on employee_retention_ledger" }), {
+          status: 500,
+          statusText: "Internal Server Error",
+        });
+      }
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body || "{}"));
+        const updated = {
+          ...emp1,
+          account: {
+            ...emp1.account,
+            notice_start_date: body.notice_start_date,
+            notice_end_date: "2027-01-15",
+          },
+        };
+        return new Response(
+          JSON.stringify({
+            success: true,
+            account: updated.account,
+            overview: {
+              isAdmin: true,
+              isIntern: false,
+              employees: [updated, emp2],
+              summary: {
+                accruedThisMonth: 1800,
+                onHoldTotal: 1800,
+                forfeitedTotal: 0,
+                totalAccruedOrg: 1800,
+                eligibleEmployeesCount: 2,
+                readyForPayoutCount: 0,
+                readyForPayoutEmployees: [],
+              },
+              monthStatus: { monthKey: "2026-11", approvedCount: 1, totalEligible: 2, unapprovedCount: 1 },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          isAdmin: true,
+          isIntern: false,
+          employees: [emp1, emp2],
+          summary: {
+            accruedThisMonth: 1800,
+            onHoldTotal: 1800,
+            forfeitedTotal: 0,
+            totalAccruedOrg: 1800,
+            eligibleEmployeesCount: 2,
+            readyForPayoutCount: 0,
+            readyForPayoutEmployees: [],
+          },
+          monthStatus: { monthKey: "2026-11", approvedCount: 1, totalEligible: 2, unapprovedCount: 1 },
+        }),
+        { status: 200 }
+      );
+    }) as any;
+
+    render(
+      <RetentionCreditsTab
+        organizationId="org-1"
+        userRole="admin"
+        selectedMonthKey="2026-11"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Aadhithya Raavanan")).toBeInTheDocument();
+      expect(screen.getByText("Mahesh waran")).toBeInTheDocument();
+    });
+
+    // 1. Filter by KT Pending and Digital Marketing
+    const statusSelect = screen.getByLabelText("Filter by status");
+    const deptSelect = screen.getByLabelText("Filter by department");
+
+    fireEvent.change(statusSelect, { target: { value: "KT_PENDING" } });
+    expect(statusSelect).toHaveValue("KT_PENDING");
+    expect(screen.getByText("Aadhithya Raavanan")).toBeInTheDocument();
+    expect(screen.queryByText("Mahesh waran")).not.toBeInTheDocument();
+
+    fireEvent.change(deptSelect, { target: { value: "Digital Marketing" } });
+    expect(deptSelect).toHaveValue("Digital Marketing");
+    expect(window.location.search).toContain("retention_status=KT_PENDING");
+    expect(window.location.search).toContain("retention_dept=Digital+Marketing");
+
+    // 2. Forfeit button disabled tooltip for ₹0 held balance
+    const forfeitBtn = screen.getByRole("button", { name: /^Forfeit$/i });
+    expect(forfeitBtn).toBeDisabled();
+    expect(forfeitBtn).toHaveAttribute("title", "Disabled: ₹0 held balance to forfeit");
+
+    // 3. Inline dd/mm/yyyy validation & Save button persistence
+    const noticeInput = screen.getByLabelText("Notice start date for Aadhithya Raavanan");
+    fireEvent.change(noticeInput, { target: { value: "99/99/2026" } });
+    fireEvent.blur(noticeInput);
+    expect(screen.getByText(/Use dd\/mm\/yyyy/i)).toBeInTheDocument();
+
+    fireEvent.change(noticeInput, { target: { value: "15/11/2026" } });
+    const saveBtn = screen.getByRole("button", { name: /^Save$/i });
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/Notice End: 15\/01\/2027/)).toBeInTheDocument();
+    });
+
+    // 4. Non-2xx Sync Month surfaces visible error banner
+    fireEvent.click(screen.getByRole("button", { name: /Sync Month/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Sync failed \(500\): Database error/i);
+    });
   });
 });
