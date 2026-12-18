@@ -709,18 +709,30 @@ describe("Retention Credits engine, service & RBAC", () => {
     expect(selfById.employees[0].heldBalance).toBe(1800);
     expect(selfById.employees[0].ledger).toHaveLength(1);
 
-    // Email fallback when auth.uid differs from employees.id
+    // Email fallback when auth.uid differs from employees.id (case-insensitive + whitespace trimmed)
     const selfByEmail = await getRetentionCreditsOverview({
       db: supabase as any,
       organizationId: "org-1",
       callerUserId: "auth-uuid-different",
-      callerEmail: "mahesh@zenxea.com",
+      callerEmail: "  Mahesh@Zenxea.com  ",
       callerRole: "employee",
       monthKey: "2026-11",
     });
     expect(selfByEmail.isIntern).toBe(false);
     expect(selfByEmail.employees[0].employeeId).toBe("emp-mahesh");
     expect(selfByEmail.employees[0].heldBalance).toBe(1800);
+
+    // Missing employee returns lookupError instead of silently claiming isIntern: true
+    const missingEmp = await getRetentionCreditsOverview({
+      db: supabase as any,
+      organizationId: "org-1",
+      callerUserId: "unknown-id",
+      callerEmail: "nobody@zenxea.com",
+      callerRole: "employee",
+      monthKey: "2026-11",
+    });
+    expect(missingEmp.isIntern).toBe(false);
+    expect(missingEmp.lookupError).toMatch(/not found/i);
 
     // Intern remains excluded
     const internOverview = await getRetentionCreditsOverview({
@@ -1342,5 +1354,124 @@ describe("RetentionCreditsTab UI", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(/Sync failed \(500\): Database error/i);
     });
+  });
+
+  it("resolves employee tab visibility, renders ₹0 empty-state for eligible non-interns, and hides for interns", async () => {
+    const onVisEligible = vi.fn();
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            isAdmin: false,
+            isIntern: false,
+            employees: [
+              {
+                employeeId: "emp-mahesh",
+                fullName: "Mahesh waran",
+                designation: "Developer",
+                department: "Engineering",
+                totalAccrued: 0,
+                heldBalance: 0,
+                releasedAmount: 0,
+                forfeitedAmount: 0,
+                latestMonthlyCredit: 0,
+                latestPayrollMonth: null,
+                monthsCount: 0,
+                lifecycleStatus: "ACCRUING",
+                releaseCheck: { allowed: false, reasons: ["No held balance"], noticeEndDate: null },
+                account: {
+                  id: "acc-1",
+                  organization_id: "org-1",
+                  employee_id: "emp-mahesh",
+                  notice_period_months: 2,
+                  notice_start_date: null,
+                  notice_end_date: null,
+                  relieving_date: null,
+                  kt_completed: false,
+                  kt_notes: null,
+                  kt_verified_by: null,
+                  kt_verified_at: null,
+                  status: "ACCRUING",
+                  approved_for_release_by: null,
+                  approved_for_release_at: null,
+                  payout_reference: null,
+                  payout_released_by: null,
+                  payout_released_at: null,
+                  forfeited_by: null,
+                  forfeited_at: null,
+                },
+                ledger: [],
+              },
+            ],
+            summary: {
+              accruedThisMonth: 0,
+              onHoldTotal: 0,
+              forfeitedTotal: 0,
+              totalAccruedOrg: 0,
+              eligibleEmployeesCount: 1,
+              readyForPayoutCount: 0,
+              readyForPayoutEmployees: [],
+            },
+          }),
+          { status: 200 }
+        )
+    ) as any;
+
+    render(
+      <RetentionCreditsTab
+        organizationId="org-1"
+        userRole="employee"
+        selectedMonthKey="2026-11"
+        onVisibilityResolved={onVisEligible}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("My Retention Credits")).toBeInTheDocument();
+    });
+    expect(onVisEligible).toHaveBeenCalledWith(true);
+    expect(
+      screen.getByText(/No retention credit ledger entries recorded yet/i)
+    ).toBeInTheDocument();
+
+    cleanup();
+
+    const onVisIntern = vi.fn();
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            isAdmin: false,
+            isIntern: true,
+            employees: [],
+            summary: {
+              accruedThisMonth: 0,
+              onHoldTotal: 0,
+              forfeitedTotal: 0,
+              totalAccruedOrg: 0,
+              eligibleEmployeesCount: 0,
+              readyForPayoutCount: 0,
+              readyForPayoutEmployees: [],
+            },
+          }),
+          { status: 200 }
+        )
+    ) as any;
+
+    render(
+      <RetentionCreditsTab
+        organizationId="org-1"
+        userRole="employee"
+        selectedMonthKey="2026-11"
+        onVisibilityResolved={onVisIntern}
+      />
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Retention credits are not applicable for intern accounts/i)
+      ).toBeInTheDocument();
+    });
+    expect(onVisIntern).toHaveBeenCalledWith(false);
   });
 });

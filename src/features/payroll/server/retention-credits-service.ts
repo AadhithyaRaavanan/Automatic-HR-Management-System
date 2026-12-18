@@ -93,6 +93,7 @@ export async function getRetentionCreditsOverview(params: {
 }): Promise<{
   isAdmin: boolean;
   isIntern: boolean;
+  lookupError?: string;
   employees: RetentionEmployeeSummary[];
   summary: {
     accruedThisMonth: number;
@@ -135,8 +136,35 @@ export async function getRetentionCreditsOverview(params: {
 
   if (!isAdmin) {
     const selfEmp = rawEmployees.find((e: any) => e.id === callerUserId) || rawEmployees[0];
+    if (!selfEmp) {
+      console.warn("[retention-credits] Employee profile not found for self-service lookup", {
+        organizationId,
+        callerUserId,
+        callerEmail,
+      });
+      return {
+        isAdmin: false,
+        isIntern: false,
+        lookupError: "Employee profile not found in organization.",
+        employees: [],
+        summary: {
+          accruedThisMonth: 0,
+          onHoldTotal: 0,
+          forfeitedTotal: 0,
+          totalAccruedOrg: 0,
+          eligibleEmployeesCount: 0,
+          readyForPayoutCount: 0,
+          readyForPayoutEmployees: [],
+        },
+        monthStatus: {
+          monthKey: activeMonth,
+          approvedCount: 0,
+          totalEligible: 0,
+          unapprovedCount: 0,
+        },
+      };
+    }
     if (
-      !selfEmp ||
       isInternForRetentionCredits(selfEmp) ||
       isTestAccountForRetentionCredits(selfEmp)
     ) {

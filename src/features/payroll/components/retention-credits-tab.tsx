@@ -35,6 +35,7 @@ interface RetentionCreditsTabProps {
   organizationId: string | null;
   userRole: string;
   selectedMonthKey: string;
+  sessionLoaded?: boolean;
   onVisibilityResolved?: (visible: boolean) => void;
 }
 
@@ -322,6 +323,7 @@ export function RetentionCreditsTab({
   organizationId,
   userRole,
   selectedMonthKey,
+  sessionLoaded = true,
   onVisibilityResolved,
 }: RetentionCreditsTabProps) {
   const [loading, setLoading] = React.useState(true);
@@ -398,6 +400,11 @@ export function RetentionCreditsTab({
             readyForPayoutEmployees: [],
           }
         );
+        if (json.lookupError) {
+          setLoadError(String(json.lookupError));
+          onVisibilityResolved?.(false);
+          return;
+        }
         setMonthStatus(json.monthStatus ?? null);
         onVisibilityResolved?.(!json.isIntern);
       } catch (err) {
@@ -412,8 +419,9 @@ export function RetentionCreditsTab({
   );
 
   React.useEffect(() => {
+    if (!sessionLoaded) return;
     void loadData(syncMonth);
-  }, [loadData, organizationId, syncMonth]);
+  }, [loadData, organizationId, sessionLoaded, syncMonth]);
 
   const handleSyncMonth = async () => {
     if (!/^\d{4}-\d{2}$/.test(syncMonth)) {
@@ -843,7 +851,8 @@ export function RetentionCreditsTab({
             </h3>
             {!self || self.ledger.length === 0 ? (
               <div className="rounded-lg border border-dashed border-zinc-200 dark:border-zinc-800 p-4 text-xs text-zinc-500">
-                No retention credit ledger entries recorded yet.
+                No retention credit ledger entries recorded yet. Credits (10% of approved monthly
+                payable salary after LOP) appear here once payroll is approved and synced.
               </div>
             ) : (
               <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">

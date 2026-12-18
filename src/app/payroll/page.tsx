@@ -555,13 +555,19 @@ function PayrollWorkspace() {
         </div>
 
         <div
-          className={activeTab === "retention_credits" && (userRole === "admin" || retentionTabVisible) ? "block" : "hidden"}
+          className={
+            activeTab === "retention_credits" &&
+            (userRole === "admin" || retentionTabVisible || !retentionEligibilityChecked)
+              ? "block"
+              : "hidden"
+          }
           aria-hidden={activeTab !== "retention_credits"}
         >
           <RetentionCreditsTab
             organizationId={organizationId}
             userRole={userRole}
             selectedMonthKey={selectedMonthKey}
+            sessionLoaded={isLoaded}
             onVisibilityResolved={(visible) => {
               setRetentionEligibilityChecked(true);
               setRetentionTabVisible(userRole === "admin" || visible);
