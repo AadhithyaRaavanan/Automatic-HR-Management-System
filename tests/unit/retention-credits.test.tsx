@@ -473,6 +473,20 @@ describe("Retention Credits engine, service & RBAC", () => {
     const balances = computeRetentionBalanceFromLedger(supabase.db.employee_retention_ledger as any);
     expect(balances.heldBalance).toBe(2000);
     expect(balances.grossAccrued).toBe(2000);
+    expect(supabase.db.employee_retention_accounts).toHaveLength(1);
+
+    const overviewAfterSync = await getRetentionCreditsOverview({
+      db: supabase as any,
+      organizationId: "org-1",
+      callerUserId: "admin-1",
+      callerRole: "admin",
+      monthKey: "2026-11",
+    });
+    expect(overviewAfterSync.summary.accruedThisMonth).toBe(2000);
+    expect(overviewAfterSync.monthStatus.approvedCount).toBe(1);
+    const maheshRow = overviewAfterSync.employees.find((e) => e.employeeId === "emp-1");
+    expect(maheshRow?.heldBalance).toBe(2000);
+    expect(maheshRow?.ledger).toHaveLength(3);
   });
 
   it("blocks payout release until KT + 2-month notice + relieving date + valid UTR are satisfied, and enforces balance === ledger sum", async () => {

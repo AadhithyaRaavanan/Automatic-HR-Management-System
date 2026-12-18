@@ -474,7 +474,13 @@ export function RetentionCreditsTab({
         );
       }
 
-      await loadData(syncMonth, { silent: true });
+      if (json?.overview && Array.isArray(json.overview.employees)) {
+        setEmployees(json.overview.employees);
+        if (json.overview.summary) setSummary(json.overview.summary);
+        if (json.overview.monthStatus !== undefined) setMonthStatus(json.overview.monthStatus);
+      } else {
+        await loadData(syncMonth, { silent: true });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Sync failed";
       setActionError(msg);

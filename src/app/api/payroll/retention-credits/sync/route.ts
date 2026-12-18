@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveTenantCaller } from "@/features/auth/tenant-context";
 import { getAdminClient } from "@/lib/supabase/admin";
-import { syncRetentionCreditsForMonth } from "@/features/payroll/server/retention-credits-service";
+import {
+  getRetentionCreditsOverview,
+  syncRetentionCreditsForMonth,
+} from "@/features/payroll/server/retention-credits-service";
 
 export const dynamic = "force-dynamic";
 
@@ -31,10 +34,27 @@ export async function POST(request: NextRequest) {
       actorId: auth.context.userId,
     });
 
-    return NextResponse.json({
-      success: true,
-      ...result,
+    const overview = await getRetentionCreditsOverview({
+      db,
+      organizationId: auth.context.organizationId,
+      callerUserId: auth.context.userId,
+      callerEmail: auth.context.email,
+      callerRole: auth.context.role,
+      monthKey: payrollMonth,
     });
+
+    return NextResponse.json(
+      {
+        success: true,
+        ...result,
+        overview,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+      }
+    );
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to sync retention credits." },

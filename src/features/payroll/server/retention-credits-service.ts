@@ -485,6 +485,12 @@ export async function syncRetentionCreditsForMonth(params: {
   }> = [];
 
   const ledgerToInsert: RetentionLedgerEntry[] = [];
+  const accountsToEnsure: Array<{
+    organization_id: string;
+    employee_id: string;
+    notice_period_months: number;
+    status: string;
+  }> = [];
   let excludedInternsCount = 0;
   let excludedTestAccountsCount = 0;
   let newlyAccruedCount = 0;
@@ -537,7 +543,12 @@ export async function syncRetentionCreditsForMonth(params: {
     const policyVersion = String(run.policy_version || "2026.3.0");
     const empExisting = existingByEmp.get(emp.id) || [];
     const alreadyHasAccrualForVersion = empExisting.some(
-      (e) => e.run_version === runVersion && e.entry_type === "ACCRUAL"
+      (e) =>
+        e.organization_id === organizationId &&
+        e.employee_id === emp.id &&
+        e.payroll_month === payrollMonth &&
+        e.run_version === runVersion &&
+        e.entry_type === "ACCRUAL"
     );
 
     if (!alreadyHasAccrualForVersion) {
@@ -583,6 +594,13 @@ export async function syncRetentionCreditsForMonth(params: {
       newlyAccruedCount += 1;
     }
 
+    accountsToEnsure.push({
+      organization_id: organizationId,
+      employee_id: emp.id,
+      notice_period_months: 2,
+      status: "ACCRUING",
+    });
+
     synced.push({
       employeeId: emp.id,
       fullName: emp.full_name,
@@ -603,6 +621,17 @@ export async function syncRetentionCreditsForMonth(params: {
     if (upsertErr) {
       throw new Error(upsertErr.message || "Failed to append retention ledger entries.");
     }
+  }
+
+  if (accountsToEnsure.length > 0) {
+    try {
+      await db
+        .from("employee_retention_accounts")
+        .upsert(accountsToEnsure, {
+          onConflict: "organization_id,employee_id",
+          ignoreDuplicates: true,
+        });
+    } catch {}
   }
 
   return {
