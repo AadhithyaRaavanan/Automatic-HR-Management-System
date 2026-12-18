@@ -87,6 +87,7 @@ export async function getRetentionCreditsOverview(params: {
   db: any;
   organizationId: string;
   callerUserId: string;
+  callerEmail?: string | null;
   callerRole: string;
   monthKey?: string | null;
 }): Promise<{
@@ -109,16 +110,28 @@ export async function getRetentionCreditsOverview(params: {
     unapprovedCount: number;
   };
 }> {
-  const { db, organizationId, callerUserId, callerRole } = params;
+  const { db, organizationId, callerUserId, callerEmail, callerRole } = params;
   const isAdmin = String(callerRole || "").toLowerCase() === "admin";
-  const targetOnlyId = isAdmin ? null : callerUserId;
+  let targetOnlyId: string | null = isAdmin ? null : callerUserId;
   const todayIso = getTodayIsoInTimezone("Asia/Kolkata");
   const activeMonth =
     params.monthKey && MONTH_REGEX.test(params.monthKey)
       ? params.monthKey
       : todayIso.slice(0, 7);
 
-  const rawEmployees = await loadOrgEmployeesForRetention(db, organizationId, targetOnlyId);
+  let rawEmployees = await loadOrgEmployeesForRetention(db, organizationId, targetOnlyId);
+
+  if (!isAdmin && rawEmployees.length === 0 && callerEmail) {
+    const allOrgEmployees = await loadOrgEmployeesForRetention(db, organizationId, null);
+    const normalizedEmail = callerEmail.trim().toLowerCase();
+    const matchedByEmail = allOrgEmployees.find(
+      (e: any) => String(e.email || "").trim().toLowerCase() === normalizedEmail
+    );
+    if (matchedByEmail) {
+      rawEmployees = [matchedByEmail];
+      targetOnlyId = matchedByEmail.id;
+    }
+  }
 
   if (!isAdmin) {
     const selfEmp = rawEmployees.find((e: any) => e.id === callerUserId) || rawEmployees[0];

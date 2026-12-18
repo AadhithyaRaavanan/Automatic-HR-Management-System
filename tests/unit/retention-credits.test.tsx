@@ -648,6 +648,92 @@ describe("Retention Credits engine, service & RBAC", () => {
     );
     expect(patchRes.status).toBe(403);
   });
+
+  it("allows non-intern employee to read their own balance & ledger (including email fallback) while hiding for interns", async () => {
+    const supabase = createInMemorySupabase({
+      employees: [
+        {
+          id: "emp-mahesh",
+          organization_id: "org-1",
+          full_name: "Mahesh waran",
+          email: "mahesh@zenxea.com",
+          designation: "Developer",
+          department: "Engineering",
+          employment_category: "full_time",
+          status: "active",
+        },
+        {
+          id: "emp-riya",
+          organization_id: "org-1",
+          full_name: "Riya",
+          email: "riya@zenxea.com",
+          designation: "Tech Intern",
+          department: "Engineering",
+          employment_category: "intern",
+          status: "active",
+        },
+      ],
+      payroll_runs: [],
+      employee_retention_ledger: [
+        {
+          id: "led-m1",
+          organization_id: "org-1",
+          employee_id: "emp-mahesh",
+          payroll_month: "2026-11",
+          payroll_run_id: "run-1",
+          run_version: 1,
+          entry_type: "ACCRUAL",
+          basis_amount: 18000,
+          rate: 10,
+          amount: 1800,
+          policy_version: "2026.3.0",
+          reason: "Approved payroll accrual",
+          actor_id: "admin-1",
+          created_at: "2026-11-30T10:00:00Z",
+        },
+      ],
+    });
+
+    // Direct ID match
+    const selfById = await getRetentionCreditsOverview({
+      db: supabase as any,
+      organizationId: "org-1",
+      callerUserId: "emp-mahesh",
+      callerEmail: "mahesh@zenxea.com",
+      callerRole: "employee",
+      monthKey: "2026-11",
+    });
+    expect(selfById.isAdmin).toBe(false);
+    expect(selfById.isIntern).toBe(false);
+    expect(selfById.employees).toHaveLength(1);
+    expect(selfById.employees[0].heldBalance).toBe(1800);
+    expect(selfById.employees[0].ledger).toHaveLength(1);
+
+    // Email fallback when auth.uid differs from employees.id
+    const selfByEmail = await getRetentionCreditsOverview({
+      db: supabase as any,
+      organizationId: "org-1",
+      callerUserId: "auth-uuid-different",
+      callerEmail: "mahesh@zenxea.com",
+      callerRole: "employee",
+      monthKey: "2026-11",
+    });
+    expect(selfByEmail.isIntern).toBe(false);
+    expect(selfByEmail.employees[0].employeeId).toBe("emp-mahesh");
+    expect(selfByEmail.employees[0].heldBalance).toBe(1800);
+
+    // Intern remains excluded
+    const internOverview = await getRetentionCreditsOverview({
+      db: supabase as any,
+      organizationId: "org-1",
+      callerUserId: "emp-riya",
+      callerEmail: "riya@zenxea.com",
+      callerRole: "employee",
+      monthKey: "2026-11",
+    });
+    expect(internOverview.isIntern).toBe(true);
+    expect(internOverview.employees).toHaveLength(0);
+  });
 });
 
 describe("RetentionCreditsTab UI", () => {

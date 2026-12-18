@@ -20,6 +20,7 @@ export async function GET(request: NextRequest) {
       db,
       organizationId: auth.context.organizationId,
       callerUserId: auth.context.userId,
+      callerEmail: auth.context.email,
       callerRole: auth.context.role,
       monthKey,
     });
