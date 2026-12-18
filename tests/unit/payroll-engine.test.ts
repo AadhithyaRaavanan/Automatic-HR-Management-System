@@ -530,7 +530,51 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       employee: { ...BASE_EMP, employment_category: "full_time", designation: "Developer" },
       salaryProfile: BASE_PROFILE,
       attendanceDays,
-      leaveRequests: [],
+      leaveRequests: [
+        // Future post-cutoff LOP leave must not leak into open-period LOP
+        {
+          id: "lr-future-lop",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-22",
+          end_date: "2026-12-22",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        // Cancelled/rejected leave must not affect LOP
+        {
+          id: "lr-cancelled",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-10",
+          end_date: "2026-12-10",
+          day_part: "full",
+          total_days: 1,
+          status: "cancelled",
+        },
+        // Duplicate LOP leave rows on already-absent 2026-12-09 must deduplicate to 1d total
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+      ],
       leaveBalances: [],
       holidays: [],
       policy: kpiPolicy,
@@ -555,7 +599,51 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       employee: { ...BASE_EMP, employment_category: "full_time", designation: "Tech Intern" },
       salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
       attendanceDays,
-      leaveRequests: [],
+      leaveRequests: [
+        // Future post-cutoff LOP leave must not leak into open-period LOP
+        {
+          id: "lr-future-lop",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-22",
+          end_date: "2026-12-22",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        // Cancelled/rejected leave must not affect LOP
+        {
+          id: "lr-cancelled",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-10",
+          end_date: "2026-12-10",
+          day_part: "full",
+          total_days: 1,
+          status: "cancelled",
+        },
+        // Duplicate LOP leave rows on already-absent 2026-12-09 must deduplicate to 1d total
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+      ],
       leaveBalances: [],
       holidays: [],
       policy: kpiPolicy,
@@ -582,7 +670,51 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       employee: { ...BASE_EMP, employment_category: "intern", designation: "Tech Intern" },
       salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
       attendanceDays,
-      leaveRequests: [],
+      leaveRequests: [
+        // Future post-cutoff LOP leave must not leak into open-period LOP
+        {
+          id: "lr-future-lop",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-22",
+          end_date: "2026-12-22",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        // Cancelled/rejected leave must not affect LOP
+        {
+          id: "lr-cancelled",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-10",
+          end_date: "2026-12-10",
+          day_part: "full",
+          total_days: 1,
+          status: "cancelled",
+        },
+        // Duplicate LOP leave rows on already-absent 2026-12-09 must deduplicate to 1d total
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+      ],
       leaveBalances: [],
       holidays: [],
       policy: kpiPolicy,
@@ -638,7 +770,51 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       employee: midJoinEmp,
       salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
       attendanceDays,
-      leaveRequests: [],
+      leaveRequests: [
+        // Future post-cutoff LOP leave must not leak into open-period LOP
+        {
+          id: "lr-future-lop",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-22",
+          end_date: "2026-12-22",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        // Cancelled/rejected leave must not affect LOP
+        {
+          id: "lr-cancelled",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-10",
+          end_date: "2026-12-10",
+          day_part: "full",
+          total_days: 1,
+          status: "cancelled",
+        },
+        // Duplicate LOP leave rows on already-absent 2026-12-09 must deduplicate to 1d total
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+      ],
       leaveBalances: [],
       holidays: [],
       policy: {
@@ -684,7 +860,51 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       employee: midJoinEmp,
       salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
       attendanceDays,
-      leaveRequests: [],
+      leaveRequests: [
+        // Future post-cutoff LOP leave must not leak into open-period LOP
+        {
+          id: "lr-future-lop",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-22",
+          end_date: "2026-12-22",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        // Cancelled/rejected leave must not affect LOP
+        {
+          id: "lr-cancelled",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-10",
+          end_date: "2026-12-10",
+          day_part: "full",
+          total_days: 1,
+          status: "cancelled",
+        },
+        // Duplicate LOP leave rows on already-absent 2026-12-09 must deduplicate to 1d total
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+      ],
       leaveBalances: [],
       holidays: [],
       policy: {
@@ -739,5 +959,107 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     if (!upsertBlocked.ok) {
       expect(upsertBlocked.code).toBe("SNAPSHOT_IMMUTABLE");
     }
+  });
+
+  it("does not count an active check-in day on asOfDate as an extra Unpaid LOP day (14 present, 1 absent 2026-12-09, 1 active check-in => 1d LOP)", () => {
+    const presentDates = [
+      "2026-12-01",
+      "2026-12-02",
+      "2026-12-03",
+      "2026-12-04",
+      "2026-12-05",
+      "2026-12-07",
+      "2026-12-08",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-12",
+      "2026-12-14",
+      "2026-12-15",
+      "2026-12-16",
+      "2026-12-17",
+    ];
+    const attendanceDays: PayrollAttendanceDayInput[] = [
+      ...makePresentAttendance(presentDates),
+      { id: "att-abs", work_date: "2026-12-09", status: "absent", total_minutes: 0 },
+      {
+        id: "att-today",
+        work_date: "2026-12-18",
+        status: "checked_in",
+        total_minutes: 120,
+        has_open_session: true,
+      },
+    ];
+
+    const res = calculateEmployeePayroll({
+      monthKey: "2026-12",
+      employee: {
+        ...BASE_EMP,
+        full_name: "Riya",
+        employment_category: "intern",
+        designation: "Tech Intern",
+        joined_on: "2026-11-01",
+      },
+      salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
+      attendanceDays,
+      leaveRequests: [
+        // Future post-cutoff LOP leave must not leak into open-period LOP
+        {
+          id: "lr-future-lop",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-22",
+          end_date: "2026-12-22",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        // Cancelled/rejected leave must not affect LOP
+        {
+          id: "lr-cancelled",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-10",
+          end_date: "2026-12-10",
+          day_part: "full",
+          total_days: 1,
+          status: "cancelled",
+        },
+        // Duplicate LOP leave rows on already-absent 2026-12-09 must deduplicate to 1d total
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+        {
+          id: "lr-dup-abs",
+          leave_type_code: "LOP",
+          is_paid: false,
+          start_date: "2026-12-09",
+          end_date: "2026-12-09",
+          day_part: "full",
+          total_days: 1,
+          status: "approved",
+        },
+      ],
+      leaveBalances: [],
+      holidays: [],
+      asOfDate: "2026-12-18",
+    });
+
+    expect(res.actualWorkedDays).toBe(14);
+    expect(res.unpaidDays).toBe(1);
+    expect(res.unresolvedDays).toBe(1);
+    expect(res.lopAmount).toBe(185); // 5000 / 27 = 185.19 -> 185
+    expect(
+      res.dailyReconciliations.filter((d) => d.unpaidFraction > 0).map((d) => d.date)
+    ).toEqual(["2026-12-09"]);
+    expect(
+      res.exceptions.some((e) => e.code === "MISSING_ATTENDANCE" && e.date === "2026-12-18")
+    ).toBe(false);
   });
 });

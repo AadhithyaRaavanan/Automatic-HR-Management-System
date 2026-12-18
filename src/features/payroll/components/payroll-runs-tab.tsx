@@ -2317,6 +2317,28 @@ export function PayrollRunsTab({
                       })}
                     </div>
 
+                    {(() => {
+                      const unpaidLopDays = (activeCalc.dailyReconciliations || []).filter(
+                        (d) => Number(d.unpaidFraction || 0) > 0
+                      );
+                      if (unpaidLopDays.length === 0) return null;
+                      return (
+                        <div className="px-3 py-2 rounded-xl bg-rose-50/60 border border-rose-200/80 text-[11px] text-rose-900">
+                          <span className="font-bold">
+                            Unpaid LOP dates ({activeCalc.unpaidDays}d):{" "}
+                          </span>
+                          <span className="tabular-nums">
+                            {unpaidLopDays
+                              .map(
+                                (d) =>
+                                  `${d.date} (${d.unpaidFraction}d · ${d.attendanceStatus.replace(/_/g, " ")})`
+                              )
+                              .join(", ")}
+                          </span>
+                        </div>
+                      );
+                    })()}
+
                     {/* Opt-In KPI Performance Incentive Card */}
                     {activeCalc.kpiIncentive?.enabled && (
                       <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/50 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 text-xs">
@@ -2530,6 +2552,38 @@ export function PayrollRunsTab({
                   </tbody>
                 </table>
               </div>
+              {(() => {
+                const unpaidLopDays = (activeCalc.dailyReconciliations || []).filter(
+                  (d) => Number(d.unpaidFraction || 0) > 0
+                );
+                if (unpaidLopDays.length === 0) return null;
+                return (
+                  <div className="px-4 py-2.5 bg-rose-50/50 border-t border-border-light text-[11px] text-rose-900">
+                    <span className="font-bold">
+                      Unpaid LOP Breakdown ({activeCalc.unpaidDays}d):{" "}
+                    </span>
+                    <span className="tabular-nums">
+                      {unpaidLopDays
+                        .map((d) => {
+                          const srcParts: string[] = [];
+                          if (d.sourceIds?.attendanceId) srcParts.push(`att:${d.sourceIds.attendanceId}`);
+                          if (d.sourceIds?.regularizationIds?.length) {
+                            srcParts.push(`reg:${d.sourceIds.regularizationIds.join("+")}`);
+                          }
+                          if (d.sourceIds?.leaveRequestIds?.length) {
+                            srcParts.push(`leave:${d.sourceIds.leaveRequestIds.join("+")}`);
+                          }
+                          const srcStr = srcParts.length > 0 ? ` [${srcParts.join(", ")}]` : "";
+                          return `${d.date} (${d.unpaidFraction}d · ${d.attendanceStatus.replace(
+                            /_/g,
+                            " "
+                          )}${d.leaveBreakdown?.lop ? `, LOP leave ${d.leaveBreakdown.lop}d` : ""}${srcStr})`;
+                        })
+                        .join(", ")}
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           ) : innerTab === "notifications" && isPayslipPublished ? (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
@@ -2636,6 +2690,38 @@ export function PayrollRunsTab({
                       {run?.updated_at || run?.created_at || `As of ${formatPayrollDate(effectiveAsOfDate)}`}
                     </p>
                   </div>
+                  {(() => {
+                    const unpaidLopDays = (activeCalc.dailyReconciliations || []).filter(
+                      (d) => Number(d.unpaidFraction || 0) > 0
+                    );
+                    if (unpaidLopDays.length === 0) return null;
+                    return (
+                      <div className="sm:col-span-2 lg:col-span-3 p-2.5 rounded-lg bg-rose-50/50 border border-rose-200/80 text-[11px] text-rose-900">
+                        <p className="text-[10px] font-bold uppercase text-rose-700">
+                          Unpaid LOP Audit Sources ({activeCalc.unpaidDays}d)
+                        </p>
+                        <p className="mt-0.5 tabular-nums">
+                          {unpaidLopDays
+                            .map((d) => {
+                              const srcParts: string[] = [];
+                              if (d.sourceIds?.attendanceId) srcParts.push(`att:${d.sourceIds.attendanceId}`);
+                              if (d.sourceIds?.regularizationIds?.length) {
+                                srcParts.push(`reg:${d.sourceIds.regularizationIds.join("+")}`);
+                              }
+                              if (d.sourceIds?.leaveRequestIds?.length) {
+                                srcParts.push(`leave:${d.sourceIds.leaveRequestIds.join("+")}`);
+                              }
+                              const srcStr = srcParts.length > 0 ? ` [${srcParts.join(", ")}]` : "";
+                              return `${d.date} (${d.unpaidFraction}d · ${d.attendanceStatus.replace(
+                                /_/g,
+                                " "
+                              )}${srcStr})`;
+                            })
+                            .join(", ")}
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

@@ -133,6 +133,7 @@ export interface PayrollAttendanceDayInput {
   status: string;
   total_minutes?: number;
   locked?: boolean;
+  has_open_session?: boolean;
 }
 
 export interface PayrollRegularizationInput {

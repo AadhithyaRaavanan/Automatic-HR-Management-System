@@ -972,13 +972,37 @@ export async function loadEmployeePayrollInput(params: {
   const attRows = (attRes?.data || []).filter(
     (a: any) => Boolean(cutoffEnd) && String(a.work_date || "") <= cutoffEnd!
   );
-  const attendanceDays: PayrollAttendanceDayInput[] = attRows.map((a: any) => ({
-    id: `${employeeId}:${a.work_date}`,
-    work_date: a.work_date,
-    status: a.status,
-    total_minutes: Number(a.total_minutes || 0),
-    locked: Boolean(a.locked),
-  }));
+  const openSessionDates = new Set<string>();
+  if (evalCal.isOpenPeriod && evalCal.asOfDate) {
+    try {
+      const openSessRes = await db
+        .from("attendance_sessions")
+        .select("work_date")
+        .eq("organization_id", organizationId)
+        .eq("employee_id", employeeId)
+        .eq("work_date", evalCal.asOfDate)
+        .is("check_out_at", null);
+      for (const s of Array.isArray(openSessRes?.data) ? openSessRes.data : []) {
+        if (s?.work_date) openSessionDates.add(String(s.work_date).slice(0, 10));
+      }
+    } catch {}
+  }
+  const attendanceDays: PayrollAttendanceDayInput[] = attRows.map((a: any) => {
+    const workDate = String(a.work_date || "").slice(0, 10);
+    const statusLower = String(a.status || "").trim().toLowerCase();
+    return {
+      id: `${employeeId}:${workDate}`,
+      work_date: workDate,
+      status: a.status,
+      total_minutes: Number(a.total_minutes || 0),
+      locked: Boolean(a.locked),
+      has_open_session:
+        openSessionDates.has(workDate) ||
+        statusLower === "checked_in" ||
+        statusLower === "in_progress" ||
+        statusLower === "active",
+    };
+  });
 
   const regRows = (regRes?.data || []).filter(
     (r: any) => Boolean(cutoffEnd) && String(r.work_date || "") <= cutoffEnd!
@@ -991,16 +1015,49 @@ export async function loadEmployeePayrollInput(params: {
   }));
 
   const leaveReqRows = leaveReqRes?.data;
-  const leaveRequests: PayrollLeaveRequestInput[] = (leaveReqRows || []).map((lr: any) => ({
-    id: lr.id,
-    leave_type_code: lr.leave_types?.code || "LEAVE",
-    is_paid: lr.leave_types?.is_paid ?? true,
-    start_date: lr.start_date,
-    end_date: lr.end_date,
-    day_part: lr.day_part || "full",
-    total_days: Number(lr.total_days || 0),
-    status: lr.status,
-  }));
+  const seenLeaveIds = new Set<string>();
+  const seenLeaveFingerprints = new Set<string>();
+  const leaveRequests: PayrollLeaveRequestInput[] = [];
+  for (const lr of Array.isArray(leaveReqRows) ? leaveReqRows : []) {
+    if (!cutoffEnd) continue;
+    const statusLower = String(lr?.status || "").trim().toLowerCase();
+    if (
+      statusLower === "cancelled" ||
+      statusLower === "canceled" ||
+      statusLower === "rejected" ||
+      statusLower === "withdrawn" ||
+      statusLower === "revoked" ||
+      statusLower === "declined"
+    ) {
+      continue;
+    }
+    const rawStart = String(lr?.start_date || "").slice(0, 10);
+    const rawEnd = String(lr?.end_date || rawStart).slice(0, 10);
+    if (!rawStart || rawStart > cutoffEnd || rawEnd < evalCal.monthStart) {
+      continue;
+    }
+    const clampedStart = rawStart < evalCal.monthStart ? evalCal.monthStart : rawStart;
+    const clampedEnd = rawEnd > cutoffEnd ? cutoffEnd : rawEnd;
+    const leaveId = String(lr?.id || "").trim();
+    if (leaveId && seenLeaveIds.has(leaveId)) continue;
+    const code = String(lr?.leave_types?.code || "LEAVE").trim();
+    const dayPart = lr?.day_part || "full";
+    const fp = `${clampedStart}|${clampedEnd}|${dayPart}|${code}|${statusLower}`;
+    if (seenLeaveFingerprints.has(fp)) continue;
+    if (leaveId) seenLeaveIds.add(leaveId);
+    seenLeaveFingerprints.add(fp);
+
+    leaveRequests.push({
+      id: lr.id,
+      leave_type_code: code,
+      is_paid: lr.leave_types?.is_paid ?? true,
+      start_date: clampedStart,
+      end_date: clampedEnd,
+      day_part: dayPart,
+      total_days: Number(lr.total_days || 0),
+      status: lr.status,
+    });
+  }
 
   const balRows = balRes?.data;
   // Compute approved leave days in this month per category so we derive prior_used_before_month

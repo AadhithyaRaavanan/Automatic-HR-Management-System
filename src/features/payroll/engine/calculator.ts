@@ -464,12 +464,28 @@ export function calculateEmployeePayroll(
     amount: applyPayrollRounding(e.rawAmount, policy.roundingMode),
   }));
 
+  const confirmedLopRaw =
+    policy.divisorMode === "scheduled_working_days" && calendar.isOpenPeriod
+      ? dailyRateRaw * reconciled.unpaidDays
+      : unpaidDeductionRaw;
+  const unresolvedDeductionRaw =
+    policy.divisorMode === "scheduled_working_days" && calendar.isOpenPeriod
+      ? dailyRateRaw * reconciled.unresolvedDays
+      : 0;
+
   const deductions: Array<{ code: string; label: string; amount: number }> = [];
-  if (unpaidDeductionRaw > 0) {
+  if (confirmedLopRaw > 0) {
     deductions.push({
       code: "UNPAID_DAYS",
       label: `Unpaid / LOP Days (${reconciled.unpaidDays}d)`,
-      amount: applyPayrollRounding(unpaidDeductionRaw, policy.roundingMode),
+      amount: applyPayrollRounding(confirmedLopRaw, policy.roundingMode),
+    });
+  }
+  if (unresolvedDeductionRaw > 0) {
+    deductions.push({
+      code: "UNRESOLVED_DAYS",
+      label: `Unresolved / Pending Days (${reconciled.unresolvedDays}d)`,
+      amount: applyPayrollRounding(unresolvedDeductionRaw, policy.roundingMode),
     });
   }
   for (const d of rawFixedDeductions) {
@@ -481,7 +497,7 @@ export function calculateEmployeePayroll(
   }
 
   const grossPay = applyPayrollRounding(grossPayRaw, policy.roundingMode);
-  const lopAmount = applyPayrollRounding(unpaidDeductionRaw, policy.roundingMode);
+  const lopAmount = applyPayrollRounding(confirmedLopRaw, policy.roundingMode);
   const otherDeductionsTotal = applyPayrollRounding(fixedDeductionsSumRaw, policy.roundingMode);
   const totalDeductions = applyPayrollRounding(totalDeductionsRaw, policy.roundingMode);
   const netPay = applyPayrollRounding(netPayRaw, policy.roundingMode);

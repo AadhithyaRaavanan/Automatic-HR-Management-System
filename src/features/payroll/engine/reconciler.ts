@@ -308,6 +308,16 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
 
     // Resolve attendance status (approved regularization overrides raw attendance if present)
     let attendanceStatus: string;
+    const isCheckedInToday = Boolean(
+      !latestApprovedReg &&
+        primaryAtt &&
+        calendar.isOpenPeriod &&
+        date === calendar.asOfDate &&
+        (primaryAtt.has_open_session ||
+          ["checked_in", "in_progress", "active"].includes(
+            String(primaryAtt.status || "").trim().toLowerCase()
+          ))
+    );
     if (latestApprovedReg) {
       attendanceStatus =
         latestApprovedReg.resolved_status ||
@@ -320,6 +330,7 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
       attendanceStatus = resolveAttendanceDayStatus({
         totalMinutes: primaryAtt.total_minutes ?? 0,
         existingStatus: primaryAtt.status,
+        hasOpenSession: isCheckedInToday,
         hasAnySession: Boolean(primaryAtt.status && primaryAtt.status !== "unrecorded"),
       });
     } else {
@@ -358,12 +369,19 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
     if (attendanceStatus === "present") rawWorked = 1.0;
     else if (attendanceStatus === "half_day") rawWorked = 0.5;
 
-    // Collect overlapping leave requests for this working date
-    const overlappingLeaves = params.leaveRequests.filter(
-      (lr) =>
+    // Collect overlapping leave requests for this working date (deduplicated by id)
+    const seenOverlapIds = new Set<string>();
+    const overlappingLeaves = params.leaveRequests.filter((lr) => {
+      const overlaps =
         String(lr.start_date || "").slice(0, 10) <= date &&
-        String(lr.end_date || "").slice(0, 10) >= date
-    );
+        String(lr.end_date || "").slice(0, 10) >= date;
+      if (!overlaps) return false;
+      if (lr.id) {
+        if (seenOverlapIds.has(lr.id)) return false;
+        seenOverlapIds.add(lr.id);
+      }
+      return true;
+    });
     const pendingLeaves = overlappingLeaves.filter((lr) => isPendingStatus(lr.status));
     const approvedLeaves = overlappingLeaves.filter((lr) => isApprovedStatus(lr.status));
 
@@ -453,7 +471,9 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
       remainingDayCapacity = Math.max(0, remainingDayCapacity - reqFrac);
     }
 
-    const isUnresolvedMissing = attendanceStatus === "unrecorded" && approvedLeaves.length === 0;
+    const isActiveCheckInPending = isCheckedInToday && attendanceStatus === "unrecorded";
+    const isUnresolvedMissing =
+      !isActiveCheckInPending && attendanceStatus === "unrecorded" && approvedLeaves.length === 0;
 
     // Check missing attendance when day isn't covered by approved leave
     if (isUnresolvedMissing) {
@@ -465,14 +485,19 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
         sourceIds: [date],
       });
     }
+    if (isActiveCheckInPending) {
+      notes.push(`Active check-in in progress today (${date}); excluded from Unpaid LOP until checkout.`);
+    }
 
-    // Separate unlogged/missing days (Unresolved) from confirmed Unpaid/LOP days.
-    const unresolvedFraction = isUnresolvedMissing
-      ? Number(Math.max(0, 1 - rawWorked - paidLeaveFraction - unpaidLeaveFraction).toFixed(4))
-      : 0;
-    const uncoveredRemainder = isUnresolvedMissing
-      ? 0
-      : Math.max(0, 1 - rawWorked - paidLeaveFraction - unpaidLeaveFraction);
+    // Separate unlogged/missing or active in-progress days (Unresolved) from confirmed Unpaid/LOP days.
+    const unresolvedFraction =
+      isUnresolvedMissing || isActiveCheckInPending
+        ? Number(Math.max(0, 1 - rawWorked - paidLeaveFraction - unpaidLeaveFraction).toFixed(4))
+        : 0;
+    const uncoveredRemainder =
+      isUnresolvedMissing || isActiveCheckInPending
+        ? 0
+        : Math.max(0, 1 - rawWorked - paidLeaveFraction - unpaidLeaveFraction);
     const unpaidFraction = Number((unpaidLeaveFraction + uncoveredRemainder).toFixed(4));
     const workedFraction = Number(rawWorked.toFixed(4));
     const roundedPaidLeave = Number(paidLeaveFraction.toFixed(4));
