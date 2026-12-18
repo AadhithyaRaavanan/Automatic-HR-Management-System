@@ -4,6 +4,8 @@ import {
   resolveExpectedPayoutDate,
   resolvePayrollMonthCalendar,
 } from "@/features/payroll/engine";
+import { formatPayrollCalculationFormula } from "@/features/payroll/mock-data";
+import { upsertPayrollDraftSnapshot } from "@/features/payroll/persistence";
 import type {
   PayrollAttendanceDayInput,
   PayrollEmployeeInput,
@@ -492,5 +494,250 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
     });
     expect(octResolved.hasBlockingExceptions).toBe(false);
     expect(octResolved.exceptions.filter((e) => e.code === "MISSING_ATTENDANCE")).toHaveLength(0);
+  });
+
+  it("permanently excludes interns from automatic KPI performance bonuses while allowing full-time bonuses and explicit manual overrides", () => {
+    const cal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: BASE_EMP,
+      holidays: [],
+      asOfDate: "2026-12-01",
+    });
+    const attendanceDays = makePresentAttendance(cal.eligibleWorkingDates);
+
+    const kpiPolicy = {
+      kpiIncentiveConfig: {
+        enabled: true,
+        mode: "slab_bonus" as const,
+        minScoreThreshold: 75,
+        maxIncentiveCap: 5000,
+        fixedBonusAmount: 1500,
+        percentOfMonthlySalary: 5,
+        // Even if "intern" is passed in config, interns must still be excluded
+        eligibleCategories: ["full_time", "part_time", "intern"],
+        evaluationPeriod: "payroll_month" as const,
+        incompleteKpiHandling: "flag_for_review" as const,
+        slabs: [
+          { minScore: 90, bonusAmount: 3000, percentOfSalary: 10 },
+          { minScore: 75, bonusAmount: 1500, percentOfSalary: 5 },
+        ],
+      },
+    };
+
+    // 1. Full-time employee with 95% KPI receives +₹3,000 tier bonus
+    const fullTimeRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { ...BASE_EMP, employment_category: "full_time", designation: "Developer" },
+      salaryProfile: BASE_PROFILE,
+      attendanceDays,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      policy: kpiPolicy,
+      kpiSnapshot: {
+        employeeId: BASE_EMP.id,
+        employmentCategory: "full_time",
+        evaluationMonthKey: "2026-11",
+        periodFrom: "2026-11-01",
+        periodTo: "2026-11-30",
+        overallScore: 95,
+        dataStatus: "complete",
+      },
+      asOfDate: "2026-12-01",
+    });
+    expect(fullTimeRes.kpiIncentive?.applied).toBe(true);
+    expect(fullTimeRes.kpiIncentive?.incentiveAmount).toBe(3000);
+    expect(fullTimeRes.netPay).toBe(18000);
+
+    // 2. Intern (by designation "Tech Intern" even if employment_category is "full_time") gets ₹0 and no KPI_DATA_INCOMPLETE blocker
+    const internByDesignationRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { ...BASE_EMP, employment_category: "full_time", designation: "Tech Intern" },
+      salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
+      attendanceDays,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      policy: kpiPolicy,
+      kpiSnapshot: {
+        employeeId: BASE_EMP.id,
+        employmentCategory: "full_time",
+        evaluationMonthKey: "2026-11",
+        periodFrom: "2026-11-01",
+        periodTo: "2026-11-30",
+        overallScore: 95,
+        dataStatus: "complete",
+      },
+      asOfDate: "2026-12-01",
+    });
+    expect(internByDesignationRes.kpiIncentive?.applied).toBe(false);
+    expect(internByDesignationRes.kpiIncentive?.incentiveAmount).toBe(0);
+    expect(internByDesignationRes.kpiIncentive?.formulaNote).toMatch(/interns are permanently excluded/i);
+    expect(internByDesignationRes.netPay).toBe(5000);
+    expect(internByDesignationRes.exceptions.some((e) => e.code === "KPI_DATA_INCOMPLETE")).toBe(false);
+
+    // 3. Explicit manual HR/Admin override on an intern is still honored
+    const internOverrideRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: { ...BASE_EMP, employment_category: "intern", designation: "Tech Intern" },
+      salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
+      attendanceDays,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      policy: kpiPolicy,
+      kpiSnapshot: {
+        employeeId: BASE_EMP.id,
+        employmentCategory: "intern",
+        evaluationMonthKey: "2026-11",
+        periodFrom: "2026-11-01",
+        periodTo: "2026-11-30",
+        overallScore: 95,
+        dataStatus: "complete",
+        manualOverrideAmount: 1000,
+        manualOverrideReason: "Special intern project bonus",
+      },
+      asOfDate: "2026-12-01",
+    });
+    expect(internOverrideRes.kpiIncentive?.isOverridden).toBe(true);
+    expect(internOverrideRes.kpiIncentive?.incentiveAmount).toBe(1000);
+    expect(internOverrideRes.netPay).toBe(6000);
+  });
+
+  it("prorates KPI tier bonus for 5/25d mid-month joiner, enforces payable-salary % cap, surfaces formula, and blocks silent overwrite of APPROVED runs", async () => {
+    // Nov 2026 has 25 scheduled working days; joining on 2026-11-25 leaves 5 working days (25, 26, 27, 28, 30)
+    const midJoinEmp: PayrollEmployeeInput = {
+      ...BASE_EMP,
+      joined_on: "2026-11-25",
+      employment_category: "full_time",
+      designation: "Associate",
+    };
+    const cal = resolvePayrollMonthCalendar({
+      monthKey: "2026-11",
+      employee: midJoinEmp,
+      holidays: [],
+      asOfDate: "2026-12-01",
+    });
+    expect(cal.scheduledWorkingDays).toBe(25);
+    expect(cal.eligibleWorkingDays).toBe(5);
+
+    const attendanceDays = makePresentAttendance(cal.eligibleWorkingDates);
+    const kpiSnapshot = {
+      employeeId: midJoinEmp.id,
+      employmentCategory: "full_time",
+      evaluationMonthKey: "2026-11",
+      periodFrom: "2026-11-01",
+      periodTo: "2026-11-30",
+      overallScore: 95,
+      dataStatus: "complete" as const,
+    };
+
+    // 1. 5/25d attendance proration: ₹3,000 tier * (5/25) = ₹600
+    const proratedRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: midJoinEmp,
+      salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
+      attendanceDays,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      policy: {
+        kpiIncentiveConfig: {
+          enabled: true,
+          mode: "slab_bonus",
+          minScoreThreshold: 75,
+          maxIncentiveCap: 5000,
+          prorateByAttendance: true,
+          maxPercentOfPayableSalary: null,
+          evaluationPeriod: "payroll_month",
+          incompleteKpiHandling: "flag_for_review",
+          slabs: [{ minScore: 90, bonusAmount: 3000 }],
+        },
+      },
+      kpiSnapshot,
+      asOfDate: "2026-12-01",
+    });
+
+    expect(proratedRes.payableWorkingDays).toBe(5);
+    expect(proratedRes.kpiIncentive?.incentiveAmount).toBe(600);
+    expect(proratedRes.kpiIncentive?.formulaNote).toContain("Prorated 5/25d (20%)");
+    expect(proratedRes.netPay).toBe(1600); // 1000 prorated base + 600 KPI
+
+    const formula = formatPayrollCalculationFormula({
+      monthlySalary: 5000,
+      divisorMode: proratedRes.divisorMode,
+      divisorDays: 25,
+      dailyRate: proratedRes.dailyRate,
+      payableWorkingDays: proratedRes.payableWorkingDays,
+      scheduledWorkingDays: proratedRes.calendar.scheduledWorkingDays,
+      eligibleWorkingDays: proratedRes.calendar.eligibleWorkingDays,
+      kpiIncentiveAmount: proratedRes.kpiIncentive?.incentiveAmount ?? 0,
+      kpiIncentiveNote: proratedRes.kpiIncentive?.formulaNote ?? null,
+      netPay: proratedRes.netPay,
+    });
+    expect(formula).toContain("Prorated 5/25d (20%)");
+    expect(formula).toContain("₹600 KPI incentive");
+
+    // 2. With 20% payable salary cap (20% of ₹1,000 = ₹200), KPI bonus is capped at ₹200
+    const cappedRes = calculateEmployeePayroll({
+      monthKey: "2026-11",
+      employee: midJoinEmp,
+      salaryProfile: { ...BASE_PROFILE, monthly_salary: 5000 },
+      attendanceDays,
+      leaveRequests: [],
+      leaveBalances: [],
+      holidays: [],
+      policy: {
+        kpiIncentiveConfig: {
+          enabled: true,
+          mode: "slab_bonus",
+          minScoreThreshold: 75,
+          maxIncentiveCap: 5000,
+          prorateByAttendance: true,
+          maxPercentOfPayableSalary: 20,
+          evaluationPeriod: "payroll_month",
+          incompleteKpiHandling: "flag_for_review",
+          slabs: [{ minScore: 90, bonusAmount: 3000 }],
+        },
+      },
+      kpiSnapshot,
+      asOfDate: "2026-12-01",
+    });
+    expect(cappedRes.kpiIncentive?.incentiveAmount).toBe(200);
+    expect(cappedRes.kpiIncentive?.formulaNote).toContain("capped at 20% of payable salary");
+    expect(cappedRes.netPay).toBe(1200);
+
+    // 3. Approved run cannot be silently overwritten — requires explicit revision
+    const mockDb = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: () => ({
+                    maybeSingle: async () => ({
+                      data: { id: "run-approved", run_version: 1, status: "APPROVED" },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    };
+    const upsertBlocked = await upsertPayrollDraftSnapshot({
+      db: mockDb,
+      organizationId: "org-1",
+      actorId: "admin-1",
+      calculation: proratedRes,
+      inputFingerprint: "fp-1",
+    });
+    expect(upsertBlocked.ok).toBe(false);
+    if (!upsertBlocked.ok) {
+      expect(upsertBlocked.code).toBe("SNAPSHOT_IMMUTABLE");
+    }
   });
 });

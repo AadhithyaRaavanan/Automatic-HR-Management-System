@@ -236,6 +236,8 @@ export function PayrollRunsTab({
     mode: "fixed_bonus" | "percent_of_salary" | "slab_bonus";
     minScoreThreshold: number;
     maxIncentiveCap: number;
+    maxPercentOfPayableSalary: number | null;
+    prorateByAttendance: boolean;
     fixedBonusAmount: number;
     percentOfMonthlySalary: number;
     eligibleCategories: string[];
@@ -247,9 +249,11 @@ export function PayrollRunsTab({
     mode: "slab_bonus",
     minScoreThreshold: 75,
     maxIncentiveCap: 5000,
+    maxPercentOfPayableSalary: null,
+    prorateByAttendance: true,
     fixedBonusAmount: 1500,
     percentOfMonthlySalary: 5,
-    eligibleCategories: ["full_time", "part_time", "intern"],
+    eligibleCategories: ["full_time", "part_time"],
     evaluationPeriod: "payroll_month",
     incompleteKpiHandling: "flag_for_review",
     slabs: [
@@ -976,11 +980,18 @@ export function PayrollRunsTab({
             mode: cfg.mode || "slab_bonus",
             minScoreThreshold: Number(cfg.minScoreThreshold ?? 75),
             maxIncentiveCap: Number(cfg.maxIncentiveCap ?? 5000),
+            maxPercentOfPayableSalary:
+              typeof cfg.maxPercentOfPayableSalary === "number" &&
+              Number.isFinite(cfg.maxPercentOfPayableSalary)
+                ? cfg.maxPercentOfPayableSalary
+                : null,
+            prorateByAttendance:
+              cfg.prorateByAttendance === undefined ? true : Boolean(cfg.prorateByAttendance),
             fixedBonusAmount: Number(cfg.fixedBonusAmount ?? 1500),
             percentOfMonthlySalary: Number(cfg.percentOfMonthlySalary ?? 5),
             eligibleCategories: Array.isArray(cfg.eligibleCategories) && cfg.eligibleCategories.length > 0
-              ? cfg.eligibleCategories
-              : ["full_time", "part_time", "intern"],
+              ? cfg.eligibleCategories.filter((c: string) => String(c).toLowerCase() !== "intern")
+              : ["full_time", "part_time"],
             evaluationPeriod: cfg.evaluationPeriod === "previous_month" ? "previous_month" : "payroll_month",
             incompleteKpiHandling: cfg.incompleteKpiHandling === "skip_incentive" ? "skip_incentive" : "flag_for_review",
             slabs:
@@ -2300,6 +2311,7 @@ export function PayrollRunsTab({
                         lopAmount,
                         otherDeductions,
                         kpiIncentiveAmount: activeCalc.kpiIncentive?.incentiveAmount ?? 0,
+                        kpiIncentiveNote: activeCalc.kpiIncentive?.formulaNote ?? null,
                         netPay: activeCalc.netPay,
                         includeDailyRate: isAdminOrHr,
                       })}
@@ -3168,6 +3180,44 @@ export function PayrollRunsTab({
                       }
                       className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-text-secondary mb-1">
+                      Max % of Payable Salary Cap (optional)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      placeholder="No % cap"
+                      value={kpiRulesForm.maxPercentOfPayableSalary ?? ""}
+                      onChange={(e) =>
+                        setKpiRulesForm((prev) => ({
+                          ...prev,
+                          maxPercentOfPayableSalary:
+                            e.target.value === "" ? null : Number(e.target.value),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-border-light bg-card text-xs font-semibold text-text-primary tabular-nums"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-text-primary cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={kpiRulesForm.prorateByAttendance}
+                        onChange={(e) =>
+                          setKpiRulesForm((prev) => ({
+                            ...prev,
+                            prorateByAttendance: e.target.checked,
+                          }))
+                        }
+                        className="rounded border-border-light"
+                      />
+                      <span>Prorate bonus by payable / scheduled days (clamped 0–100%)</span>
+                    </label>
                   </div>
 
                   {kpiRulesForm.mode === "fixed_bonus" && (

@@ -35,6 +35,8 @@ export interface KpiIncentiveConfig {
   mode: KpiIncentiveMode;
   minScoreThreshold: number;
   maxIncentiveCap: number | null;
+  maxPercentOfPayableSalary?: number | null;
+  prorateByAttendance?: boolean;
   fixedBonusAmount?: number;
   percentOfMonthlySalary?: number;
   slabs?: KpiIncentiveSlab[];
@@ -98,6 +100,8 @@ export interface PayrollEmployeeInput {
   status?: string;
   timezone?: string | null;
   expected_office_days?: number[] | null;
+  employment_category?: string | null;
+  designation?: string | null;
 }
 
 export interface PayrollEarningsComponent {

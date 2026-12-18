@@ -280,6 +280,18 @@ export function normalizeKpiIncentiveConfig(raw: any): KpiIncentiveConfig {
       : Number(src.maxIncentiveCap);
   const maxIncentiveCap =
     capRaw !== null && Number.isFinite(capRaw) && capRaw >= 0 ? Math.round(capRaw) : null;
+  const pctCapRaw =
+    src.maxPercentOfPayableSalary === null ||
+    src.maxPercentOfPayableSalary === "" ||
+    src.maxPercentOfPayableSalary === undefined
+      ? null
+      : Number(src.maxPercentOfPayableSalary);
+  const maxPercentOfPayableSalary =
+    pctCapRaw !== null && Number.isFinite(pctCapRaw) && pctCapRaw >= 0 && pctCapRaw <= 100
+      ? pctCapRaw
+      : null;
+  const prorateByAttendance =
+    src.prorateByAttendance === undefined ? true : Boolean(src.prorateByAttendance);
   const fixedRaw = Number(src.fixedBonusAmount);
   const fixedBonusAmount =
     Number.isFinite(fixedRaw) && fixedRaw >= 0
@@ -293,7 +305,7 @@ export function normalizeKpiIncentiveConfig(raw: any): KpiIncentiveConfig {
   const eligibleCategories = Array.isArray(src.eligibleCategories)
     ? src.eligibleCategories
         .map((c: unknown) => String(c || "").trim().toLowerCase())
-        .filter(Boolean)
+        .filter((c: string) => Boolean(c) && c !== "intern")
     : DEFAULT_KPI_INCENTIVE_CONFIG.eligibleCategories;
   const slabs = Array.isArray(src.slabs)
     ? src.slabs
@@ -314,6 +326,8 @@ export function normalizeKpiIncentiveConfig(raw: any): KpiIncentiveConfig {
     mode,
     minScoreThreshold,
     maxIncentiveCap,
+    maxPercentOfPayableSalary,
+    prorateByAttendance,
     fixedBonusAmount,
     percentOfMonthlySalary,
     eligibleCategories,
@@ -693,6 +707,15 @@ export async function loadEmployeePayrollInput(params: {
     dayOffRes,
   ] = await Promise.all([
     Promise.resolve().then(async () => {
+      const extWithTitle = await db
+        .from("employees")
+        .select(
+          "id, full_name, email, joined_on, status, timezone, expected_office_days, employment_category, job_titles:job_title_id(title_name)"
+        )
+        .eq("id", employeeId)
+        .eq("organization_id", organizationId)
+        .maybeSingle();
+      if (!extWithTitle?.error) return extWithTitle;
       const ext = await db
         .from("employees")
         .select("id, full_name, email, joined_on, status, timezone, expected_office_days, employment_category")
@@ -819,6 +842,8 @@ export async function loadEmployeePayrollInput(params: {
     expected_office_days: Array.isArray(empRow.expected_office_days)
       ? empRow.expected_office_days
       : null,
+    employment_category: empRow.employment_category ?? null,
+    designation: empRow.job_titles?.title_name ?? empRow.designation ?? null,
   };
 
   let salaryProfile: PayrollSalaryProfileInput | null = null;

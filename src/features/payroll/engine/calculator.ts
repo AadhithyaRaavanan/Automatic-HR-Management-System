@@ -6,6 +6,7 @@ import {
   resolvePayrollMonthCalendar,
 } from "./calendar";
 import { reconcilePayrollAttendanceAndLeaves } from "./reconciler";
+import { isInternForRetentionCredits } from "./retention-credits";
 import type {
   KpiIncentiveConfig,
   PayrollCalculationInput,
@@ -292,12 +293,20 @@ export function calculateEmployeePayroll(
 
   if (kpiCfg.enabled) {
     const snap = input.kpiSnapshot ?? null;
-    const empCat = String(snap?.employmentCategory || "full_time").trim().toLowerCase();
+    const empCat = String(
+      snap?.employmentCategory || input.employee.employment_category || "full_time"
+    )
+      .trim()
+      .toLowerCase();
+    const isIntern = isInternForRetentionCredits({
+      employment_category: empCat,
+      designation: input.employee.designation,
+    });
     const eligibleList = (kpiCfg.eligibleCategories || [])
       .map((c) => String(c || "").trim().toLowerCase())
-      .filter(Boolean);
+      .filter((c) => Boolean(c) && c !== "intern");
     const isEligibleCategory =
-      eligibleList.length === 0 || eligibleList.includes(empCat);
+      !isIntern && (eligibleList.length === 0 || eligibleList.includes(empCat));
     const hasManualOverride =
       typeof snap?.manualOverrideAmount === "number" &&
       Number.isFinite(snap.manualOverrideAmount) &&
@@ -313,11 +322,14 @@ export function calculateEmployeePayroll(
     let rawIncentive = 0;
     let formulaNote = "";
 
-    if (!isEligibleCategory) {
-      formulaNote = `Category "${empCat}" excluded by KPI incentive policy`;
-    } else if (hasManualOverride) {
+    if (hasManualOverride) {
       rawIncentive = Math.max(0, Number(snap!.manualOverrideAmount));
       formulaNote = `Manual HR/Admin override (${snap?.manualOverrideReason || "approved"})`;
+    } else if (isIntern) {
+      rawIncentive = 0;
+      formulaNote = "Interns are permanently excluded from automatic KPI performance incentives";
+    } else if (!isEligibleCategory) {
+      formulaNote = `Category "${empCat}" excluded by KPI incentive policy`;
     } else if (isKpiIncomplete) {
       rawIncentive = 0;
       formulaNote = "KPI data incomplete for incentive evaluation";
@@ -358,6 +370,34 @@ export function calculateEmployeePayroll(
             rawIncentive = (monthlySalary * matchedSlab.percentOfSalary) / 100;
             formulaNote = `KPI ${rawScore}% (tier >= ${matchedSlab.minScore}%) · ${matchedSlab.percentOfSalary}% bonus`;
           }
+        }
+      }
+
+      if (kpiCfg.prorateByAttendance !== false && rawIncentive > 0) {
+        const kpiPayableDays = Math.max(
+          0,
+          reconciled.actualWorkedDays + reconciled.paidLeaveDays
+        );
+        const denom = calendar.scheduledWorkingDays > 0 ? calendar.scheduledWorkingDays : 1;
+        const paidRatio = Math.min(1, Math.max(0, kpiPayableDays / denom));
+        if (paidRatio < 1) {
+          rawIncentive = rawIncentive * paidRatio;
+          formulaNote = `${formulaNote} · Prorated ${kpiPayableDays}/${denom}d (${Math.round(
+            paidRatio * 100
+          )}%)`;
+        }
+      }
+
+      if (
+        typeof kpiCfg.maxPercentOfPayableSalary === "number" &&
+        Number.isFinite(kpiCfg.maxPercentOfPayableSalary) &&
+        kpiCfg.maxPercentOfPayableSalary >= 0
+      ) {
+        const payableSalaryRaw = Math.max(0, proratedBaseBeforeUnpaidRaw - unpaidDeductionRaw);
+        const pctCap = (payableSalaryRaw * kpiCfg.maxPercentOfPayableSalary) / 100;
+        if (pctCap < rawIncentive) {
+          rawIncentive = pctCap;
+          formulaNote = `${formulaNote} (capped at ${kpiCfg.maxPercentOfPayableSalary}% of payable salary)`;
         }
       }
 

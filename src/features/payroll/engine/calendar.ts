@@ -11,9 +11,11 @@ export const DEFAULT_KPI_INCENTIVE_CONFIG: KpiIncentiveConfig = {
   mode: "slab_bonus",
   minScoreThreshold: 75,
   maxIncentiveCap: 5000,
+  maxPercentOfPayableSalary: null,
+  prorateByAttendance: true,
   fixedBonusAmount: 1500,
   percentOfMonthlySalary: 5,
-  eligibleCategories: ["full_time", "part_time", "intern"],
+  eligibleCategories: ["full_time", "part_time"],
   evaluationPeriod: "payroll_month",
   incompleteKpiHandling: "flag_for_review",
   slabs: [

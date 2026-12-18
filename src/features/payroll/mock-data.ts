@@ -1351,6 +1351,7 @@ export function formatPayrollCalculationFormula(params: {
   eligibleWorkingDays?: number;
   isOpenPeriod?: boolean;
   kpiIncentiveAmount?: number;
+  kpiIncentiveNote?: string | null;
   lopAmount?: number;
   otherDeductions?: number;
   netPay: number;
@@ -1366,6 +1367,7 @@ export function formatPayrollCalculationFormula(params: {
     eligibleWorkingDays,
     isOpenPeriod = false,
     kpiIncentiveAmount = 0,
+    kpiIncentiveNote = null,
     lopAmount = 0,
     otherDeductions = 0,
     netPay,
@@ -1384,7 +1386,11 @@ export function formatPayrollCalculationFormula(params: {
     : String(Number(payableWorkingDays.toFixed(2)));
 
   const kpiSuffix =
-    kpiIncentiveAmount > 0 ? ` + ${formatInr(kpiIncentiveAmount)} KPI incentive` : "";
+    kpiIncentiveAmount > 0
+      ? ` + ${formatInr(kpiIncentiveAmount)} KPI incentive${
+          kpiIncentiveNote ? ` (${kpiIncentiveNote})` : ""
+        }`
+      : "";
   const otherDedSuffix =
     otherDeductions > 0 ? ` - ${formatInr(otherDeductions)} deductions` : "";
   const fullDedParts: string[] = [];
