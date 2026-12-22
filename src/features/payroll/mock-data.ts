@@ -1308,14 +1308,18 @@ export function computePostPaymentRevisionDelta(params: {
   const paidRuns = (params.priorPaidRuns || []).filter(
     (r) => String(r.status || "PAID").toUpperCase() === "PAID"
   );
-  const priorPaidAmount = Math.round(
-    paidRuns.reduce((sum, r) => sum + Number(r.net_pay || 0), 0) * 100
-  ) / 100;
+  // Each payroll run's net_pay represents the cumulative monthly entitlement for that version,
+  // so take the latest PAID version's net_pay instead of summing across all prior PAID versions.
+  const latestPaidRun = paidRuns.reduce<(typeof paidRuns)[number] | null>((best, r) => {
+    if (!best) return r;
+    const bestV = typeof best.version === "number" ? best.version : -1;
+    const curV = typeof r.version === "number" ? r.version : -1;
+    return curV >= bestV ? r : best;
+  }, null);
+  const priorPaidAmount = Math.round(Number(latestPaidRun?.net_pay || 0) * 100) / 100;
   const revisedNetPay = Math.round(Number(params.revisedNetPay || 0) * 100) / 100;
-  const latestPaidVersion = paidRuns.reduce<number | null>(
-    (maxV, r) => (typeof r.version === "number" && (maxV === null || r.version > maxV) ? r.version : maxV),
-    null
-  );
+  const latestPaidVersion =
+    typeof latestPaidRun?.version === "number" ? latestPaidRun.version : null;
 
   if (paidRuns.length === 0 || priorPaidAmount <= 0) {
     return {

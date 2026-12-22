@@ -9,6 +9,7 @@ import {
   computePayrollInputFingerprint,
   createPayrollRevision,
   detectStalePayrollInputs,
+  getLatestRunForMonth,
   getPriorPaidRunsForMonth,
   transitionPayrollRunStatus,
   upsertPayrollDraftSnapshot,
@@ -436,7 +437,7 @@ export async function POST(request: NextRequest) {
       }> = [];
 
       for (const emp of targetEmployees) {
-        if (emp.employeeId === auth.context.userId && auth.context.role !== "admin") {
+        if (emp.employeeId === auth.context.userId) {
           results.push({
             employeeId: emp.employeeId,
             fullName: emp.fullName,
@@ -455,29 +456,68 @@ export async function POST(request: NextRequest) {
           });
           const calculation = calculateEmployeePayroll(loaded.input);
           const inputFingerprint = computePayrollInputFingerprint(loaded.input);
-          const upsertRes = await upsertPayrollDraftSnapshot({
+          const existingDraftRes = await getLatestRunForMonth(
             db,
-            organizationId: auth.context.organizationId,
-            actorId: auth.context.userId,
-            calculation,
-            inputFingerprint,
-            paymentMethod: loaded.paymentMethod,
-            maskedPaymentDestination: loaded.maskedPaymentDestination,
-          });
-          if (!upsertRes.ok) {
+            auth.context.organizationId,
+            emp.employeeId,
+            monthKey
+          );
+          if (existingDraftRes.error) {
             results.push({
               employeeId: emp.employeeId,
               fullName: emp.fullName,
               ok: false,
-              code: upsertRes.code || "CALCULATE_FAILED",
-              reason: upsertRes.error,
+              code: "DB_ERROR",
+              reason: existingDraftRes.error.message || "Failed to load existing payroll draft.",
+            });
+            continue;
+          }
+          const existingDraft = existingDraftRes.data;
+          if (!existingDraft) {
+            results.push({
+              employeeId: emp.employeeId,
+              fullName: emp.fullName,
+              ok: false,
+              code: "DRAFT_REQUIRED",
+              reason: "No calculated draft exists for this employee; calculate payroll before approving.",
+            });
+            continue;
+          }
+          if (existingDraft.created_by && existingDraft.created_by === auth.context.userId) {
+            results.push({
+              employeeId: emp.employeeId,
+              fullName: emp.fullName,
+              ok: false,
+              code: "SELF_APPROVAL_FORBIDDEN",
+              reason: "Maker-checker separation prohibits approving a payroll run you created.",
+            });
+            continue;
+          }
+          if (existingDraft.status !== "DRAFT" && existingDraft.status !== "NEEDS_REVIEW") {
+            results.push({
+              employeeId: emp.employeeId,
+              fullName: emp.fullName,
+              ok: false,
+              code: "INVALID_TRANSITION",
+              reason: `Payroll run is already ${existingDraft.status} and cannot be batch-approved.`,
+            });
+            continue;
+          }
+          if (existingDraft.input_fingerprint !== inputFingerprint) {
+            results.push({
+              employeeId: emp.employeeId,
+              fullName: emp.fullName,
+              ok: false,
+              code: "STALE_INPUTS",
+              reason:
+                "Payroll inputs changed since draft was calculated; recalculate before approving.",
             });
             continue;
           }
           const approveRes = await transitionPayrollRunStatus({
             db,
             organizationId: auth.context.organizationId,
-            runId: upsertRes.data.id,
+            runId: existingDraft.id,
             actorId: auth.context.userId,
             toStatus: "APPROVED",
             currentInputFingerprint: inputFingerprint,
@@ -581,7 +621,7 @@ export async function POST(request: NextRequest) {
         });
       }
       if (action === "approve") {
-        if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+        if (employeeId === auth.context.userId) {
           return NextResponse.json(
             {
               error: "Forbidden: Maker-checker separation prohibits approving your own payroll run.",
@@ -607,7 +647,7 @@ export async function POST(request: NextRequest) {
         });
       }
       if (action === "publish") {
-        if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+        if (employeeId === auth.context.userId) {
           return NextResponse.json(
             {
               error:
@@ -847,10 +887,29 @@ export async function POST(request: NextRequest) {
       if (!runId) {
         return NextResponse.json({ error: "runId is required for approval." }, { status: 400 });
       }
-      if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+      if (employeeId === auth.context.userId) {
         return NextResponse.json(
           {
             error: "Forbidden: Maker-checker separation prohibits approving your own payroll run.",
+            code: "SELF_APPROVAL_FORBIDDEN",
+          },
+          { status: 403 }
+        );
+      }
+      const { data: targetRunRow } = await db
+        .from("payroll_runs")
+        .select("id, employee_id, created_by")
+        .eq("id", runId)
+        .eq("organization_id", auth.context.organizationId)
+        .maybeSingle();
+      if (
+        targetRunRow &&
+        (targetRunRow.employee_id === auth.context.userId ||
+          targetRunRow.created_by === auth.context.userId)
+      ) {
+        return NextResponse.json(
+          {
+            error: "Forbidden: Maker-checker separation prohibits approving a payroll run you created or own.",
             code: "SELF_APPROVAL_FORBIDDEN",
           },
           { status: 403 }
@@ -875,7 +934,11 @@ export async function POST(request: NextRequest) {
 
       if (!approveRes.ok) {
         const status =
-          approveRes.code === "STALE_INPUTS" || approveRes.code === "BLOCKING_EXCEPTIONS"
+          approveRes.code === "STALE_INPUTS" ||
+          approveRes.code === "BLOCKING_EXCEPTIONS" ||
+          approveRes.code === "CAS_CONFLICT" ||
+          approveRes.code === "PAYOUT_PENDING_LOCKED" ||
+          approveRes.code === "RECONCILIATION_REQUIRED_LOCKED"
             ? 409
             : 400;
         return NextResponse.json(
@@ -893,7 +956,7 @@ export async function POST(request: NextRequest) {
       if (!runId) {
         return NextResponse.json({ error: "runId is required for payout." }, { status: 400 });
       }
-      if (employeeId === auth.context.userId && auth.context.role !== "admin") {
+      if (employeeId === auth.context.userId) {
         return NextResponse.json(
           {
             error: "Forbidden: Maker-checker separation prohibits initiating payout for your own payroll run.",

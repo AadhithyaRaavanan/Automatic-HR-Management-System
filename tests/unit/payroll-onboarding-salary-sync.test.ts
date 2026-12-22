@@ -161,7 +161,7 @@ describe("Onboarding / EMS salary sync into Payroll", () => {
       monthly_salary: 36000,
       effective_from: "2026-12-01",
       payment_method: "upi",
-      upi_id: "upi-on-file@upi",
+      upi_id: null,
     });
 
     // Idempotent update when called again
@@ -230,12 +230,11 @@ describe("Onboarding / EMS salary sync into Payroll", () => {
       total_minutes: 480,
     }));
 
-    // Directory load auto-hydrates & persists payroll_profiles
+    // Directory load resolves salary in-memory without mutating payroll_profiles on read path
     const dir = await listOrgPayrollDirectory(db, "org-1");
     expect(dir.employees).toHaveLength(1);
     expect(dir.employees[0].profile.monthlySalary).toBe(50000);
-    expect(db.tables.payroll_profiles).toHaveLength(1);
-    expect(db.tables.payroll_profiles[0].monthly_salary).toBe(50000);
+    expect(db.tables.payroll_profiles).toHaveLength(0);
 
     // Calculation clears MISSING_SALARY_PROFILE
     const loaded = await loadEmployeePayrollInput({

@@ -8,6 +8,10 @@ import {
   detectFileMimeAndExtension,
   ensureOnboardingDocsBucket,
 } from "@/features/onboarding/storage";
+import {
+  recordEntityAttachmentMetadata,
+  updateEntityAttachmentVerificationStatus,
+} from "@/features/attachments/server/attachment-service";
 
 export const dynamic = "force-dynamic";
 
@@ -175,6 +179,21 @@ export async function POST(
       return NextResponse.json({ error: insertErr.message || "Failed to save document record." }, { status: 500 });
     }
 
+    await recordEntityAttachmentMetadata({
+      db: supabaseAdmin,
+      organizationId: callerOrgId,
+      entityType: "employee_certificate",
+      entityId: targetUserId,
+      docType,
+      fileName: cleanFileName,
+      mimeType: detected.mime || file.type || "application/pdf",
+      fileSize: file.size,
+      storageProvider: "supabase_storage",
+      externalFileId: storagePath,
+      uploadedBy: callerUserId,
+      verificationStatus: "unverified",
+    });
+
     // Record as pending review in onboarding_profiles.education_details.verified_docs
     if (onb) {
       const edu = onb.education_details || {};
@@ -273,6 +292,15 @@ export async function PATCH(
       rejection_reason: action === "reject" ? rejectionReason || "Document rejected by HR/Admin." : null,
     };
     edu.verified_docs = verifiedDocs;
+
+    if (doc.storage_path) {
+      await updateEntityAttachmentVerificationStatus({
+        db: supabaseAdmin,
+        organizationId: authResult.context.organizationId,
+        externalFileId: doc.storage_path,
+        verificationStatus: action === "approve" ? "verified" : "rejected",
+      }).catch(() => {});
+    }
 
     // Special Education Logic:
     // If an education certificate is approved (e.g. higher than 12th or higher than Bachelor's):

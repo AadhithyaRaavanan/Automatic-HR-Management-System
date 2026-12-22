@@ -453,7 +453,9 @@ describe("Phase 8 & 9: Opt-in KPI-to-Payroll Incentives, Immutability & Confiden
     });
     expect(ineligible.kpiIncentive?.incentiveAmount).toBe(0);
     expect(ineligible.kpiIncentive?.applied).toBe(false);
-    expect(ineligible.kpiIncentive?.formulaNote).toContain("excluded by KPI incentive policy");
+    expect(ineligible.kpiIncentive?.formulaNote).toContain(
+      "Interns are permanently excluded from automatic KPI performance incentives"
+    );
     expect(ineligible.netPay).toBe(10000);
 
     // Incomplete KPI flagged for review when incompleteKpiHandling === "flag_for_review"

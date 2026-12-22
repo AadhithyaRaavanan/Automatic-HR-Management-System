@@ -732,8 +732,8 @@ describe("Phase 2 Payroll Engine (Calendar, Reconciliation, Quotas, Calculator)"
       asOfDate: "2026-12-01",
     });
     expect(internOverrideRes.kpiIncentive?.isOverridden).toBe(true);
-    expect(internOverrideRes.kpiIncentive?.incentiveAmount).toBe(1000);
-    expect(internOverrideRes.netPay).toBe(6000);
+    expect(internOverrideRes.kpiIncentive?.incentiveAmount).toBe(0);
+    expect(internOverrideRes.netPay).toBe(5000);
   });
 
   it("prorates KPI tier bonus for 5/25d mid-month joiner, enforces payable-salary % cap, surfaces formula, and blocks silent overwrite of APPROVED runs", async () => {

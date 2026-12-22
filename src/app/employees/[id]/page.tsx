@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
+import { AttachmentDropzone } from "@/components/shared/attachment-dropzone";
 import { BentoGrid } from "@/components/bento/bento-grid";
 import { BentoCard } from "@/components/bento/bento-card";
 import { computePermissionDurationMinutes } from "@/features/leave/zenxea-leave-engine";
@@ -1629,19 +1630,14 @@ function Employee360ProfileContent({ employeeId }: { employeeId: string }) {
                 </p>
               </div>
 
-              <div>
-                <label className="block font-semibold text-black mb-1">Select File (PDF, JPG, PNG)</label>
-                <input
-                  type="file"
-                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setDocFile(f);
-                  }}
-                  className="w-full text-xs text-[#808080] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-black file:text-white hover:file:bg-[#1A1A1A] cursor-pointer"
-                  required
-                />
-              </div>
+              <AttachmentDropzone
+                label="Select File (PDF, JPG, PNG)"
+                helperText="Drag & drop or browse a certificate scan (PDF, JPG, PNG · max 10MB). New uploads stay unverified until HR approves."
+                file={docFile}
+                onFileSelect={setDocFile}
+                uploading={uploadingDoc}
+                required
+              />
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E6E6E6]">
                 <button

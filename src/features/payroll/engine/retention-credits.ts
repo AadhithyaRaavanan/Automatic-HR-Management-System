@@ -123,12 +123,10 @@ export function isInternForRetentionCredits(emp: {
   const role = String(emp.role || "")
     .trim()
     .toLowerCase();
-  const designation = String(emp.designation || emp.job_title || "")
-    .trim()
-    .toLowerCase();
+  const designation = String(emp.designation || emp.job_title || "").trim();
 
   if (category === "intern" || role === "intern") return true;
-  if (designation.includes("intern")) return true;
+  if (/\bintern\b/i.test(designation) || /\bintern\b/i.test(role)) return true;
   return false;
 }
 
@@ -246,6 +244,12 @@ export function extractPayableSalaryFromPayrollRun(run: {
   const baseSalary = Number(
     bd?.monthlySalary ?? bd?.proratedBaseBeforeUnpaid ?? run?.gross_pay ?? 0
   );
+
+  if (bd && typeof bd.proratedBaseSalary === "number" && Number.isFinite(bd.proratedBaseSalary)) {
+    const lopAmount = Math.max(0, Number(bd.lopAmount ?? bd.unpaidDeduction ?? 0));
+    const payableSalary = Math.max(0, Number(bd.proratedBaseSalary));
+    return { baseSalary, payableSalary, lopAmount };
+  }
 
   if (
     bd &&

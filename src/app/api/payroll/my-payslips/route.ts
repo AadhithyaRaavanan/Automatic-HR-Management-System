@@ -96,7 +96,7 @@ export async function GET(request: NextRequest) {
       }));
 
     // Fetch employee's own payroll notifications
-    const { data: notifRows } = await db
+    const { data: notifRows, error: notifErr } = await db
       .from("notifications")
       .select("id, title, body, link, created_at, read_at")
       .eq("organization_id", auth.context.organizationId)
@@ -104,6 +104,10 @@ export async function GET(request: NextRequest) {
       .in("type", ["payroll_published", "payroll_payout"])
       .order("created_at", { ascending: false })
       .limit(15);
+
+    if (notifErr) {
+      console.error("[my-payslips] Failed to load payroll notifications:", notifErr);
+    }
 
     return NextResponse.json({
       employee: {

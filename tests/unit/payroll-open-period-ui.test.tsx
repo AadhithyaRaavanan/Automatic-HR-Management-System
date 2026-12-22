@@ -425,9 +425,7 @@ describe("PayrollRunsTab open-period preview UI", () => {
 
     expect(unresolvedCalc.unresolvedDays).toBe(missingCount);
     expect(unresolvedCalc.unpaidDays).toBe(0);
-    expect(unresolvedCalc.lopAmount).toBe(
-      Math.round((35000 / decCal.scheduledWorkingDays) * missingCount)
-    );
+    expect(unresolvedCalc.lopAmount).toBe(0);
 
     const fullHtml = renderToStaticMarkup(
       React.createElement(PayrollRunsTab, {
@@ -444,7 +442,7 @@ describe("PayrollRunsTab open-period preview UI", () => {
     expect(fullHtml).toContain("Unresolved");
     expect(fullHtml).toContain("Unpaid LOP");
     expect(fullHtml).toContain(`Unresolved: ${missingCount}d`);
-    expect(fullHtml).toContain("-₹3,889 LOP");
+    expect(fullHtml).toContain("Unpaid LOP: 0d");
 
     // Mid-month join (Nov 2026, joined 2026-11-16)
     const midJoinEmp = { ...baseEmp, joinedOn: "2026-11-16" };

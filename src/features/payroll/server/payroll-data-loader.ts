@@ -51,6 +51,7 @@ export interface DirectoryPayrollEmployee {
   department: string;
   designation: string;
   joinedOn: string;
+  exitDate?: string | null;
   status: string;
   profile: {
     id: string | null;
@@ -189,9 +190,6 @@ export async function syncEmployeePayrollSalaryProfile(params: {
       : "upi";
 
     let upiId = String(existing?.upi_id || "").trim();
-    if (paymentMethod === "upi" && !upiId) {
-      upiId = "upi-on-file@upi";
-    }
 
     const currentMonthStart = `${new Date().toISOString().slice(0, 7)}-01`;
     const effectiveDate =
@@ -204,14 +202,10 @@ export async function syncEmployeePayrollSalaryProfile(params: {
       employee_id: employeeId,
       monthly_salary: salary,
       payment_method: paymentMethod,
-      upi_id: paymentMethod === "upi" ? upiId : upiId || null,
+      upi_id: paymentMethod === "upi" ? upiId || null : upiId || null,
       upi_id_masked:
         existing?.upi_id_masked ||
-        (paymentMethod === "upi"
-          ? upiId === "upi-on-file@upi"
-            ? "UPI"
-            : maskUpiId(upiId)
-          : null),
+        (paymentMethod === "upi" ? (upiId ? maskUpiId(upiId) : null) : null),
       bank_name: storedBankName || null,
       account_holder: storedHolder || null,
       account_number_last4: storedBankAcct
@@ -429,10 +423,9 @@ export async function listOrgPayrollDirectory(
   let { data: empRows, error: empErr } = await db
     .from("employees")
     .select(
-      "id, full_name, email, joined_on, status, departments:department_id(name), job_titles:job_title_id(title_name)"
+      "id, full_name, email, joined_on, exit_date, status, departments:department_id(name), job_titles:job_title_id(title_name)"
     )
     .eq("organization_id", organizationId)
-    .eq("status", "active")
     .order("full_name", { ascending: true });
 
   if (
@@ -441,14 +434,30 @@ export async function listOrgPayrollDirectory(
       String(empErr.message || "")
     )
   ) {
-    const fallbackRes = await db
+    const noExitRes = await db
       .from("employees")
-      .select("id, full_name, email, joined_on, status")
+      .select(
+        "id, full_name, email, joined_on, status, departments:department_id(name), job_titles:job_title_id(title_name)"
+      )
       .eq("organization_id", organizationId)
-      .eq("status", "active")
       .order("full_name", { ascending: true });
-    empRows = fallbackRes.data;
-    empErr = fallbackRes.error;
+    empRows = noExitRes.data;
+    empErr = noExitRes.error;
+
+    if (
+      empErr &&
+      /column .* does not exist|could not find|relationship|schema cache/i.test(
+        String(empErr.message || "")
+      )
+    ) {
+      const fallbackRes = await db
+        .from("employees")
+        .select("id, full_name, email, joined_on, status")
+        .eq("organization_id", organizationId)
+        .order("full_name", { ascending: true });
+      empRows = fallbackRes.data;
+      empErr = fallbackRes.error;
+    }
   }
 
   if (empErr) {
@@ -500,7 +509,13 @@ export async function listOrgPayrollDirectory(
     if (Array.isArray(onbRes?.data)) {
       onboardingRows = onbRes.data;
     }
-    if (!runsRes?.error && Array.isArray(runsRes?.data)) {
+    if (runsRes?.error) {
+      if (isMissingPayrollTableError(runsRes.error)) {
+        migrationPending = true;
+      } else {
+        throw new Error(runsRes.error.message || "Failed to load payroll runs.");
+      }
+    } else if (Array.isArray(runsRes?.data)) {
       runRows = runsRes.data;
     }
   } catch (err: any) {
@@ -523,7 +538,7 @@ export async function listOrgPayrollDirectory(
   for (const r of runRows) {
     if (!r?.employee_id || latestRunSalaryByEmpId.has(r.employee_id)) continue;
     const runStatus = String(r?.status || "").trim().toUpperCase();
-    if (runStatus !== "PUBLISHED" && runStatus !== "PAID") continue;
+    if (runStatus !== "PAYOUT_PENDING" && runStatus !== "PAID") continue;
     const derived = resolveMonthlySalaryFromBreakdown(r.calculation_breakdown);
     if (derived > 0) {
       latestRunSalaryByEmpId.set(r.employee_id, {
@@ -565,35 +580,7 @@ export async function listOrgPayrollDirectory(
     }
   }
 
-  if (missingSalaryEmpIds.length > 0 && !migrationPending) {
-    await Promise.all(
-      (empRows || [])
-        .filter((e: any) => missingSalaryEmpIds.includes(e.id))
-        .map(async (e: any) => {
-          const onb = onboardingByEmpId.get(e.id);
-          const auditLog = auditSalaryByEmpId.get(e.id);
-          const fallbackSal = extractOnboardingSalaryAmount({
-            employee: e,
-            onboarding: onb,
-            auditLog,
-          });
-          if (fallbackSal > 0) {
-            const syncRes = await syncEmployeePayrollSalaryProfile({
-              db,
-              organizationId,
-              employeeId: e.id,
-              monthlySalary: fallbackSal,
-              effectiveFrom: e.joined_on || null,
-              onboarding: onb,
-              preserveExistingPositive: true,
-            });
-            if (syncRes.profile) {
-              profileByEmpId.set(e.id, syncRes.profile);
-            }
-          }
-        })
-    );
-  }
+  // Note: read path does NOT write to payroll_profiles; onboarding/audit_logs fallback is resolved in-memory below.
 
   const employees: DirectoryPayrollEmployee[] = (empRows || []).map((e: any) => {
     const prof = profileByEmpId.get(e.id);
@@ -644,6 +631,7 @@ export async function listOrgPayrollDirectory(
       department: normalizePayrollDepartmentLabel(deptObj?.name),
       designation: jobTitleObj?.title_name || "Team Member",
       joinedOn: resolveEmployeeJoinedOn(e, onb),
+      exitDate: e.exit_date ? String(e.exit_date).slice(0, 10) : null,
       status: e.status || "active",
       profile: {
         id: prof?.id || null,
@@ -710,12 +698,21 @@ export async function loadEmployeePayrollInput(params: {
       const extWithTitle = await db
         .from("employees")
         .select(
-          "id, full_name, email, joined_on, status, timezone, expected_office_days, employment_category, job_titles:job_title_id(title_name)"
+          "id, full_name, email, joined_on, exit_date, status, timezone, expected_office_days, employment_category, job_titles:job_title_id(title_name)"
         )
         .eq("id", employeeId)
         .eq("organization_id", organizationId)
         .maybeSingle();
       if (!extWithTitle?.error) return extWithTitle;
+      const extWithTitleNoExit = await db
+        .from("employees")
+        .select(
+          "id, full_name, email, joined_on, status, timezone, expected_office_days, employment_category, job_titles:job_title_id(title_name)"
+        )
+        .eq("id", employeeId)
+        .eq("organization_id", organizationId)
+        .maybeSingle();
+      if (!extWithTitleNoExit?.error) return extWithTitleNoExit;
       const ext = await db
         .from("employees")
         .select("id, full_name, email, joined_on, status, timezone, expected_office_days, employment_category")
@@ -774,7 +771,7 @@ export async function loadEmployeePayrollInput(params: {
           .gte("work_date", tempCal.monthStart)
           .lte("work_date", tempCal.monthEnd)
       )
-      .catch(() => ({ data: [] })),
+      .catch((err: any) => ({ data: null, error: err })),
     Promise.resolve()
       .then(() =>
         db
@@ -787,7 +784,7 @@ export async function loadEmployeePayrollInput(params: {
           .lte("start_date", tempCal.monthEnd)
           .gte("end_date", tempCal.monthStart)
       )
-      .catch(() => ({ data: [] })),
+      .catch((err: any) => ({ data: null, error: err })),
     Promise.resolve()
       .then(() =>
         db
@@ -800,7 +797,7 @@ export async function loadEmployeePayrollInput(params: {
           .lte("period_start", tempCal.monthEnd)
           .gte("period_end", tempCal.monthStart)
       )
-      .catch(() => ({ data: [] })),
+      .catch((err: any) => ({ data: null, error: err })),
     Promise.resolve()
       .then(() =>
         db
@@ -811,7 +808,7 @@ export async function loadEmployeePayrollInput(params: {
           .gte("date", tempCal.monthStart)
           .lte("date", tempCal.monthEnd)
       )
-      .catch(() => ({ data: [] })),
+      .catch((err: any) => ({ data: null, error: err })),
     Promise.resolve()
       .then(() =>
         db
@@ -821,8 +818,22 @@ export async function loadEmployeePayrollInput(params: {
           .gte("date", tempCal.monthStart)
           .lte("date", tempCal.monthEnd)
       )
-      .catch(() => ({ data: [] })),
+      .catch((err: any) => ({ data: null, error: err })),
   ]);
+
+  const queryErrors: Array<[string, any]> = [
+    ["attendance_days", attRes?.error],
+    ["regularization_requests", regRes?.error],
+    ["leave_requests", leaveReqRes?.error],
+    ["leave_balances", balRes?.error],
+    ["holidays", holRes?.error],
+    ["company_days_off", dayOffRes?.error],
+  ];
+  for (const [tableName, qErr] of queryErrors) {
+    if (qErr && !isMissingPayrollTableError(qErr)) {
+      throw new Error(`Failed to load ${tableName}: ${qErr.message || "database error"}`);
+    }
+  }
 
   const empRow = empRes?.data;
   const empErr = empRes?.error;
@@ -837,6 +848,7 @@ export async function loadEmployeePayrollInput(params: {
     full_name: empRow.full_name,
     email: empRow.email,
     joined_on: resolveEmployeeJoinedOn(empRow, onbRow),
+    exit_date: empRow.exit_date ? String(empRow.exit_date).slice(0, 10) : null,
     status: empRow.status,
     timezone: empRow.timezone,
     expected_office_days: Array.isArray(empRow.expected_office_days)
@@ -882,28 +894,15 @@ export async function loadEmployeePayrollInput(params: {
       auditLog: auditRow,
     });
     if (fallbackSal > 0) {
-      const syncRes = await syncEmployeePayrollSalaryProfile({
-        db,
-        organizationId,
-        employeeId,
-        monthlySalary: fallbackSal,
-        effectiveFrom: empRow.joined_on || null,
-        onboarding: onbRow,
-        preserveExistingPositive: true,
-      });
-      if (syncRes.profile) {
-        profRow = syncRes.profile;
-      } else {
-        salaryProfile = {
-          id: profRow?.id || `onb-${employeeId}`,
-          employee_id: employeeId,
-          monthly_salary: fallbackSal,
-          earnings: [],
-          fixed_deductions: [],
-          effective_from: empRow.joined_on || null,
-          effective_to: null,
-        };
-      }
+      salaryProfile = {
+        id: profRow?.id || `onb-${employeeId}`,
+        employee_id: employeeId,
+        monthly_salary: fallbackSal,
+        earnings: [],
+        fixed_deductions: [],
+        effective_from: empRow.joined_on || null,
+        effective_to: null,
+      };
     }
   }
   if (profRow) {
@@ -936,7 +935,7 @@ export async function loadEmployeePayrollInput(params: {
     if (paymentMethod === "upi") {
       maskedPaymentDestination =
         profRow.upi_id_masked ||
-        (profRow.upi_id && profRow.upi_id !== "upi-on-file@upi" ? maskUpiId(profRow.upi_id) : "UPI");
+        (profRow.upi_id ? maskUpiId(profRow.upi_id) : "UPI");
     } else if (paymentMethod === "payout_link") {
       const hasContact = Boolean(
         profRow.payout_link_contact_masked ||
@@ -1007,12 +1006,26 @@ export async function loadEmployeePayrollInput(params: {
   const regRows = (regRes?.data || []).filter(
     (r: any) => Boolean(cutoffEnd) && String(r.work_date || "") <= cutoffEnd!
   );
-  const regularizations: PayrollRegularizationInput[] = regRows.map((r: any) => ({
-    id: r.id,
-    work_date: r.work_date,
-    status: r.status,
-    resolved_status: "present",
-  }));
+  const regularizations: PayrollRegularizationInput[] = regRows.map((r: any) => {
+    let requestedMinutes: number | undefined =
+      typeof r.requested_minutes === "number" && Number.isFinite(r.requested_minutes)
+        ? r.requested_minutes
+        : undefined;
+    if (requestedMinutes === undefined && r.requested_in && r.requested_out) {
+      const inMs = Date.parse(String(r.requested_in));
+      const outMs = Date.parse(String(r.requested_out));
+      if (Number.isFinite(inMs) && Number.isFinite(outMs) && outMs > inMs) {
+        requestedMinutes = Math.round((outMs - inMs) / 60000);
+      }
+    }
+    return {
+      id: r.id,
+      work_date: r.work_date,
+      status: r.status,
+      ...(requestedMinutes !== undefined ? { requested_minutes: requestedMinutes } : {}),
+      ...(r.resolved_status ? { resolved_status: r.resolved_status } : {}),
+    };
+  });
 
   const leaveReqRows = leaveReqRes?.data;
   const seenLeaveIds = new Set<string>();
@@ -1416,6 +1429,7 @@ export async function buildPayrollMonthOverview(params: {
   organizationId: string;
   monthKey: string;
   employeesOverride?: DirectoryPayrollEmployee[];
+  includeInactive?: boolean;
 }): Promise<{ rows: PayrollMonthOverviewRow[]; migrationPending: boolean }> {
   const { db, organizationId, monthKey } = params;
 
@@ -1488,31 +1502,41 @@ export async function buildPayrollMonthOverview(params: {
   const expectedDivisorMode = activePolicy.divisorMode || "scheduled_working_days";
 
   const latestRunByEmp = new Map<string, any>();
-  try {
-    const { data: runRows, error: runErr } = await db
-      .from("payroll_runs")
-      .select("*")
-      .eq("organization_id", organizationId)
-      .eq("payroll_month", monthKey)
-      .order("run_version", { ascending: false });
+  const { data: runRows, error: runErr } = await db
+    .from("payroll_runs")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("payroll_month", monthKey)
+    .order("run_version", { ascending: false });
 
-    if (runErr && isMissingPayrollTableError(runErr)) {
+  if (runErr) {
+    if (isMissingPayrollTableError(runErr)) {
       migrationPending = true;
-    } else if (Array.isArray(runRows)) {
-      for (const row of runRows) {
-        if (row?.employee_id && !latestRunByEmp.has(row.employee_id)) {
-          latestRunByEmp.set(row.employee_id, row);
-        }
+    } else {
+      throw new Error(runErr.message || "Failed to load payroll runs for month overview.");
+    }
+  } else if (Array.isArray(runRows)) {
+    for (const row of runRows) {
+      if (row?.employee_id && !latestRunByEmp.has(row.employee_id)) {
+        latestRunByEmp.set(row.employee_id, row);
       }
     }
-  } catch {
-    // fallback to live calculation below
   }
+
+  // Include active employees plus inactive/exited employees with activity in this month
+  const activeOrMonthEmployees = params.includeInactive
+    ? employees
+    : employees.filter(
+        (emp) =>
+          String(emp.status).toLowerCase() !== "inactive" ||
+          latestRunByEmp.has(emp.employeeId) ||
+          Boolean(emp.exitDate && emp.exitDate >= tempCal.monthStart)
+      );
 
   const rows: PayrollMonthOverviewRow[] = [];
   const CHUNK_SIZE = 6;
-  for (let i = 0; i < employees.length; i += CHUNK_SIZE) {
-    const chunk = employees.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < activeOrMonthEmployees.length; i += CHUNK_SIZE) {
+    const chunk = activeOrMonthEmployees.slice(i, i + CHUNK_SIZE);
     const chunkRows = await Promise.all(
       chunk.map(async (emp) => {
         const persistedRun = latestRunByEmp.get(emp.employeeId) || null;
@@ -1550,13 +1574,23 @@ export async function buildPayrollMonthOverview(params: {
             run: Number.isFinite(calculation.netPay) ? null : persistedRun,
             calculation,
           });
-        } catch {
-          return summarizePayrollOverviewRow({
-            employee: emp,
-            monthKey,
-            run: persistedRun,
-            calculation: null,
-          });
+        } catch (err: any) {
+          return {
+            employeeId: emp.employeeId,
+            fullName: emp.fullName,
+            department: emp.department,
+            designation: emp.designation,
+            status: "Blocked" as const,
+            issueCount: 1,
+            primaryIssue: err?.message || "Failed to load payroll inputs",
+            payableDays: 0,
+            scheduledDays: expectedMonthCal.scheduledWorkingDays,
+            eligibleDays: expectedMonthCal.eligibleWorkingDays,
+            netPay: 0,
+            unresolvedDays: 0,
+            unpaidDays: 0,
+            needsReview: true,
+          };
         }
       })
     );

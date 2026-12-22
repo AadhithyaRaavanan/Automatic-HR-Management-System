@@ -61,6 +61,13 @@ export async function initiatePayrollPayout(
   if (!run) {
     return { ok: false, code: "NOT_FOUND", error: "Payroll run snapshot not found." };
   }
+  if (run.employee_id === params.actorId || run.approved_by === params.actorId) {
+    return {
+      ok: false,
+      code: "SELF_PAYOUT_FORBIDDEN",
+      error: "Forbidden: Maker-checker separation prohibits initiating payout for a payroll run you approved or own.",
+    };
+  }
 
   const idemKey =
     params.idempotencyKey?.trim() ||
@@ -204,17 +211,16 @@ export async function reconcilePayrollPayout(
   }
 
   if (
-    params.callerRole &&
-    params.callerRole !== "admin" &&
     actorId &&
-    run.approved_by &&
-    run.approved_by === actorId
+    (run.approved_by === actorId ||
+      run.created_by === actorId ||
+      run.employee_id === actorId)
   ) {
     return {
       ok: false,
       code: "SELF_VERIFICATION_FORBIDDEN",
       error:
-        "Forbidden: Maker-checker separation prohibits verifying settlement (UTR) for a payroll run you approved.",
+        "Forbidden: Maker-checker separation prohibits verifying settlement (UTR) for a payroll run you created, approved, or own.",
     };
   }
 
@@ -231,15 +237,17 @@ export async function reconcilePayrollPayout(
   }
 
   if (params.providerStatus === "SETTLED" && trimmedRef.length >= 6) {
-    let dupCheckRes: any = null;
-    try {
-      dupCheckRes = await db
-        .from("payroll_runs")
-        .select("id, employee_id, payroll_month, run_version, payout_reference")
-        .eq("organization_id", params.organizationId)
-        .eq("payout_reference", trimmedRef);
-    } catch {
-      dupCheckRes = null;
+    const dupCheckRes = await db
+      .from("payroll_runs")
+      .select("id, employee_id, payroll_month, run_version, payout_reference")
+      .eq("organization_id", params.organizationId)
+      .eq("payout_reference", trimmedRef);
+    if (dupCheckRes?.error) {
+      return {
+        ok: false,
+        code: "DB_ERROR",
+        error: dupCheckRes.error.message || "Failed to verify duplicate UTR reference.",
+      };
     }
     const dupRows = Array.isArray(dupCheckRes?.data)
       ? dupCheckRes.data
@@ -287,17 +295,27 @@ export async function reconcilePayrollPayout(
     const expectedNet = revisionDelta.hasPriorPaid
       ? revisionDelta.payableDelta
       : Number(run.net_pay || 0);
+    const hasExplicitSettledAmount =
+      typeof params.settledAmount === "number" &&
+      Number.isFinite(params.settledAmount) &&
+      params.settledAmount >= 0;
     const amountMatches =
-      params.settledAmount === undefined ||
-      params.settledAmount === null ||
+      hasExplicitSettledAmount &&
       Math.abs(Number(params.settledAmount) - expectedNet) < 0.01;
 
-    if (!hasValidRef || !amountMatches) {
+    // Only a SETTLED after FAILED is "late". A run already in RECONCILIATION_REQUIRED
+    // must be able to reach PAID once a valid reference and exact amount are supplied.
+    if (run.status === "FAILED") {
+      targetStatus = "RECONCILIATION_REQUIRED";
+      reconciliationReason = `Late SETTLED callback received while run was in ${run.status} (ref: ${trimmedRef || "none"}, settledAmount: ${params.settledAmount ?? "unspecified"}); manual reconciliation review required.`;
+    } else if (!hasValidRef || !amountMatches) {
       targetStatus = "RECONCILIATION_REQUIRED";
       reconciliationReason = !hasValidRef
         ? isSyntheticInternalPayoutReference(trimmedRef)
           ? `Rejected internal placeholder reference (${trimmedRef}). Provide a verified provider/bank transaction ID.`
           : "Missing or invalid provider transaction ID/UTR (minimum 6 characters) on settlement callback."
+        : !hasExplicitSettledAmount
+        ? `Missing settledAmount on SETTLED callback (expected ${expectedNet}).`
         : `Settled amount (${params.settledAmount}) does not match expected payable amount (${expectedNet}).`;
     } else {
       targetStatus = "PAID";
@@ -310,7 +328,7 @@ export async function reconcilePayrollPayout(
     db,
     organizationId: params.organizationId,
     runId: run.id,
-    actorId: actorId || run.created_by || run.employee_id,
+    actorId,
     toStatus: targetStatus,
     payoutIdempotencyKey: run.payout_idempotency_key || params.payoutIdempotencyKey || undefined,
     payoutReference:

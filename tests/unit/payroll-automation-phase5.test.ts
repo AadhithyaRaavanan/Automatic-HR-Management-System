@@ -33,6 +33,12 @@ import {
 import { buildPayslipPdfBytes } from "@/features/payroll/payslip-pdf";
 import { sanitizePayrollAuditDetails } from "@/features/payroll/persistence";
 
+// Distinct actors for each maker-checker role; none of them is the paid employee (emp-good).
+const CREATOR_ID = "hr-creator-1";
+const APPROVER_ID = "admin-approver-1";
+const PAYOUT_INITIATOR_ID = "admin-payout-1";
+const SETTLEMENT_VERIFIER_ID = "admin-verifier-1";
+
 function createPhase5MockDb() {
   const orgs = [{ id: "org-1", name: "Zen Xea", status: "active" }];
   const employees = [
@@ -215,6 +221,8 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       payroll_month: "2026-11",
       run_version: 1,
       status: "APPROVED",
+      created_by: CREATOR_ID,
+      approved_by: APPROVER_ID,
       net_pay: 15000,
       payment_method: "upi",
       masked_payment_destination: "aa••••ma@okaxis",
@@ -227,7 +235,7 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       db,
       organizationId: "org-1",
       runId: "run-1",
-      actorId: "admin-1",
+      actorId: PAYOUT_INITIATOR_ID,
       providerName: "RazorpayX",
     });
     expect(init1.ok).toBe(true);
@@ -240,7 +248,7 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       db,
       organizationId: "org-1",
       runId: "run-1",
-      actorId: "admin-1",
+      actorId: PAYOUT_INITIATOR_ID,
     });
     expect(initReplay.ok).toBe(true);
     if (initReplay.ok) expect(initReplay.idempotentReplay).toBe(true);
@@ -257,7 +265,7 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       db,
       organizationId: "org-1",
       runId: "run-1",
-      actorId: "admin-1",
+      actorId: SETTLEMENT_VERIFIER_ID,
       providerStatus: "SETTLED",
       paymentReference: "UTR123456",
       settledAmount: 14000,
@@ -270,7 +278,7 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       db,
       organizationId: "org-1",
       runId: "run-1",
-      actorId: "admin-1",
+      actorId: SETTLEMENT_VERIFIER_ID,
       providerStatus: "SETTLED",
       paymentReference: "UTR999888777",
       settledAmount: 15000,
@@ -297,6 +305,40 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
     if (paidReplay.ok) expect(paidReplay.idempotentReplay).toBe(true);
 
     expect(auditLogs.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it.each([
+    ["creator", CREATOR_ID],
+    ["approver", APPROVER_ID],
+    ["paid employee", "emp-good"],
+  ])("forbids the run's %s from verifying its settlement", async (_role, actorId) => {
+    const { db, runs } = createPhase5MockDb();
+    runs.push({
+      id: "run-self",
+      organization_id: "org-1",
+      employee_id: "emp-good",
+      payroll_month: "2026-11",
+      run_version: 1,
+      status: "PAYOUT_PENDING",
+      created_by: CREATOR_ID,
+      approved_by: APPROVER_ID,
+      net_pay: 15000,
+      payment_method: "upi",
+      payout_reference: null,
+    });
+
+    const res = await reconcilePayrollPayout({
+      db,
+      organizationId: "org-1",
+      runId: "run-self",
+      actorId,
+      providerStatus: "SETTLED",
+      paymentReference: "UTR555444333",
+      settledAmount: 15000,
+    });
+    expect(res).toMatchObject({ ok: false, code: "SELF_VERIFICATION_FORBIDDEN" });
+    expect(runs[0].status).toBe("PAYOUT_PENDING");
+    expect(runs[0].payout_reference).toBeNull();
   });
 
   it("3. Restricts payout methods to automated digital rails, masks PII, and requires UTR for payout_link", async () => {
@@ -346,6 +388,8 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
         payroll_month: "2026-11",
         run_version: 1,
         status: "APPROVED",
+        created_by: CREATOR_ID,
+        approved_by: APPROVER_ID,
         net_pay: 15000,
         payment_method: "cheque",
         masked_payment_destination: "Cheque",
@@ -360,6 +404,8 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
         payroll_month: "2026-11",
         run_version: 2,
         status: "APPROVED",
+        created_by: CREATOR_ID,
+        approved_by: APPROVER_ID,
         net_pay: 15000,
         payment_method: "payout_link",
         masked_payment_destination: `Automated Payout Link (${maskedLink})`,
@@ -373,7 +419,7 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       db,
       organizationId: "org-1",
       runId: "run-offline",
-      actorId: "admin-1",
+      actorId: PAYOUT_INITIATOR_ID,
     });
     expect(blockedRes.ok).toBe(false);
     if (!blockedRes.ok) expect(blockedRes.code).toBe("UNSUPPORTED_PAYMENT_METHOD");
@@ -382,7 +428,7 @@ describe("Phase 5 Scheduled Drafts, Transition-Once Notifications & Payout Recon
       db,
       organizationId: "org-1",
       runId: "run-link",
-      actorId: "admin-1",
+      actorId: PAYOUT_INITIATOR_ID,
     });
     expect(initLink.ok).toBe(true);
     if (initLink.ok) expect(initLink.run.status).toBe("PAYOUT_PENDING");

@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { Database, EmployeeRole } from "@/types/database.types";
 import { isDemoModeEnabled } from "@/lib/config/demo";
+import { sanitizeRedirectPath } from "@/features/auth/redirect";
 import { applySecurityHeaders } from "@/lib/security/headers";
 import {
   FEATURES,
@@ -210,17 +211,18 @@ export async function updateSession(request: NextRequest) {
 
   // If authenticated user visits login (do not loop if an error state explicitly landed on /login)
   if (isTokenValid && pathname === "/login" && !request.nextUrl.searchParams.get("error")) {
-    // If user has an active enrolled TOTP factor but has not verified AAL2, route to MFA challenge
-    const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-    if (aalData?.nextLevel === "aal2" && aal !== "aal2") {
-      const url = request.nextUrl.clone();
-      url.pathname = "/mfa-challenge";
-      return NextResponse.redirect(url);
-    }
+    try {
+      const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aalData?.nextLevel === "aal2" && aal !== "aal2") {
+        const url = request.nextUrl.clone();
+        url.pathname = "/mfa-challenge";
+        return NextResponse.redirect(url);
+      }
+    } catch {}
 
-    const url = request.nextUrl.clone();
-    url.pathname = "/";
-    return NextResponse.redirect(url);
+    const safeTarget = sanitizeRedirectPath(request.nextUrl.searchParams.get("redirect"), "/");
+    const targetUrl = new URL(safeTarget, request.url);
+    return NextResponse.redirect(targetUrl);
   }
 
   // Role-Based Route Guards (RBAC) & Multi-Factor Authentication Enforcement

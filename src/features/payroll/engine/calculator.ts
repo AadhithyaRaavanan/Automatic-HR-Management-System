@@ -106,6 +106,15 @@ export function calculateEmployeePayroll(
     });
   }
 
+  if (calendar.isFuturePeriod) {
+    exceptions.push({
+      code: "FUTURE_PERIOD_BLOCKED",
+      severity: "blocking",
+      message: `Month ${input.monthKey} is a future period (as of ${calendar.asOfDate}); future-month payroll cannot be approved or paid.`,
+      sourceIds: [input.monthKey],
+    });
+  }
+
   const activeSegments = (
     input.salarySegments && input.salarySegments.length > 0
       ? input.salarySegments
@@ -181,16 +190,23 @@ export function calculateEmployeePayroll(
   const payableWorkingDays =
     reconciled.actualWorkedDays + reconciled.paidLeaveDays + extraWeeklyOffDays;
 
-  if (activeSegments.length > 1 && calendar.eligibleCalendarDates.length > 0) {
-    // Mid-month salary revision: compute daily contribution per effective salary segment
+  if (calendar.isFuturePeriod) {
+    proratedBaseBeforeUnpaidRaw = 0;
+    unpaidDeductionRaw = 0;
+  } else if (activeSegments.length > 1 && calendar.eligibleCalendarDates.length > 0) {
+    // Mid-month salary revision: validate coverage and compute daily contribution per effective salary segment
     const reconByDate = new Map(reconciled.dailyReconciliations.map((d) => [d.date, d]));
+    let uncoveredSegmentDates = 0;
+    let overlappingSegmentDates = 0;
     for (const date of calendar.eligibleCalendarDates) {
-      const seg =
-        activeSegments.find(
-          (s) =>
-            (!s.effective_from || date >= s.effective_from) &&
-            (!s.effective_to || date <= s.effective_to)
-        ) || primaryProfile;
+      const matchingSegments = activeSegments.filter(
+        (s) =>
+          (!s.effective_from || date >= s.effective_from) &&
+          (!s.effective_to || date <= s.effective_to)
+      );
+      if (matchingSegments.length === 0) uncoveredSegmentDates += 1;
+      if (matchingSegments.length > 1) overlappingSegmentDates += 1;
+      const seg = matchingSegments[0] || primaryProfile;
       const segSalary = Math.max(0, Number(seg?.monthly_salary || 0));
       const segDaily = divisorDays > 0 ? segSalary / divisorDays : 0;
       const dayRecon = reconByDate.get(date);
@@ -212,19 +228,18 @@ export function calculateEmployeePayroll(
         }
       }
     }
+    if (uncoveredSegmentDates > 0 || overlappingSegmentDates > 0) {
+      exceptions.push({
+        code: "INVALID_POLICY",
+        severity: "warning",
+        message: `Salary segment coverage anomaly (${uncoveredSegmentDates} uncovered, ${overlappingSegmentDates} overlapping day(s)).`,
+        sourceIds: activeSegments.map((s) => s.id),
+      });
+    }
     if (extraWeeklyOffDays > 0) {
       proratedBaseBeforeUnpaidRaw += dailyRateRaw * extraWeeklyOffDays;
     }
-  // } else if (policy.divisorMode === "24_days") {
-  //   // 24-day divisor: dailyRate = monthlySalary / 24, earned salary = dailyRate * payableWorkingDays
-  //   proratedBaseBeforeUnpaidRaw = dailyRateRaw * payableWorkingDays;
-  //   unpaidDeductionRaw = 0;
-
-
-
-
-
-      } else if (policy.divisorMode === "24_days") {
+  } else if (policy.divisorMode === "24_days") {
     // 24-day divisor: dailyRate = monthlySalary / 24;
     // Prorate base by eligible working days when mid-month join/exit applies,
     // and deduct unpaid/LOP days at dailyRateRaw (never exceeding monthlySalary for full eligible attendance).
@@ -317,14 +332,43 @@ export function calculateEmployeePayroll(
         : null;
     const dataStatus = snap?.dataStatus || (rawScore !== null ? "complete" : "unavailable");
     const isKpiIncomplete =
-      rawScore === null || dataStatus === "insufficient" || dataStatus === "unavailable";
+      rawScore === null ||
+      dataStatus === "partial" ||
+      dataStatus === "insufficient" ||
+      dataStatus === "unavailable";
 
     let rawIncentive = 0;
     let formulaNote = "";
 
     if (hasManualOverride) {
-      rawIncentive = Math.max(0, Number(snap!.manualOverrideAmount));
-      formulaNote = `Manual HR/Admin override (${snap?.manualOverrideReason || "approved"})`;
+      if (isIntern) {
+        rawIncentive = 0;
+        formulaNote = "Interns are permanently excluded from KPI performance incentives";
+      } else if (
+        snap?.manualOverrideActorId &&
+        snap.manualOverrideActorId === input.employee.id
+      ) {
+        rawIncentive = 0;
+        formulaNote = "Self-approved KPI manual override is prohibited";
+        exceptions.push({
+          code: "INVALID_POLICY",
+          severity: "blocking",
+          message: "Maker-checker separation prohibits approving your own KPI incentive override.",
+          sourceIds: [input.employee.id],
+        });
+      } else {
+        rawIncentive = Math.max(0, Number(snap!.manualOverrideAmount));
+        formulaNote = `Manual HR/Admin override (${snap?.manualOverrideReason || "approved"})`;
+        if (
+          typeof kpiCfg.maxIncentiveCap === "number" &&
+          Number.isFinite(kpiCfg.maxIncentiveCap) &&
+          kpiCfg.maxIncentiveCap >= 0 &&
+          rawIncentive > kpiCfg.maxIncentiveCap
+        ) {
+          rawIncentive = kpiCfg.maxIncentiveCap;
+          formulaNote = `${formulaNote} (capped at Rs. ${Math.round(kpiCfg.maxIncentiveCap)})`;
+        }
+      }
     } else if (isIntern) {
       rawIncentive = 0;
       formulaNote = "Interns are permanently excluded from automatic KPI performance incentives";
@@ -501,6 +545,7 @@ export function calculateEmployeePayroll(
   const otherDeductionsTotal = applyPayrollRounding(fixedDeductionsSumRaw, policy.roundingMode);
   const totalDeductions = applyPayrollRounding(totalDeductionsRaw, policy.roundingMode);
   const netPay = applyPayrollRounding(netPayRaw, policy.roundingMode);
+  const roundingDelta = Number((netPay - (grossPay - totalDeductions)).toFixed(2));
 
   const hasBlockingExceptions = exceptions.some((e) => e.severity === "blocking");
   const payoutDayOfMonth =
@@ -543,6 +588,7 @@ export function calculateEmployeePayroll(
     lopAmount,
     otherDeductionsTotal,
     totalDeductions,
+    roundingDelta,
     netPay,
     ...(kpiIncentiveSummary ? { kpiIncentive: kpiIncentiveSummary } : {}),
     sourceIds: {

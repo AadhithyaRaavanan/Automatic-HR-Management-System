@@ -219,6 +219,16 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
               (latestApprovedReg.requested_minutes ?? 480) >= 240))
       );
 
+      const workedOnWeeklyOffFraction = !workedOnWeeklyOff
+        ? 0
+        : latestApprovedReg
+        ? regStatus === "half_day"
+          ? 0.5
+          : 1
+        : offStatus === "half_day"
+        ? 0.5
+        : 1;
+
       const notes = [
         holidayDateSet.has(date)
           ? "Declared paid holiday (non-deductible)"
@@ -243,7 +253,7 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
           : holidayDateSet.has(date)
           ? "holiday"
           : offStatus || "weekend",
-        workedFraction: 0,
+        workedFraction: workedOnWeeklyOffFraction,
         paidLeaveFraction: 0,
         unpaidFraction: 0,
         payableFraction: 1,
@@ -540,7 +550,7 @@ export function reconcilePayrollAttendanceAndLeaves(params: {
       unpaidDays += day.unpaidFraction;
       unresolvedDays += day.unresolvedFraction || 0;
     } else if (day.isEligibleDay && day.attendanceStatus === "weekly_off_worked") {
-      weeklyOffWorkedDays += 1;
+      weeklyOffWorkedDays += day.workedFraction > 0 ? day.workedFraction : 1;
     }
   }
 

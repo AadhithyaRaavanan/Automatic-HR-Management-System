@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { PhoneCountryInput, validateCombinedPhone } from "@/components/shared/phone-country-input";
 import {
+  AttachmentDropzone,
+  type AttachmentPreviewItem,
+} from "@/components/shared/attachment-dropzone";
+import {
   CheckCircle2,
   Upload,
   ArrowRight,
@@ -133,6 +137,8 @@ export default function OnboardingPage() {
   const [uanNumber, setUanNumber] = React.useState("");
 
   // Uploaded Documents List
+  const [supportingAttachments, setSupportingAttachments] = React.useState<AttachmentPreviewItem[]>([]);
+  const [uploadingSupportingAttachment, setUploadingSupportingAttachment] = React.useState(false);
   const [documents, setDocuments] = React.useState<OnboardingDocRecord[]>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -1398,6 +1404,54 @@ export default function OnboardingPage() {
                     />
                   </label>
                 </div>
+
+                {/* Reusable Attachment Dropzone for Supporting Scans */}
+                <div className="pt-2">
+                  <AttachmentDropzone
+                    label="Supporting Certificate & Scan Attachments (Optional)"
+                    helperText="Drop additional scans or proofs (PDF, JPG, PNG · max 10MB). Marked unverified until HR reviews."
+                    uploading={uploadingSupportingAttachment}
+                    existingAttachments={supportingAttachments}
+                    onFileSelect={async (pickedFile) => {
+                      if (!pickedFile) return;
+                      setUploadingSupportingAttachment(true);
+                      try {
+                        const { data: sessionData } = await supabase.auth.getSession();
+                        const headers: Record<string, string> = {};
+                        if (sessionData?.session?.access_token) {
+                          headers["Authorization"] = `Bearer ${sessionData.session.access_token}`;
+                        }
+                        const fd = new FormData();
+                        fd.append("file", pickedFile);
+                        fd.append("entityType", "onboarding_document");
+                        fd.append("entityId", employeeMeta.employeeId || "self");
+                        fd.append("docType", "additional_cert");
+                        const res = await fetch("/api/attachments", {
+                          method: "POST",
+                          headers,
+                          body: fd,
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(data.error || "Attachment upload failed.");
+                        setSupportingAttachments((prev) => [
+                          {
+                            id: data.attachment?.id || `${Date.now()}-${pickedFile.name}`,
+                            file_name: data.attachment?.file_name || pickedFile.name,
+                            file_size: pickedFile.size,
+                            file_url: data.signedUrl || data.attachment?.file_url || null,
+                            verification_status: data.verificationStatus || "unverified",
+                          },
+                          ...prev,
+                        ]);
+                        toast.success("Attachment uploaded (pending HR verification).");
+                      } catch (err: any) {
+                        toast.error(err?.message || "Failed to upload attachment.");
+                      } finally {
+                        setUploadingSupportingAttachment(false);
+                      }
+                    }}
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -1556,6 +1610,54 @@ export default function OnboardingPage() {
                       className="hidden"
                     />
                   </label>
+                </div>
+
+                {/* Reusable Attachment Dropzone for Supporting Scans */}
+                <div className="pt-2">
+                  <AttachmentDropzone
+                    label="Supporting Certificate & Scan Attachments (Optional)"
+                    helperText="Drop additional scans or proofs (PDF, JPG, PNG · max 10MB). Marked unverified until HR reviews."
+                    uploading={uploadingSupportingAttachment}
+                    existingAttachments={supportingAttachments}
+                    onFileSelect={async (pickedFile) => {
+                      if (!pickedFile) return;
+                      setUploadingSupportingAttachment(true);
+                      try {
+                        const { data: sessionData } = await supabase.auth.getSession();
+                        const headers: Record<string, string> = {};
+                        if (sessionData?.session?.access_token) {
+                          headers["Authorization"] = `Bearer ${sessionData.session.access_token}`;
+                        }
+                        const fd = new FormData();
+                        fd.append("file", pickedFile);
+                        fd.append("entityType", "onboarding_document");
+                        fd.append("entityId", employeeMeta.employeeId || "self");
+                        fd.append("docType", "additional_cert");
+                        const res = await fetch("/api/attachments", {
+                          method: "POST",
+                          headers,
+                          body: fd,
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(data.error || "Attachment upload failed.");
+                        setSupportingAttachments((prev) => [
+                          {
+                            id: data.attachment?.id || `${Date.now()}-${pickedFile.name}`,
+                            file_name: data.attachment?.file_name || pickedFile.name,
+                            file_size: pickedFile.size,
+                            file_url: data.signedUrl || data.attachment?.file_url || null,
+                            verification_status: data.verificationStatus || "unverified",
+                          },
+                          ...prev,
+                        ]);
+                        toast.success("Attachment uploaded (pending HR verification).");
+                      } catch (err: any) {
+                        toast.error(err?.message || "Failed to upload attachment.");
+                      } finally {
+                        setUploadingSupportingAttachment(false);
+                      }
+                    }}
+                  />
                 </div>
               </div>
             </div>

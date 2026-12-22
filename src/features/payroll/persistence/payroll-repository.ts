@@ -64,6 +64,9 @@ export type PayrollRepoResult<T> =
         | "INVALID_TRANSITION"
         | "MISSING_IDEMPOTENCY_KEY"
         | "MISSING_REVISION_REASON"
+        | "CAS_CONFLICT"
+        | "PAYOUT_PENDING_LOCKED"
+        | "RECONCILIATION_REQUIRED_LOCKED"
         | "DB_ERROR";
       error: string;
     };
@@ -128,6 +131,8 @@ export function computePayrollInputFingerprint(input: PayrollCalculationInput): 
       exit_date: input.employee.exit_date ?? null,
       status: input.employee.status ?? null,
       timezone: input.employee.timezone ?? null,
+      designation: input.employee.designation ?? null,
+      employment_category: input.employee.employment_category ?? null,
     },
     salaryProfile: input.salaryProfile
       ? {
@@ -217,7 +222,7 @@ async function appendPayrollAuditLog(
   });
 }
 
-async function getLatestRunForMonth(
+export async function getLatestRunForMonth(
   db: any,
   organizationId: string,
   employeeId: string,
@@ -237,6 +242,50 @@ async function getLatestRunForMonth(
 }
 
 const MUTABLE_DRAFT_STATUSES: PayrollRunStatus[] = ["DRAFT", "NEEDS_REVIEW"];
+
+function buildPayrollRunRowPayload(params: {
+  organizationId: string;
+  actorId: string;
+  runVersion: number;
+  status: PayrollRunStatus;
+  calculation: PayrollCalculationResult;
+  inputFingerprint: string;
+  paymentMethod?: PaymentMethodType | null;
+  maskedPaymentDestination?: string | null;
+  createdBy?: string | null;
+  supersedesRunId?: string | null;
+  revisionReason?: string | null;
+}): Record<string, any> {
+  const { calculation } = params;
+  return {
+    organization_id: params.organizationId,
+    employee_id: calculation.employeeId,
+    payroll_month: calculation.monthKey,
+    run_version: params.runVersion,
+    status: params.status,
+    policy_version: calculation.policyVersion,
+    input_fingerprint: params.inputFingerprint,
+    calculation_breakdown: calculation,
+    source_snapshot: calculation.sourceIds,
+    exceptions: calculation.exceptions,
+    has_blocking_exceptions: calculation.hasBlockingExceptions,
+    actual_worked_days: calculation.actualWorkedDays,
+    paid_leave_days: calculation.paidLeaveDays,
+    unpaid_days: calculation.unpaidDays,
+    payable_working_days: calculation.payableWorkingDays,
+    gross_pay: calculation.grossPay,
+    total_deductions: calculation.totalDeductions,
+    net_pay: calculation.netPay,
+    payment_method: params.paymentMethod ?? null,
+    masked_payment_destination: params.maskedPaymentDestination ?? null,
+    created_by: params.createdBy ?? params.actorId,
+    ...(params.supersedesRunId ? { supersedes_run_id: params.supersedesRunId } : {}),
+    ...(params.revisionReason ? { revision_reason: params.revisionReason } : {}),
+    ...(calculation.kpiIncentive
+      ? { kpi_incentive_amount: calculation.kpiIncentive.incentiveAmount }
+      : {}),
+  };
+}
 
 /**
  * Persists or updates a calculated Phase 2 payroll snapshot.
@@ -277,32 +326,17 @@ export async function upsertPayrollDraftSnapshot(params: {
     ? "NEEDS_REVIEW"
     : "DRAFT";
 
-  const payload: Record<string, any> = {
-    organization_id: organizationId,
-    employee_id: calculation.employeeId,
-    payroll_month: calculation.monthKey,
-    run_version: latest ? latest.run_version : 1,
+  const payload = buildPayrollRunRowPayload({
+    organizationId,
+    actorId,
+    runVersion: latest ? latest.run_version : 1,
     status: nextStatus,
-    policy_version: calculation.policyVersion,
-    input_fingerprint: inputFingerprint,
-    calculation_breakdown: calculation,
-    source_snapshot: calculation.sourceIds,
-    exceptions: calculation.exceptions,
-    has_blocking_exceptions: calculation.hasBlockingExceptions,
-    actual_worked_days: calculation.actualWorkedDays,
-    paid_leave_days: calculation.paidLeaveDays,
-    unpaid_days: calculation.unpaidDays,
-    payable_working_days: calculation.payableWorkingDays,
-    gross_pay: calculation.grossPay,
-    total_deductions: calculation.totalDeductions,
-    net_pay: calculation.netPay,
-    payment_method: params.paymentMethod ?? null,
-    masked_payment_destination: params.maskedPaymentDestination ?? null,
-    created_by: latest?.created_by ?? actorId,
-    ...(calculation.kpiIncentive
-      ? { kpi_incentive_amount: calculation.kpiIncentive.incentiveAmount }
-      : {}),
-  };
+    calculation,
+    inputFingerprint,
+    paymentMethod: params.paymentMethod ?? null,
+    maskedPaymentDestination: params.maskedPaymentDestination ?? null,
+    createdBy: latest?.created_by ?? actorId,
+  });
 
   let saved: PersistedPayrollRunRow | null = null;
   let saveErr: any = null;
@@ -314,6 +348,7 @@ export async function upsertPayrollDraftSnapshot(params: {
           .update(rowPayload)
           .eq("id", latest.id)
           .eq("organization_id", organizationId)
+          .eq("status", latest.status)
           .select("*")
           .single()
       : db.from("payroll_runs").insert(rowPayload).select("*").single();
@@ -330,6 +365,13 @@ export async function upsertPayrollDraftSnapshot(params: {
   saved = res?.data;
   saveErr = res?.error;
 
+  if (latest && !saveErr && !saved) {
+    return {
+      ok: false,
+      code: "CAS_CONFLICT",
+      error: "Draft payroll snapshot was modified concurrently.",
+    };
+  }
   if (saveErr || !saved) {
     return {
       ok: false,
@@ -380,7 +422,7 @@ export async function transitionPayrollRunStatus(params: {
   db?: any;
   organizationId: string;
   runId: string;
-  actorId: string;
+  actorId: string | null;
   toStatus: PayrollRunStatus;
   currentInputFingerprint?: string;
   payoutIdempotencyKey?: string;
@@ -455,6 +497,55 @@ export async function transitionPayrollRunStatus(params: {
   }
 
   const nowIso = new Date().toISOString();
+  const auditDetailsPayload = {
+    reason: params.reason ?? null,
+    payout_reference: params.payoutReference ?? run.payout_reference,
+    payout_idempotency_key: params.payoutIdempotencyKey ?? run.payout_idempotency_key,
+    ...(params.auditDetails || {}),
+  };
+
+  if (typeof db.rpc === "function") {
+    const rpcRes = await db.rpc("transition_payroll_run_status", {
+      p_run_id: run.id,
+      p_organization_id: params.organizationId,
+      p_expected_status: run.status,
+      p_to_status: params.toStatus,
+      p_actor_id: params.actorId,
+      p_payout_idempotency_key: params.payoutIdempotencyKey ?? null,
+      p_payout_reference: params.payoutReference ?? null,
+      p_approved_by: params.toStatus === "APPROVED" ? params.actorId : null,
+      p_approved_at: params.toStatus === "APPROVED" ? nowIso : null,
+      p_paid_at: params.toStatus === "PAID" ? nowIso : null,
+      p_audit_action: "STATUS_TRANSITION",
+      p_audit_details: sanitizePayrollAuditDetails(auditDetailsPayload),
+    });
+
+    if (!rpcRes?.error && rpcRes?.data) {
+      return { ok: true, data: rpcRes.data as PersistedPayrollRunRow };
+    }
+    const rpcErr = rpcRes?.error;
+    const errMsg = String(rpcErr?.message || "");
+    const errCode = String(rpcErr?.code || "");
+    const isMissingRpc =
+      errCode === "42883" ||
+      errCode === "PGRST202" ||
+      /could not find the function|does not exist/i.test(errMsg);
+    if (!isMissingRpc) {
+      if (errCode === "40001" || /CAS_CONFLICT/i.test(errMsg)) {
+        return {
+          ok: false,
+          code: "CAS_CONFLICT",
+          error: errMsg || "Payroll run status changed concurrently.",
+        };
+      }
+      return {
+        ok: false,
+        code: "DB_ERROR",
+        error: errMsg || "Failed to update payroll run status.",
+      };
+    }
+  }
+
   const updatePatch: Record<string, unknown> = {
     status: params.toStatus,
   };
@@ -477,14 +568,22 @@ export async function transitionPayrollRunStatus(params: {
     .update(updatePatch)
     .eq("id", run.id)
     .eq("organization_id", params.organizationId)
+    .eq("status", run.status)
     .select("*")
     .single();
 
-  if (updRes?.error || !updRes?.data) {
+  if (updRes?.error) {
     return {
       ok: false,
-      code: "DB_ERROR",
-      error: updRes?.error?.message || "Failed to update payroll run status.",
+      code: updRes.error.code === "PGRST116" ? "CAS_CONFLICT" : "DB_ERROR",
+      error: updRes.error.message || "Failed to update payroll run status.",
+    };
+  }
+  if (!updRes?.data) {
+    return {
+      ok: false,
+      code: "CAS_CONFLICT",
+      error: `Payroll run ${run.id} status changed concurrently (expected ${run.status}).`,
     };
   }
 
@@ -498,12 +597,7 @@ export async function transitionPayrollRunStatus(params: {
     action: "STATUS_TRANSITION",
     fromStatus: run.status,
     toStatus: updated.status,
-    details: {
-      reason: params.reason ?? null,
-      payout_reference: updated.payout_reference,
-      payout_idempotency_key: updated.payout_idempotency_key,
-      ...(params.auditDetails || {}),
-    },
+    details: auditDetailsPayload,
   });
 
   return { ok: true, data: updated };
@@ -516,21 +610,20 @@ export async function getPriorPaidRunsForMonth(
   monthKey: string,
   excludeRunId?: string | null
 ): Promise<Array<{ id: string; net_pay: number; run_version?: number; status?: string }>> {
-  try {
-    const res = await db
-      .from("payroll_runs")
-      .select("id, net_pay, run_version, status")
-      .eq("organization_id", organizationId)
-      .eq("employee_id", employeeId)
-      .eq("payroll_month", monthKey)
-      .eq("status", "PAID");
-    const rows = Array.isArray(res?.data) ? res.data : [];
-    return rows.filter(
-      (r: any) => r && r.status === "PAID" && (!excludeRunId || r.id !== excludeRunId)
-    );
-  } catch {
-    return [];
+  const res = await db
+    .from("payroll_runs")
+    .select("id, net_pay, run_version, status")
+    .eq("organization_id", organizationId)
+    .eq("employee_id", employeeId)
+    .eq("payroll_month", monthKey)
+    .eq("status", "PAID");
+  if (res?.error) {
+    throw new Error(res.error.message || "Failed to load prior paid payroll runs.");
   }
+  const rows = Array.isArray(res?.data) ? res.data : [];
+  return rows.filter(
+    (r: any) => r && r.status === "PAID" && (!excludeRunId || r.id !== excludeRunId)
+  );
 }
 
 /**
@@ -572,41 +665,59 @@ export async function createPayrollRevision(params: {
       error: "No existing payroll snapshot found to revise.",
     };
   }
+  if (latest.status === "PAYOUT_PENDING") {
+    return {
+      ok: false,
+      code: "PAYOUT_PENDING_LOCKED",
+      error: "Cannot create a payroll revision while a payout is pending settlement.",
+    };
+  }
+  if (latest.status === "RECONCILIATION_REQUIRED") {
+    return {
+      ok: false,
+      code: "RECONCILIATION_REQUIRED_LOCKED",
+      error:
+        "Cannot create a payroll revision while a run requires reconciliation; resolve reconciliation first.",
+    };
+  }
 
   const nextStatus: PayrollRunStatus = params.calculation.hasBlockingExceptions
     ? "NEEDS_REVIEW"
     : "DRAFT";
 
-  const insertRes = await db
+  const revisionPayload = buildPayrollRunRowPayload({
+    organizationId: params.organizationId,
+    actorId: params.actorId,
+    runVersion: latest.run_version + 1,
+    status: nextStatus,
+    calculation: params.calculation,
+    inputFingerprint: params.inputFingerprint,
+    paymentMethod: params.paymentMethod ?? latest.payment_method,
+    maskedPaymentDestination:
+      params.maskedPaymentDestination ?? latest.masked_payment_destination,
+    createdBy: params.actorId,
+    supersedesRunId: latest.id,
+    revisionReason: params.revisionReason.trim(),
+  });
+
+  let insertRes = await db
     .from("payroll_runs")
-    .insert({
-      organization_id: params.organizationId,
-      employee_id: params.calculation.employeeId,
-      payroll_month: params.calculation.monthKey,
-      run_version: latest.run_version + 1,
-      status: nextStatus,
-      policy_version: params.calculation.policyVersion,
-      input_fingerprint: params.inputFingerprint,
-      calculation_breakdown: params.calculation,
-      source_snapshot: params.calculation.sourceIds,
-      exceptions: params.calculation.exceptions,
-      has_blocking_exceptions: params.calculation.hasBlockingExceptions,
-      actual_worked_days: params.calculation.actualWorkedDays,
-      paid_leave_days: params.calculation.paidLeaveDays,
-      unpaid_days: params.calculation.unpaidDays,
-      payable_working_days: params.calculation.payableWorkingDays,
-      gross_pay: params.calculation.grossPay,
-      total_deductions: params.calculation.totalDeductions,
-      net_pay: params.calculation.netPay,
-      payment_method: params.paymentMethod ?? latest.payment_method,
-      masked_payment_destination:
-        params.maskedPaymentDestination ?? latest.masked_payment_destination,
-      supersedes_run_id: latest.id,
-      revision_reason: params.revisionReason.trim(),
-      created_by: params.actorId,
-    })
+    .insert(revisionPayload)
     .select("*")
     .single();
+
+  if (
+    insertRes?.error &&
+    "kpi_incentive_amount" in revisionPayload &&
+    /kpi_incentive_amount|schema cache|does not exist/i.test(String(insertRes.error.message || ""))
+  ) {
+    const { kpi_incentive_amount: _omit, ...fallbackPayload } = revisionPayload;
+    insertRes = await db
+      .from("payroll_runs")
+      .insert(fallbackPayload)
+      .select("*")
+      .single();
+  }
 
   if (insertRes?.error || !insertRes?.data) {
     return {

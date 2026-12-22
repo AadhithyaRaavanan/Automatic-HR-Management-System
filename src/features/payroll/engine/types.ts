@@ -248,6 +248,7 @@ export type PayrollExceptionCode =
   | "MISSING_SALARY_PROFILE"
   | "INVALID_POLICY"
   | "ZERO_SCHEDULED_DAYS"
+  | "FUTURE_PERIOD_BLOCKED"
   | "KPI_DATA_INCOMPLETE";
 
 export interface PayrollException {
@@ -305,6 +306,7 @@ export interface PayrollCalculationResult {
   lopAmount?: number;
   otherDeductionsTotal?: number;
   totalDeductions: number;
+  roundingDelta?: number;
   netPay: number;
   kpiIncentive?: PayrollKpiIncentiveSummary | null;
   sourceIds: {

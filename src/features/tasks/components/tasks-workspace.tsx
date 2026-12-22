@@ -7,6 +7,10 @@ import { isDemoModeEnabled } from "@/lib/config/demo";
 import { AppShell, useAppSession } from "@/components/shell/app-shell";
 import { StatusPill } from "@/components/shared/status-pill";
 import { EmptyState } from "@/components/shared/empty-state";
+import {
+  AttachmentDropzone,
+  type AttachmentPreviewItem,
+} from "@/components/shared/attachment-dropzone";
 import { useTasksData, useTaskDetails, useTaskMutations, getTaskDueState, formatEstimatedDuration, TaskRecord } from "@/features/tasks/hooks/use-tasks";
 import { TaskPriority, TaskStatus } from "@/types/database.types";
 import { TaskType } from "@/features/tasks/types";
@@ -15,7 +19,7 @@ import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { CheckSquare, Plus, LayoutGrid, List, Search, AlertTriangle, MessageSquare, FolderPlus, X, Calendar, Timer, Send, UserCheck, Repeat, Sparkles, Layers, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Target, Users, Download, Trash2, Play, RotateCcw } from "lucide-react";
+import { CheckSquare, Plus, LayoutGrid, List, Search, AlertTriangle, MessageSquare, FolderPlus, X, Calendar, Timer, Send, UserCheck, Repeat, Sparkles, Layers, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Target, Users, Download, Trash2, Play, RotateCcw, Paperclip } from "lucide-react";
 
 import {
   buildBoardColumnStorageKey,
@@ -185,6 +189,11 @@ function TasksWorkspaceContent() {
   }, [boardStorageKey]);
 
   const [createTaskOpen, setCreateTaskOpen] = React.useState(false);
+  const [stagedTaskFiles, setStagedTaskFiles] = React.useState<File[]>([]);
+  const [drawerAttachments, setDrawerAttachments] = React.useState<AttachmentPreviewItem[]>([]);
+  const [loadingDrawerAttachments, setLoadingDrawerAttachments] = React.useState(false);
+  const [uploadingDrawerAttachment, setUploadingDrawerAttachment] = React.useState(false);
+  const [drawerAttachmentsMigrationPending, setDrawerAttachmentsMigrationPending] = React.useState(false);
   const [createProjectOpen, setCreateProjectOpen] = React.useState(false);
   const [projectToDelete, setProjectToDelete] = React.useState<{
     id: string;
@@ -1366,6 +1375,34 @@ function TasksWorkspaceContent() {
       .catch(() => setDrawerGoals([]));
   }, [selectedTask?.id, selectedTask?.assignee_id, selectedTask?.creator_id]);
 
+  React.useEffect(() => {
+    if (!selectedTaskId || isDemoModeEnabled()) {
+      setDrawerAttachments([]);
+      setDrawerAttachmentsMigrationPending(false);
+      setLoadingDrawerAttachments(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoadingDrawerAttachments(true);
+    fetch(
+      `/api/attachments?entityType=task_attachment&entityId=${encodeURIComponent(selectedTaskId)}`,
+      { signal: controller.signal }
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) return;
+        setDrawerAttachments(Array.isArray(data.attachments) ? data.attachments : []);
+        setDrawerAttachmentsMigrationPending(Boolean(data.migrationPending));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setLoadingDrawerAttachments(false);
+        }
+      });
+    return () => controller.abort();
+  }, [selectedTaskId]);
+
   const blockerReason = React.useMemo(() => {
     if (selectedTask?.status !== "blocked") return null;
     const events = detailsQuery.data?.events || [];
@@ -1390,6 +1427,7 @@ function TasksWorkspaceContent() {
   const createTaskOpener = React.useRef<HTMLElement | null>(null);
   const closeCreateTask = () => {
     setCreateTaskOpen(false);
+    setStagedTaskFiles([]);
     requestAnimationFrame(() => createTaskOpener.current?.focus());
   };
   const handleOpenCreateModal = (defaultProjectId?: string | React.MouseEvent) => {
@@ -1488,8 +1526,24 @@ function TasksWorkspaceContent() {
       effectiveAssigneeId && isAssignedToMe({ assignee_id: effectiveAssigneeId })
     );
 
+    const uploadSingleTaskAttachment = async (taskId: string, file: File) => {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("entityType", "task_attachment");
+      fd.append("entityId", taskId);
+      const res = await fetch("/api/attachments", {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to upload ${file.name}`);
+      }
+      return data;
+    };
+
     try {
-      await mutations.createTask.mutateAsync({
+      const createdRes: any = await mutations.createTask.mutateAsync({
         title: newTitle.trim(),
         description: newDescription.trim() || null,
         assigneeId: effectiveAssigneeId,
@@ -1519,6 +1573,19 @@ function TasksWorkspaceContent() {
           : null,
       });
 
+      const createdTaskId =
+        createdRes?.id || createdRes?.task?.id || createdRes?.data?.id || null;
+      if (stagedTaskFiles.length > 0 && createdTaskId) {
+        for (const stagedFile of stagedTaskFiles) {
+          try {
+            await uploadSingleTaskAttachment(createdTaskId, stagedFile);
+          } catch (uploadErr: any) {
+            toast.error(uploadErr?.message || `Task created, but ${stagedFile.name} failed to upload.`);
+          }
+        }
+      }
+
+      setStagedTaskFiles([]);
       setNewAssigneeId("");
       setTaskAssignmentType("company");
       setTaskDepartmentIds([]);
@@ -3806,6 +3873,43 @@ function TasksWorkspaceContent() {
               )}
 
               </details>
+              {/* Optional Staged Attachments */}
+              <div className="space-y-2 pt-2 border-t border-[#E6E6E6]">
+                <AttachmentDropzone
+                  label="Attachments (Optional)"
+                  helperText="Stage PDF, JPG, or PNG files (max 10 MB). Uploaded after task creation."
+                  onFileSelect={(picked) => {
+                    if (!picked) return;
+                    setStagedTaskFiles((prev) =>
+                      prev.some((f) => f.name === picked.name && f.size === picked.size)
+                        ? prev
+                        : [...prev, picked]
+                    );
+                  }}
+                />
+                {stagedTaskFiles.length > 0 && (
+                  <div className="space-y-1">
+                    {stagedTaskFiles.map((f, idx) => (
+                      <div
+                        key={`${f.name}-${idx}`}
+                        className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#F5F5F5] border border-[#E6E6E6] text-xs"
+                      >
+                        <span className="truncate font-medium text-black">{f.name}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${f.name}`}
+                          onClick={() =>
+                            setStagedTaskFiles((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-[#808080] hover:text-black p-0.5 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
               {/* Modal Footer */}
               <div className="flex justify-end gap-2 pt-3 border-t border-[#E6E6E6]">
                 <button
@@ -4585,6 +4689,62 @@ function TasksWorkspaceContent() {
                   <p className="text-[11px] text-[#808080]">No time logs recorded yet.</p>
                 )}
               </div>
+            </section>
+
+            {/* Attachments Section */}
+            <section className="space-y-3 pt-2 border-t border-[#E6E6E6]">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-black flex items-center gap-1.5">
+                <Paperclip className="w-4 h-4 text-black" />
+                <span>Attachments</span>
+              </h3>
+              {loadingDrawerAttachments && (
+                <p className="text-[11px] text-[#808080]">Loading attachments...</p>
+              )}
+              {drawerAttachmentsMigrationPending && (
+                <p className="text-[11px] text-amber-700">
+                  Attachment metadata table migration pending; files are still stored in Storage.
+                </p>
+              )}
+              <AttachmentDropzone
+                label=""
+                helperText="Drop or select PDF, JPG, or PNG files (max 10 MB)."
+                uploading={uploadingDrawerAttachment}
+                existingAttachments={drawerAttachments}
+                onFileSelect={async (picked) => {
+                  if (!picked || !selectedTask) return;
+                  setUploadingDrawerAttachment(true);
+                  try {
+                    const fd = new FormData();
+                    fd.append("file", picked);
+                    fd.append("entityType", "task_attachment");
+                    fd.append("entityId", selectedTask.id);
+                    const res = await fetch("/api/attachments", {
+                      method: "POST",
+                      body: fd,
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.error || "Failed to upload attachment.");
+                    if (data.migrationPending) {
+                      setDrawerAttachmentsMigrationPending(true);
+                    }
+                    setDrawerAttachments((prev) => [
+                      {
+                        id: data.attachment?.id || `${Date.now()}-${picked.name}`,
+                        file_name: data.attachment?.file_name || picked.name,
+                        file_size: picked.size,
+                        file_url: data.signedUrl || data.attachment?.file_url || null,
+                        verification_status: data.verificationStatus || "unverified",
+                      },
+                      ...prev,
+                    ]);
+                    toast.success("Task attachment uploaded.");
+                  } catch (err: any) {
+                    toast.error(err?.message || "Failed to upload task attachment.");
+                  } finally {
+                    setUploadingDrawerAttachment(false);
+                  }
+                }}
+              />
             </section>
 
             {/* Comments Thread */}

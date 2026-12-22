@@ -302,6 +302,25 @@ export async function uploadDoc({
     }
   }
 
+  // 5b. Record unified entity_attachments metadata (graceful if migration not yet applied)
+  if (resolvedOrgId) {
+    try {
+      await (supabaseAdmin as any).from("entity_attachments").insert({
+        organization_id: resolvedOrgId,
+        entity_type: "onboarding_document",
+        entity_id: userId,
+        doc_type: docType,
+        file_name: standardFileName,
+        mime_type: fileInfo.mime,
+        file_size: buffer.length,
+        storage_provider: "supabase_storage",
+        external_file_id: storagePath,
+        uploaded_by: userId,
+        verification_status: "unverified",
+      });
+    } catch {}
+  }
+
   // 6. Update storage folder in onboarding_profiles
   let profFolderQuery = (supabaseAdmin as any)
     .from("onboarding_profiles")

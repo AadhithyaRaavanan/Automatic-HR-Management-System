@@ -191,13 +191,10 @@ export async function getRetentionCreditsOverview(params: {
     }
   }
 
-  const eligibleEmployees = rawEmployees.filter(
-    (e: any) =>
-      !isInternForRetentionCredits(e) &&
-      !isTestAccountForRetentionCredits(e) &&
-      String(e.status).toLowerCase() !== "inactive"
+  const nonExcludedEmployees = rawEmployees.filter(
+    (e: any) => !isInternForRetentionCredits(e) && !isTestAccountForRetentionCredits(e)
   );
-  const eligibleIds = new Set(eligibleEmployees.map((e: any) => e.id));
+  const nonExcludedIds = new Set(nonExcludedEmployees.map((e: any) => e.id));
 
   let ledgerQuery = db
     .from("employee_retention_ledger")
@@ -240,7 +237,7 @@ export async function getRetentionCreditsOverview(params: {
 
   const ledgerByEmp = new Map<string, RetentionLedgerEntry[]>();
   for (const rawRow of Array.isArray(ledgerRes?.data) ? ledgerRes.data : []) {
-    if (!eligibleIds.has(rawRow.employee_id)) continue;
+    if (!nonExcludedIds.has(rawRow.employee_id)) continue;
     const list = ledgerByEmp.get(rawRow.employee_id) || [];
     list.push(normalizeLedgerRow(rawRow));
     ledgerByEmp.set(rawRow.employee_id, list);
@@ -248,7 +245,7 @@ export async function getRetentionCreditsOverview(params: {
 
   const accountByEmp = new Map<string, RetentionAccountRecord>();
   for (const acc of Array.isArray(accountsRes?.data) ? accountsRes.data : []) {
-    if (!eligibleIds.has(acc.employee_id)) continue;
+    if (!nonExcludedIds.has(acc.employee_id)) continue;
     const noticeMonths = Number(acc.notice_period_months ?? 2);
     accountByEmp.set(acc.employee_id, {
       id: acc.id,
@@ -276,6 +273,18 @@ export async function getRetentionCreditsOverview(params: {
       updated_at: acc.updated_at,
     });
   }
+
+  // Include inactive/exited employees if they have retention ledger entries, non-zero balance, or notice/relieving records
+  const eligibleEmployees = nonExcludedEmployees.filter((e: any) => {
+    if (String(e.status).toLowerCase() !== "inactive") return true;
+    const empLedger = ledgerByEmp.get(e.id) || [];
+    if (empLedger.length > 0) return true;
+    const bal = computeRetentionBalanceFromLedger(empLedger);
+    if (bal.heldBalance > 0 || bal.grossAccrued > 0) return true;
+    const acc = accountByEmp.get(e.id);
+    return Boolean(acc && (acc.notice_start_date || acc.relieving_date || acc.kt_completed));
+  });
+  const eligibleIds = new Set(eligibleEmployees.map((e: any) => e.id));
 
   const summaries: RetentionEmployeeSummary[] = eligibleEmployees.map((emp: any) => {
     const ledger = ledgerByEmp.get(emp.id) || [];

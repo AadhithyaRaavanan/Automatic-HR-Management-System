@@ -99,6 +99,14 @@ function LoginForm() {
       setLockoutMessage("Your sign-in link has expired or could not be verified. Please request a new link.");
     } else if (errParam === "expired_temp_password") {
       setLockoutMessage("Your temporary password has expired. Please use Forgot password to reset it.");
+    } else if (errParam === "no_org_membership") {
+      setLockoutMessage(
+        "Access Denied: No active organization membership found for this account. Please contact your administrator."
+      );
+    } else if (errParam === "account_unapproved") {
+      setLockoutMessage(
+        "Your account is pending HR/Admin approval or onboarding completion."
+      );
     }
   }, [searchParams]);
 
